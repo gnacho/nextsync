@@ -40,3 +40,9 @@ The version lives in `Cargo.toml`; a bump also touches `Cargo.lock`,
 `PKGBUILD`, `version.json`, the README badges and
 `data/io.github.gnacho.nextsync.metainfo.xml` (`<releases>`). Keep them in
 sync in the same commit.
+
+`flatpak/io.github.gnacho.nextsync.yml` points at the released tag. Update
+its `url` and set `sha256` to the checksum of the new tarball, which the
+`Flatpak bundle` workflow checks before building:
+
+    curl -fsSL https://github.com/gnacho/nextsync/archive/refs/tags/vX.Y.Z.tar.gz | sha256sum
