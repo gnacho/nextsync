@@ -2,13 +2,19 @@
   <img src="landing/assets/icon.svg" width="96" alt="NextSync icon">
   <h1>NextSync</h1>
   <p><strong>Your files, local.<br>Any server, in sync.</strong></p>
-  <p>A GNOME desktop client that keeps a complete local mirror of your Nextcloud and OpenCloud accounts.<br>One small Rust binary. No telemetry, no subscriptions.</p>
+  <p>A GNOME desktop client that keeps a complete local mirror of your Nextcloud and OpenCloud accounts, driven by one small Rust binary that speaks to the server itself. No telemetry, no subscriptions, nothing else to install.</p>
   <p>
-    <a href="https://nextsync.cloudless.club/">Website</a>
+    <a href="https://nextsync.cloudless.club/?hl=en#features"><img src="https://img.shields.io/badge/See_all_features-1a5fb4?style=for-the-badge" alt="See all features on the website"></a>
+    <a href="https://github.com/gnacho/nextsync/releases/latest"><img src="https://img.shields.io/badge/Download_latest-15161a?style=for-the-badge" alt="Download the latest release"></a>
+  </p>
+  <p>
+    <a href="https://nextsync.cloudless.club/?hl=en">Website</a>
     ·
     <a href="https://github.com/gnacho/nextsync/releases">Releases</a>
     ·
     <a href="https://github.com/gnacho/nextsync/issues">Issues</a>
+    ·
+    <a href="CHANGELOG.md">Changelog</a>
   </p>
   <p>
     <a href="README.md">English</a>
@@ -29,44 +35,27 @@
   </picture>
 </p>
 
-## What it is
+## What you get
 
-You keep your files on your disk. When your computer and your server need to agree on what changed, NextSync reconciles both sides with its own sync engine, written in Rust and running in the same process as the app: accounts, per-folder configuration, live progress, conflict resolution, and a tray icon that reflects what is actually going on.
+- **Several accounts, several folders.** Every folder keeps its own remote path or OpenCloud space, its own state and its own triggers, and one account can point at Nextcloud or OpenCloud.
+- **A sync engine of its own.** Written in Rust and running inside the app process, talking WebDAV to the server and keeping its own journal. Chunked uploads on Nextcloud, TUS on OpenCloud, and interrupted transfers resume where they stopped.
+- **Change detection that stays quiet.** Local changes arrive through inotify with event coalescing, remote ones through `notify_push` or a polling interval, and a single queue per account merges them. A folder whose ETag did not change is skipped, and that ETag survives restarts.
+- **Conflicts you settle in the app.** Keep the local copy, keep the remote one, per file or in bulk, without opening a terminal.
+- **A deletion guard.** A mass local deletion stops before reaching the server and asks you first, grouped by top-level folder. The official command line clients do not ask in non-interactive mode.
+- **A tray icon that tells the truth.** Synced, syncing, paused, offline or needs attention, with a menu to open the app, read the log or quit. Closing the window leaves everything running. The interface ships in English and Spanish.
+- **Failures back off instead of looping.** If the server stops answering, the account goes offline and NextSync keeps probing until it returns. Rejected credentials pause the automatic syncs for that account, and a locked keyring retries with a capped backoff.
+- **Credentials in the keyring.** Login Flow v2 in the browser for Nextcloud, an app password for OpenCloud, secrets stored in the Secret Service. Nothing leaves your machine except sync traffic with your own server.
 
-Nothing else needs to be installed. The engine speaks WebDAV to Nextcloud and OpenCloud directly, keeps its own journal, uploads in chunks (chunked v2 on Nextcloud, TUS on OpenCloud) and resumes interrupted transfers. If you ever need the old behaviour, Settings still has a switch to delegate a folder to the official command line client instead.
+<div align="center">
+  <p><strong>The full tour lives on the website</strong>: every feature in detail, real screenshots in both themes and both languages, and a side by side comparison with the official clients.</p>
+  <p><a href="https://nextsync.cloudless.club/?hl=en#features">See all features</a> · <a href="https://nextsync.cloudless.club/?hl=en#compare">Compare with the official clients</a> · <a href="https://nextsync.cloudless.club/?hl=en#shots">Screenshots</a></p>
+</div>
 
 ## Why it exists
 
 NextSync started as [nextsync-py](https://github.com/gnacho/nextsync-py), a small Python and GTK app that wrapped the official Nextcloud command line engine in a proper desktop experience. It worked well enough to run every day, but everything paid the Python tax: an interpreter to ship, a startup to wait for, and dynamic typing that turned GObject lifetime mistakes into runtime surprises instead of compiler errors.
 
-The rewrite in Rust happened for practical reasons: several accounts and several providers in a single app, one small binary, and a codebase where async callbacks and GObject lifetimes cannot bite at runtime. The wrapper philosophy carried over intact and the desktop layer was rebuilt along the way.
-
-## What it does
-
-**Synchronization**
-
-- Multiple accounts, and multiple folders per account, each mapped to its own remote path or OpenCloud space.
-- Bidirectional reconciliation through the built-in Rust engine, with delta transfers and conflicted copies.
-- A remote poll that checks the folder ETag first and skips the scan when the server did not change. The ETag survives restarts.
-- A scheduler that coalesces triggers into one queue, never runs two engines on the same folder, and never re-runs a folder because of its own sync events.
-
-**Desktop**
-
-- A libadwaita interface with per-folder status rows and file-by-file progress while a sync runs.
-- A tray icon that reflects the global state (synced, syncing, paused, offline, needs attention) plus a menu to open the app or quit it. Closing the window keeps everything running.
-- Conflict resolution from the app: keep local, keep remote, per file or in bulk.
-- English and Spanish interface.
-
-**Safety rails**
-
-- Before a mass local deletion is propagated, sync stops and the review groups what disappeared by top-level folder, with expandable details. You approve once, restore from the server, or stay paused.
-- If the server stops answering, the account goes offline instead of looping errors, and NextSync keeps probing until it is back.
-- Rejected credentials pause automatic syncs for that account instead of hammering the server with retries. A locked keyring retries on its own with a capped backoff.
-
-**Privacy**
-
-- No telemetry, no analytics, no crash reporting. Nothing leaves your machine except sync traffic with your own server.
-- Credentials live in the Secret Service (GNOME Keyring). Logs are local files, one per day.
+The rewrite in Rust happened for practical reasons. I wanted several accounts and several providers in a single app, one small binary, and a codebase where async callbacks and GObject lifetimes cannot bite at runtime. The wrapper philosophy carried over intact and the desktop layer was rebuilt along the way.
 
 ## Providers
 
@@ -75,15 +64,7 @@ The rewrite in Rust happened for practical reasons: several accounts and several
 | Nextcloud | Native, in process | Login Flow v2 in your browser, or app password |
 | OpenCloud | Native, in process | App password from the server web UI |
 
-Both providers go through the same engine, so a new one is a small provider layer, not an architecture change. The native engine is the only one: there is no per-folder switch and no external client to install. Server push notifications (`notify_push`) apply to Nextcloud; accounts without push fall back to a polling interval.
-
-## Limitations
-
-NextSync keeps full local mirrors. It does not do everything the official clients do:
-
-- No virtual file system: files are always downloaded in full, there is no online-only mode or on-demand hydration.
-- No client-side end-to-end encryption (E2E). If your server-side encrypted folders rely on the official client to decrypt, they will not sync here.
-- No bandwidth limits: there is no upload or download cap, only the low impact option that lowers process priority.
+Both providers go through the same engine, so adding a provider means writing a small layer that plugs into it. The native engine is the only one: there is no per-folder switch and no external client to install. Server push notifications (`notify_push`) apply to Nextcloud, and accounts without push fall back to a polling interval.
 
 ## Install
 
@@ -95,7 +76,7 @@ Download the `.pkg.tar.zst` from the [latest release](https://github.com/gnacho/
 sudo pacman -U nextsync-<version>-1-x86_64.pkg.tar.zst
 ```
 
-The package depends on `gtk4` and `libadwaita`. It brings its own sync engine, so no external client is required. The external clients are not needed at all.
+The package depends on `gtk4` and `libadwaita` and brings its own sync engine.
 
 ### Flatpak
 
@@ -123,9 +104,17 @@ The binary lands in `target/release/nextsync`. A `PKGBUILD` is included if you p
 ## First run
 
 1. Add an account: server address, then sign in with the browser (Nextcloud Login Flow v2) or an app password (OpenCloud).
-2. Add folders: pick a local folder and where it maps on the server. For Nextcloud accounts the remote picker lists your existing folders; for OpenCloud you type the path.
+2. Add folders: pick a local folder and where it maps on the server. For Nextcloud accounts the remote picker lists your existing folders, for OpenCloud you type the path.
 3. If the local folder already had files or a previous synchronization, NextSync shows what is about to happen before it starts touching anything.
-4. From there it syncs on changes, on schedule, and on server push events. Close the window; the tray keeps working.
+4. From there it syncs on changes, on schedule, and on server push events. Close the window, the tray keeps working.
+
+## Limitations
+
+NextSync keeps full local mirrors, and that choice has consequences:
+
+- **No virtual file system.** Files are always downloaded in full. There is no online-only mode and no on-demand hydration.
+- **No client-side end-to-end encryption.** If your server-side encrypted folders rely on the official client to decrypt, they will not sync here.
+- **No bandwidth limits.** There is no upload or download cap, only the low impact option that lowers process priority.
 
 ## Deletions travel both ways
 
