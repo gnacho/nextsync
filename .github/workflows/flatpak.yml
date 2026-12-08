@@ -53,7 +53,7 @@ jobs:
       - name: Flatpak tooling
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           # flatpak-builder needs the runtime itself. Installing the SDK alone did not bring it in.
           flatpak install --user -y flathub org.gnome.Platform//51
