@@ -58,7 +58,10 @@ jobs:
           # flatpak-builder needs the runtime itself. Installing the SDK alone did not bring it in.
           flatpak install --user -y flathub org.gnome.Platform//51
           flatpak install --user -y flathub org.gnome.Sdk//51
-          flatpak install --user -y flathub org.freedesktop.Sdk.Extension.rust-stable//25.08
+          # The Rust extension must match the freedesktop SDK version that the GNOME SDK declares.
+          rust_branch=$(flatpak info --user -m org.gnome.Sdk//51 | sed -n '/^\[Extension org\.freedesktop\.Sdk\.Extension\]/,/^\[/ s/^version *= *//p')
+          [ -n "$rust_branch" ] || { echo "could not read the freedesktop SDK version of org.gnome.Sdk//51"; exit 1; }
+          flatpak install --user -y flathub "org.freedesktop.Sdk.Extension.rust-stable//$rust_branch"
 
       - name: Build
         run: |
