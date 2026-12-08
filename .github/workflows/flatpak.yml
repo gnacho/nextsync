@@ -32,11 +32,31 @@ jobs:
           grep -q "refs/tags/$tag.tar.gz" flatpak/io.github.gnacho.nextsync.yml \
             || { echo "flatpak manifest does not point at $tag, bump it before releasing"; exit 1; }
 
+      - name: Manifest checksum matches the tarball
+        run: |
+          manifest=flatpak/io.github.gnacho.nextsync.yml
+          url=$(sed -n 's|^ *url: *\(.*\) *$|\1|p' "$manifest")
+          expected=$(sed -n 's|^ *sha256: *\(.*\) *$|\1|p' "$manifest")
+          [ -n "$url" ] && [ -n "$expected" ] \
+            || { echo "flatpak manifest must declare one url and one sha256"; exit 1; }
+          tarball=$(mktemp)
+          curl -fsSL -o "$tarball" "$url"
+          actual=$(sha256sum "$tarball" | cut -d' ' -f1)
+          [ "$actual" = "$expected" ] \
+            || {
+              echo "flatpak manifest sha256 does not match $url"
+              echo "expected $expected"
+              echo "actual   $actual"
+              exit 1
+            }
+
       - name: Flatpak tooling
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          # flatpak-builder needs the runtime itself. Installing the SDK alone did not bring it in.
+          flatpak install --user -y flathub org.gnome.Platform//51
           flatpak install --user -y flathub org.gnome.Sdk//51
           flatpak install --user -y flathub org.freedesktop.Sdk.Extension.rust-stable//25.08
 
