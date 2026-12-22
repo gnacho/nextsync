@@ -28,7 +28,9 @@ use crate::core::suspend::SuspendWatcher;
 use crate::core::sync_permit::SyncPermit;
 use crate::core::triggers::Trigger;
 use crate::core::watcher::{FsWatcher, WatcherEvent};
-use crate::nextcloud::push::{remote_push_supported, NotifyPushClient};
+use crate::nextcloud::push::{
+    push_suppresses_interval_poll, remote_push_supported, NotifyPushClient,
+};
 use crate::nextcloud::sync_progress::SyncProgress;
 use crate::state::{AggregateStateController, AppState, PushState, StateController};
 use crate::storage::config::{AccountConfig, Config, FolderConfig, NetworkConfig};
@@ -182,14 +184,27 @@ impl WatcherTargets {
     }
 
     /// Record the latest push state reported by the client (used for the UI).
-    fn store_push_state(targets: &Rc<RefCell<WatcherTargets>>, state: PushState, message: String) {
+    ///
+    /// `replaces_interval_poll` says whether a connected channel is trustworthy
+    /// enough to stand in for the periodic poll; see
+    /// [`push_suppresses_interval_poll`].
+    fn store_push_state(
+        targets: &Rc<RefCell<WatcherTargets>>,
+        state: PushState,
+        message: String,
+        replaces_interval_poll: bool,
+    ) {
         if let Ok(mut current) = targets.try_borrow_mut() {
             let payload = (state, message);
             current.push_state = Some(payload.clone());
             // Issue #185: while push is connected it is the real-time source of
             // truth, so the periodic remote-interval poll can be skipped. Tell
             // every folder scheduler whether to drop `RemoteInterval`.
-            let ready = state == PushState::Connected;
+            //
+            // Issue #346: not for every channel. An OpenCloud SSE stream can go
+            // silently dead with no way for the client to tell, so there the
+            // poll stays armed and the stream only makes it faster.
+            let ready = replaces_interval_poll && state == PushState::Connected;
             for scheduler in &current.schedulers {
                 scheduler.set_remote_push_ready(ready);
             }
@@ -903,7 +918,17 @@ impl AccountRuntime {
             self.account.provider,
             move |file_ids| WatcherTargets::apply_remote_push(&file_targets, file_ids),
             move || WatcherTargets::apply_server_notification(&notification_targets),
-            move |state, message| WatcherTargets::store_push_state(&state_targets, state, message),
+            {
+                let replaces_interval_poll = push_suppresses_interval_poll(self.account.provider);
+                move |state, message| {
+                    WatcherTargets::store_push_state(
+                        &state_targets,
+                        state,
+                        message,
+                        replaces_interval_poll,
+                    )
+                }
+            },
         ))
     }
 
@@ -1979,7 +2004,9 @@ mod tests {
     }
 
     #[test]
-    fn opencloud_account_never_gets_a_push_client() {
+    fn opencloud_account_now_gets_a_push_client() {
+        // Issue #346: it used to get none, because the provider had no channel
+        // at all. It has one now (SSE), discovered by the same worker.
         let source = fake_source();
         let mut account = sample_account(true);
         account.provider = Provider::OpenCloud;
@@ -1993,7 +2020,63 @@ mod tests {
             SuspendWatcher::new(Box::new(FakeSuspendProbe::default())),
             runtime.default_push_for_test(),
         );
-        assert!(runtime.push_client().is_none());
+        assert!(runtime.push_client().is_some());
+    }
+
+    #[test]
+    fn only_a_nextcloud_channel_disarms_the_interval_poll() {
+        // Issue #185 against issue #346, on the one report they share: a channel
+        // saying it is connected disarms the periodic poll on Nextcloud, where
+        // notify_push proves liveness with ping/pong, and leaves it armed on
+        // OpenCloud, where a silent SSE stream and a dead one are
+        // indistinguishable.
+        for provider in [Provider::Nextcloud, Provider::OpenCloud] {
+            let source = fake_source();
+            let mut account = sample_account(true);
+            account.provider = provider;
+            account.sync.remote_push_enabled = true;
+            let mut runtime = AccountRuntime::new(
+                account,
+                NetworkConfig::default(),
+                source.clone(),
+                None,
+                false,
+            );
+            runtime.start_without_watchers();
+            let scheduler = runtime
+                .folders()
+                .values()
+                .next()
+                .expect("the sample account has a folder")
+                .scheduler();
+            let targets = Rc::clone(&runtime.targets);
+            targets.borrow_mut().schedulers.push(scheduler.clone());
+
+            // Exactly what the worker reports once the channel is up.
+            WatcherTargets::store_push_state(
+                &targets,
+                PushState::Connected,
+                "connected".to_string(),
+                push_suppresses_interval_poll(provider),
+            );
+
+            // The startup already armed timers, so only the delta is telling.
+            let before = source.borrow().pending();
+            scheduler.request(Trigger::RemoteInterval);
+            let after = source.borrow().pending();
+
+            match provider {
+                Provider::Nextcloud => assert_eq!(
+                    (after, scheduler.queue_len()),
+                    (before, 0),
+                    "notify_push must swallow the interval poll"
+                ),
+                Provider::OpenCloud => assert!(
+                    after > before || scheduler.queue_len() > 0,
+                    "the SSE channel must leave the interval poll working"
+                ),
+            }
+        }
     }
 
     #[test]
@@ -2144,6 +2227,7 @@ mod push_watcher_tests {
             &targets,
             PushState::Unsupported,
             "no notify_push".to_string(),
+            true,
         );
 
         for receiver in [&receiver_a, &receiver_b] {
@@ -2164,7 +2248,12 @@ mod push_watcher_tests {
         targets.borrow_mut().push_watchers.push(sender);
         drop(receiver);
 
-        WatcherTargets::store_push_state(&targets, PushState::Connected, "connected".to_string());
+        WatcherTargets::store_push_state(
+            &targets,
+            PushState::Connected,
+            "connected".to_string(),
+            true,
+        );
 
         assert!(targets.borrow().push_watchers.is_empty());
     }

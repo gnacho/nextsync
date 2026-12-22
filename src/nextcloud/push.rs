@@ -48,6 +48,10 @@ use crate::nextcloud::push_protocol::{
     basic_authorization, header_values, parse_http_head, parse_push_capability, parse_url,
     validate_push_transport, verify_websocket_handshake, HttpHead, PushEndpoints,
 };
+use crate::nextcloud::sse_protocol::{
+    is_remote_change_event, parse_sse_capability, sse_subscribe_url, take_sse_frames,
+    validate_sse_response, BodyFraming, SseFrame, SseLiveness,
+};
 use crate::state::PushState;
 
 /// The stream a push connection runs over: plain TCP or rustls TLS.
@@ -76,11 +80,43 @@ pub fn backoff_seconds(backoff_index: usize) -> u64 {
     BACKOFF_SECONDS[backoff_index.min(BACKOFF_SECONDS.len() - 1)]
 }
 
-/// Whether the provider exposes a push channel at all.
+/// Whether the provider exposes a channel for remote change notifications.
 ///
-/// Only Nextcloud has notify_push; OpenCloud accounts rely on remote-interval
-/// polling and must never start a push worker.
+/// Both do, by different means, and the worker discovers which from the same
+/// capabilities payload: Nextcloud advertises `notify_push` endpoints and talks
+/// WebSocket, OpenCloud advertises `core.support-sse` and talks Server-Sent
+/// Events (issue #346).
 pub fn remote_push_supported(provider: Provider) -> bool {
+    // Exhaustive on purpose: a provider added later must state whether it has a
+    // channel instead of inheriting `true` from this one.
+    match provider {
+        Provider::Nextcloud | Provider::OpenCloud => true,
+    }
+}
+
+/// Whether the provider has the notifications API the desktop notifications
+/// watcher polls (shares, comments, mentions; issue #31).
+///
+/// Nextcloud only. This used to be gated on [`remote_push_supported`], which
+/// was the same predicate until OpenCloud gained a change channel of its own:
+/// having one says nothing about serving `/ocs/v2.php/apps/notifications`.
+pub fn server_notifications_supported(provider: Provider) -> bool {
+    matches!(provider, Provider::Nextcloud)
+}
+
+/// Whether a connected channel is trustworthy enough to skip the periodic
+/// remote-interval poll (issue #185).
+///
+/// Nextcloud only, and the reason is liveness. notify_push runs over a
+/// WebSocket with ping/pong, so a stuck proxy is detected within
+/// [`PUSH_HEARTBEAT_TIMEOUT_MS`] and the channel reconnects. OpenCloud's SSE
+/// stream has no ping/pong and its server-side keepalive is off unless an admin
+/// sets `SSE_KEEPALIVE_INTERVAL`, so on a default deployment a healthy idle
+/// stream and a zombie one look identical from the client. Dropping the poll
+/// there would turn one stuck connection into an account that silently stops
+/// syncing, so SSE is an accelerator on top of the poll rather than a
+/// replacement for it.
+pub fn push_suppresses_interval_poll(provider: Provider) -> bool {
     matches!(provider, Provider::Nextcloud)
 }
 
@@ -390,7 +426,7 @@ impl NotifyPushClient {
                 self.clear_connection();
                 self.on_state(
                     PushState::Unsupported,
-                    t("This server does not offer notify_push."),
+                    t("This server does not offer a push channel."),
                 );
             }
             PushEventKind::Authenticated => {
@@ -597,10 +633,33 @@ fn push_worker_main(inputs: WorkerInputs) {
     let endpoints = match parse_capabilities(&response.body) {
         Ok(Some(endpoints)) => endpoints,
         Ok(None) => {
-            let _ = tx.send_blocking(PushEvent {
-                generation,
-                kind: PushEventKind::Unsupported,
-            });
+            // No notify_push block. OpenCloud announces its own channel in the
+            // very same payload (`core.support-sse`), so switching transports
+            // costs no extra round trip (issue #346).
+            match parse_capabilities_sse(&response.body) {
+                Ok(true) => {
+                    sse_worker_main(SseWorkerInputs {
+                        generation,
+                        server,
+                        authorization,
+                        tls,
+                        stop,
+                        tx,
+                    });
+                }
+                Ok(false) => {
+                    let _ = tx.send_blocking(PushEvent {
+                        generation,
+                        kind: PushEventKind::Unsupported,
+                    });
+                }
+                Err(reason) => {
+                    let _ = tx.send_blocking(PushEvent {
+                        generation,
+                        kind: PushEventKind::DiscoverFailed(reason),
+                    });
+                }
+            }
             return;
         }
         Err(reason) => {
@@ -810,6 +869,215 @@ fn graceful_close(websocket: &mut WebSocket<PushStream>) {
 fn generate_websocket_key() -> String {
     let nonce: [u8; 16] = rand::random();
     data_encoding::BASE64.encode(&nonce)
+}
+
+/// Inputs of one SSE worker thread (issue #346).
+///
+/// Shorter than [`WorkerInputs`]: the stream authenticates with the same HTTP
+/// header that fetched the capabilities, so there is no pre-auth token to
+/// negotiate and no password fallback to force.
+struct SseWorkerInputs {
+    generation: u64,
+    server: String,
+    authorization: String,
+    tls: Arc<ClientConfig>,
+    stop: Arc<AtomicBool>,
+    tx: async_channel::Sender<PushEvent>,
+}
+
+/// Read `core.support-sse` out of a capabilities response body.
+fn parse_capabilities_sse(body: &[u8]) -> Result<bool, String> {
+    let payload: Value =
+        serde_json::from_slice(body).map_err(|e| format!("Invalid capabilities response: {e}"))?;
+    parse_sse_capability(&payload)
+}
+
+/// The OpenCloud counterpart of the notify_push message loop: one long-lived
+/// authenticated GET whose body is an event stream.
+///
+/// Reuses the machinery around it unchanged. Every change event becomes a
+/// [`PushEventKind::FileNotification`] with no ids, which is the same "a remote
+/// change happened somewhere" fan-out a legacy `notify_file` hint produces, so
+/// the main thread, the scheduler and the UI need to know nothing about the
+/// transport.
+fn sse_worker_main(inputs: SseWorkerInputs) {
+    let SseWorkerInputs {
+        generation,
+        server,
+        authorization,
+        tls,
+        stop,
+        tx,
+    } = inputs;
+
+    let fail = |reason: String| {
+        let _ = tx.send_blocking(PushEvent {
+            generation,
+            kind: PushEventKind::DiscoverFailed(reason),
+        });
+    };
+    let closed = |reason: String| {
+        let _ = tx.send_blocking(PushEvent {
+            generation,
+            kind: PushEventKind::Closed {
+                reason,
+                // The stream carries its credentials in a header, so there is
+                // no pre-auth token whose failure would justify a retry with
+                // the password: every close is just a reconnect.
+                auth_mode: AuthMode::Password,
+                authenticated: true,
+            },
+        });
+    };
+
+    // Turning frames into events, called both for the bytes that shared the
+    // read with the response headers and for every read after it.
+    let deliver = |decoded: &mut Vec<u8>, liveness: &mut SseLiveness, now_ms: u64| {
+        for frame in take_sse_frames(decoded) {
+            match frame {
+                // Only proof of life, but that is exactly what the liveness
+                // tracker needs to learn the cadence.
+                SseFrame::Comment(_) => liveness.note_comment(now_ms),
+                SseFrame::Event { name, .. } => {
+                    let name = name.unwrap_or_default();
+                    if is_remote_change_event(&name) {
+                        let _ = tx.send_blocking(PushEvent {
+                            generation,
+                            kind: PushEventKind::FileNotification(Vec::new()),
+                        });
+                    }
+                }
+            }
+        }
+    };
+
+    let url = sse_subscribe_url(&server);
+    let parts = match parse_url(&url) {
+        Ok(parts) => parts,
+        Err(reason) => return fail(reason),
+    };
+    let mut stream = match connect_stream(&parts, &tls, &stop) {
+        Ok(stream) => stream,
+        Err(reason) => return fail(reason),
+    };
+    let request = build_http_request(
+        "GET",
+        &parts.path,
+        &parts.host,
+        parts.port,
+        &[
+            ("Accept", "text/event-stream"),
+            // Without it an intermediate cache may buffer the whole response,
+            // which for a stream means nothing is delivered until it ends.
+            ("Cache-Control", "no-cache"),
+            ("OCS-APIREQUEST", "true"),
+            ("Authorization", authorization.as_str()),
+        ],
+    );
+    if let Err(reason) = write_stream(&mut stream, request.as_bytes()) {
+        return fail(reason);
+    }
+    let (head, tail) = match read_until_headers_done(&mut stream, &stop) {
+        Ok(parts) => parts,
+        Err(reason) => return fail(reason),
+    };
+    let head = match parse_http_head(&head) {
+        Ok(head) => head,
+        Err(reason) => return fail(reason),
+    };
+    if head.status == 401 || head.status == 403 {
+        let _ = tx.send_blocking(PushEvent {
+            generation,
+            kind: PushEventKind::AuthRequired,
+        });
+        return;
+    }
+    if let Err(reason) = validate_sse_response(&head) {
+        return fail(reason);
+    }
+
+    // The headers arrive in the same read as the first body bytes, so whatever
+    // came after them is already part of the stream.
+    let mut framing = BodyFraming::from_head(&head);
+    let mut raw = tail;
+    let mut decoded: Vec<u8> = Vec::new();
+    if let Err(reason) = framing.decode(&mut raw, &mut decoded) {
+        return fail(reason);
+    }
+    let _ = tx.send_blocking(PushEvent {
+        generation,
+        kind: PushEventKind::Authenticated,
+    });
+
+    let started = Instant::now();
+    let mut liveness = SseLiveness::new(0);
+    // A server is free to put the first frames in the same packet as the
+    // response headers, so they are delivered now: waiting for a read that may
+    // never come would drop them.
+    deliver(&mut decoded, &mut liveness, 0);
+    if let BodyFraming::Chunked(decoder) = &framing {
+        if decoder.finished() {
+            return closed("The event stream ended.".to_string());
+        }
+    }
+    let mut chunk = [0u8; 4096];
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let now_ms = started.elapsed().as_millis() as u64;
+        if liveness.is_stale(now_ms) {
+            return closed(
+                "The event stream went silent between keepalives; reconnecting.".to_string(),
+            );
+        }
+        match read_tick(&mut stream, &mut chunk, &stop) {
+            // A read timeout: no bytes this tick, which on a stream is the
+            // normal state of affairs rather than a problem.
+            Ok(None) => continue,
+            Ok(Some(0)) => return closed("The server closed the event stream.".to_string()),
+            Ok(Some(read)) => {
+                liveness.note_activity(now_ms);
+                raw.extend_from_slice(&chunk[..read]);
+                if let Err(reason) = framing.decode(&mut raw, &mut decoded) {
+                    return closed(reason);
+                }
+                deliver(&mut decoded, &mut liveness, now_ms);
+                if let BodyFraming::Chunked(decoder) = &framing {
+                    if decoder.finished() {
+                        return closed("The event stream ended.".to_string());
+                    }
+                }
+            }
+            Err(reason) => {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                return closed(reason);
+            }
+        }
+    }
+}
+
+/// One read attempt that hands control back on a timeout.
+///
+/// [`read_retry`] loops until bytes arrive, which is right for a body of known
+/// length and wrong for a stream: the loop has to check liveness and the stop
+/// flag between reads. `Ok(None)` means the read timed out with nothing to
+/// show, `Ok(Some(0))` that the peer closed.
+fn read_tick(
+    stream: &mut impl Read,
+    chunk: &mut [u8],
+    stop: &AtomicBool,
+) -> Result<Option<usize>, String> {
+    if stop.load(Ordering::SeqCst) {
+        return Err("Push connection stopped.".to_string());
+    }
+    match stream.read(chunk) {
+        Ok(read) => Ok(Some(read)),
+        Err(error) if is_would_block(&error) => Ok(None),
+        Err(error) => Err(format!("Read failed: {error}")),
+    }
 }
 
 fn parse_capabilities(body: &[u8]) -> Result<Option<PushEndpoints>, String> {
@@ -1238,9 +1506,28 @@ mod tests {
     }
 
     #[test]
-    fn remote_push_supported_only_for_nextcloud() {
+    fn both_providers_have_a_remote_change_channel() {
+        // Issue #346: OpenCloud used to have none, so the three predicates
+        // below were one. They are not interchangeable any more.
         assert!(remote_push_supported(Provider::Nextcloud));
-        assert!(!remote_push_supported(Provider::OpenCloud));
+        assert!(remote_push_supported(Provider::OpenCloud));
+    }
+
+    #[test]
+    fn only_nextcloud_has_the_notifications_api() {
+        // Having a change channel says nothing about serving
+        // `/ocs/v2.php/apps/notifications` (issue #31's watcher).
+        assert!(server_notifications_supported(Provider::Nextcloud));
+        assert!(!server_notifications_supported(Provider::OpenCloud));
+    }
+
+    #[test]
+    fn only_nextcloud_replaces_the_interval_poll() {
+        // The SSE stream has no ping/pong and its keepalive is off by default,
+        // so a zombie stream is indistinguishable from an idle one: the poll
+        // has to stay armed as the safety net (issue #185 vs issue #346).
+        assert!(push_suppresses_interval_poll(Provider::Nextcloud));
+        assert!(!push_suppresses_interval_poll(Provider::OpenCloud));
     }
 
     #[test]
@@ -1269,10 +1556,20 @@ mod tests {
     // ---- facade state transitions (no network) --------------------------------
 
     #[test]
-    fn enabling_push_is_a_no_op_for_providers_without_a_channel() {
-        let client = NotifyPushClient::new(Provider::OpenCloud, |_| {}, || {}, |_, _| {});
-        client.set_enabled(true);
-        assert!(!client.is_enabled());
+    fn enabling_push_now_works_for_opencloud() {
+        // Issue #346: the Settings switch used to be silently inert on an
+        // OpenCloud account.
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let client = NotifyPushClient::new(Provider::OpenCloud, |_| {}, || {}, |_, _| {});
+                client.set_enabled(true);
+                assert!(client.is_enabled());
+            })
+            .expect("the test main context is available");
     }
 
     #[test]
@@ -1340,19 +1637,34 @@ mod tests {
     }
 
     #[test]
-    fn opencloud_account_never_attempts_to_connect() {
-        let (client, states, notifications) = test_client(Provider::OpenCloud);
-        client.configure("https://cloud.example.com", "alice", "secret", true);
-        let states = states.borrow();
-        assert!(
-            !states.iter().any(|(state, _)| matches!(
-                state,
-                PushState::Connecting | PushState::Reconnecting | PushState::Connected
-            )),
-            "an OpenCloud account must not try to connect: {states:?}"
-        );
-        assert_eq!(notifications.get(), 0);
-        assert_eq!(states.last().unwrap().0, PushState::Disabled);
+    fn opencloud_account_connects_like_a_nextcloud_one() {
+        // Issue #346: it used to park in Disabled without ever trying. The
+        // transport is decided later, from the capabilities payload, so the
+        // client-side path up to the first connect is provider-agnostic.
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let (client, states, _notifications) = test_client(Provider::OpenCloud);
+                client.configure("https://cloud.example.com", "alice", "secret", true);
+                let states = states.borrow();
+                assert!(
+                    states
+                        .iter()
+                        .any(|(state, _)| matches!(state, PushState::Connecting)),
+                    "an OpenCloud account must now try to connect: {states:?}"
+                );
+                // The initial Disabled is the client's own starting state; what
+                // matters is that it does not *end* there any more.
+                assert_eq!(
+                    states.last().map(|(state, _)| *state),
+                    Some(PushState::Connecting),
+                    "and must not park in Disabled: {states:?}"
+                );
+            })
+            .expect("the test main context is available");
     }
 
     // ---- tolerant handshake + message loop (direct worker, no GLib) ----------
@@ -1564,6 +1876,283 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, vec!["authenticated", "file_notification", "closed"]);
+    }
+
+    // ---- OpenCloud SSE transport (issue #346) --------------------------------
+
+    /// What the fake OpenCloud does with the subscribe request.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SseBehaviour {
+        /// Advertises the channel and streams a keepalive, an event the client
+        /// must ignore and a real change, then ends the body.
+        Stream,
+        /// Advertises the channel but rejects the credentials.
+        Unauthorized,
+        /// Announces no channel at all (an OpenCloud older than the service).
+        NoChannel,
+        /// Same stream, written as a single packet: headers and frames reach
+        /// the client in one read, which a real server is free to do.
+        OneWrite,
+    }
+
+    /// A tiny OpenCloud: the capabilities endpoint plus the event stream.
+    struct FakeSseServer {
+        addr: SocketAddr,
+        stop: Arc<AtomicBool>,
+        handle: Option<JoinHandle<()>>,
+        /// Subscribe requests that arrived with the headers the protocol needs.
+        well_formed_subscribes: Arc<AtomicUsize>,
+    }
+
+    impl FakeSseServer {
+        fn start(behaviour: SseBehaviour) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind the fake server");
+            let addr = listener.local_addr().expect("local address");
+            let stop = Arc::new(AtomicBool::new(false));
+            let well_formed_subscribes = Arc::new(AtomicUsize::new(0));
+            let handle = {
+                let stop = Arc::clone(&stop);
+                let subscribes = Arc::clone(&well_formed_subscribes);
+                let _ = listener.set_nonblocking(true);
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        match listener.accept() {
+                            Ok((stream, _)) => {
+                                handle_sse_connection(stream, behaviour, &subscribes)
+                            }
+                            Err(error) if is_would_block(&error) => {
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                })
+            };
+            Self {
+                addr,
+                stop,
+                handle: Some(handle),
+                well_formed_subscribes,
+            }
+        }
+
+        fn server_url(&self) -> String {
+            format!("http://{}", self.addr)
+        }
+
+        fn well_formed_subscribes(&self) -> usize {
+            self.well_formed_subscribes.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for FakeSseServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    /// Write one HTTP chunk (the framing a Go server uses for a stream).
+    fn write_chunk(stream: &mut TcpStream, payload: &str) {
+        let _ = stream.write_all(format!("{:x}\r\n{payload}\r\n", payload.len()).as_bytes());
+        let _ = stream.flush();
+    }
+
+    fn handle_sse_connection(
+        mut stream: TcpStream,
+        behaviour: SseBehaviour,
+        well_formed_subscribes: &Arc<AtomicUsize>,
+    ) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while find_subsequence(&head, b"\r\n\r\n").is_none() {
+            match stream.read(&mut byte) {
+                Ok(0) => return,
+                Ok(_) => head.push(byte[0]),
+                Err(_) => return,
+            }
+            if head.len() > 8192 {
+                return;
+            }
+        }
+        let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+        let path = head.lines().next().unwrap_or_default().to_string();
+
+        if path.contains("/ocs/v2.php/cloud/capabilities") {
+            // `support-sse` is the only field the client reads, but the rest is
+            // there so the payload is shaped like the real one.
+            let core = if behaviour == SseBehaviour::NoChannel {
+                r#""pollinterval": 60"#
+            } else {
+                r#""pollinterval": 60, "support-sse": true"#
+            };
+            let body = format!(r#"{{"ocs":{{"data":{{"capabilities":{{"core":{{{core}}}}}}}}}}}"#);
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            let _ = stream.flush();
+            return;
+        }
+
+        if !path.contains("/ocs/v2.php/apps/notifications/api/v1/notifications/sse") {
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+            return;
+        }
+
+        if behaviour == SseBehaviour::Unauthorized {
+            let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+            let _ = stream.flush();
+            return;
+        }
+
+        // The stream is useless without these two: one asks for the stream
+        // instead of a buffered document, the other carries the user.
+        if head.contains("accept: text/event-stream") && head.contains("authorization: basic ") {
+            well_formed_subscribes.fetch_add(1, Ordering::SeqCst);
+        }
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n";
+        if behaviour == SseBehaviour::OneWrite {
+            let body = [
+                ": keepalive\n\n",
+                "id: 1\ndata: {\"itemid\":\"a!b\"}\nevent: file-locked\n\n",
+                "id: 2\ndata: {\"itemid\":\"a!c\",\"etag\":\"x\"}\nevent: item-moved\n\n",
+            ]
+            .iter()
+            .map(|payload| format!("{:x}\r\n{payload}\r\n", payload.len()))
+            .collect::<String>();
+            let _ = stream.write_all(format!("{head}{body}0\r\n\r\n").as_bytes());
+            let _ = stream.flush();
+            return;
+        }
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.flush();
+        // Field order and the comment shape are the server's own (`r3labs/sse`).
+        write_chunk(&mut stream, ": keepalive\n\n");
+        write_chunk(
+            &mut stream,
+            "id: 1\ndata: {\"itemid\":\"a!b\"}\nevent: file-locked\n\n",
+        );
+        write_chunk(
+            &mut stream,
+            "id: 2\ndata: {\"itemid\":\"a!c\",\"etag\":\"x\"}\nevent: item-moved\n\n",
+        );
+        let _ = stream.write_all(b"0\r\n\r\n");
+        let _ = stream.flush();
+        // Dropping the stream closes it gracefully. An explicit
+        // `shutdown(Both)` can answer the peer's still-unread bytes with an
+        // RST, which turns a fine response into a read error.
+    }
+
+    fn run_sse_worker(server: &FakeSseServer, expected: usize) -> Vec<PushEvent> {
+        let (tx, rx) = async_channel::unbounded::<PushEvent>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let tx = tx.clone();
+            let url = server.server_url();
+            std::thread::spawn(move || {
+                // The whole pipeline, discovery included: the transport is
+                // chosen from the capabilities payload, not by the caller.
+                push_worker_main(WorkerInputs {
+                    generation: 1,
+                    server: url,
+                    username: "alice".to_string(),
+                    password: "secret".to_string(),
+                    force_password_auth: false,
+                    tls: test_tls_config(),
+                    stop,
+                    tx,
+                });
+            })
+        };
+        let events = collect_events(&rx, expected, Duration::from_secs(15));
+        let _ = worker.join();
+        events
+    }
+
+    #[test]
+    fn an_opencloud_server_is_served_over_sse() {
+        // Issue #346 end to end: discovery picks SSE off `core.support-sse`,
+        // the stream is consumed, and only the event that can change content
+        // becomes a notification.
+        let server = FakeSseServer::start(SseBehaviour::Stream);
+        let events = run_sse_worker(&server, 3);
+        let kinds: Vec<&str> = events
+            .iter()
+            .map(|event| match &event.kind {
+                PushEventKind::Authenticated => "authenticated",
+                PushEventKind::FileNotification(_) => "file_notification",
+                PushEventKind::Closed { .. } => "closed",
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .collect();
+        // One notification, not two: `file-locked` came first and must be
+        // dropped, `item-moved` must not.
+        assert_eq!(kinds, vec!["authenticated", "file_notification", "closed"]);
+        assert_eq!(
+            server.well_formed_subscribes(),
+            1,
+            "the subscribe request must carry Accept and Authorization"
+        );
+    }
+
+    #[test]
+    fn frames_sharing_the_read_with_the_headers_are_not_lost() {
+        // The read that brings the response headers can bring frames too, and
+        // the worker used to decode them and then wait for a read to deliver
+        // them, which on a server that said everything at once never came: the
+        // change was dropped and the folder stayed stale until the next poll.
+        let server = FakeSseServer::start(SseBehaviour::OneWrite);
+        let events = run_sse_worker(&server, 3);
+        let kinds: Vec<&str> = events
+            .iter()
+            .map(|event| match &event.kind {
+                PushEventKind::Authenticated => "authenticated",
+                PushEventKind::FileNotification(_) => "file_notification",
+                PushEventKind::Closed { .. } => "closed",
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds, vec!["authenticated", "file_notification", "closed"]);
+    }
+
+    #[test]
+    fn a_rejected_sse_subscription_asks_for_credentials() {
+        // A 401 on the stream must park the channel instead of reconnecting
+        // forever on a credential the server has already refused.
+        let server = FakeSseServer::start(SseBehaviour::Unauthorized);
+        let events = run_sse_worker(&server, 1);
+        assert!(
+            matches!(
+                events.first().map(|event| &event.kind),
+                Some(PushEventKind::AuthRequired)
+            ),
+            "expected AuthRequired, got {:?}",
+            events.iter().map(|event| &event.kind).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn an_opencloud_without_the_service_reports_no_channel() {
+        // An older OpenCloud advertises neither notify_push nor support-sse:
+        // the account falls back to interval polling, which is what
+        // `Unsupported` means to the main thread.
+        let server = FakeSseServer::start(SseBehaviour::NoChannel);
+        let events = run_sse_worker(&server, 1);
+        assert!(
+            matches!(
+                events.first().map(|event| &event.kind),
+                Some(PushEventKind::Unsupported)
+            ),
+            "expected Unsupported, got {:?}",
+            events.iter().map(|event| &event.kind).collect::<Vec<_>>()
+        );
     }
 
     /// A `notify_notification` text message must surface as a

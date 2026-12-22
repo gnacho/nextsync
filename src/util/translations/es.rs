@@ -456,7 +456,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("This folder has no synchronization journal yet, so every local file counts as new. Remote changes are not included.", "Esta carpeta aún no tiene registro de sincronización, así que cada archivo local cuenta como nuevo. Los cambios remotos no se incluyen."),
     ("This folder was synchronized before.", "Esta carpeta se sincronizó anteriormente."),
     ("This local folder is already added.", "Esta carpeta local ya está añadida."),
-    ("This server does not offer notify_push.", "Este servidor no ofrece notify_push."),
+    ("This server does not offer a push channel.", "Este servidor no ofrece un canal de notificaciones push."),
     ("This space has no folders.", "Este espacio no tiene carpetas."),
     ("This update is mandatory. NextSync will not start synchronization or allow use of the current version.", "Esta actualización es obligatoria. NextSync no iniciará la sincronización ni permitirá usar la versión actual."),
     ("This update is optional. NextSync can continue running while you decide when to install it.", "Esta actualización es opcional. NextSync puede seguir funcionando mientras decide cuándo instalarla."),
