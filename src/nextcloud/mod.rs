@@ -8,4 +8,5 @@ pub mod native_runner;
 pub mod provider;
 pub mod push;
 pub mod push_protocol;
+pub mod sse_protocol;
 pub mod sync_progress;

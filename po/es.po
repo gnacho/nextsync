@@ -2805,8 +2805,8 @@ msgstr "Estado del push"
 msgid "Rescan the folder from the server"
 msgstr "Volver a leer la carpeta desde el servidor"
 
-msgid "This server does not offer notify_push."
-msgstr "Este servidor no ofrece notify_push."
+msgid "This server does not offer a push channel."
+msgstr "Este servidor no ofrece un canal de notificaciones push."
 
 #: src/ui/settings.rs
 msgid "When a file changed on both sides"

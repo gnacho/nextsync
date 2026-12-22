@@ -128,12 +128,15 @@ fn main() {
             // Show the server's own notifications (shares, comments, mentions)
             // as desktop notifications when the preference is on (issue #31).
             // One watcher per Nextcloud account: OpenCloud has no notifications
-            // API, so it is gated the same way the notify_push trigger is.
+            // API. Its own predicate since issue #346: OpenCloud does have a
+            // remote change channel now, which says nothing about this one.
             // The notify_push `notify_notification` hint pokes the watcher for
             // near-instant delivery; a periodic poll covers the rest. The
             // watchers stay alive through their GLib timers and the push hook.
             for runtime in account_manager.runtimes().values() {
-                if !nextsync::nextcloud::push::remote_push_supported(runtime.account.provider) {
+                if !nextsync::nextcloud::push::server_notifications_supported(
+                    runtime.account.provider,
+                ) {
                     continue;
                 }
                 let watcher = std::rc::Rc::new(

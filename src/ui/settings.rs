@@ -3243,7 +3243,7 @@ mod push_status_tests {
             let row = libadwaita::ActionRow::builder()
                 .title("Push status")
                 .build();
-            let message = t("This server does not offer notify_push.");
+            let message = t("This server does not offer a push channel.");
 
             refresh_push_status(&row, Some((PushState::Unsupported, message.to_string())));
 
