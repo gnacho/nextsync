@@ -930,6 +930,27 @@ fn sse_worker_main(inputs: SseWorkerInputs) {
         });
     };
 
+    // Turning frames into events, called both for the bytes that shared the
+    // read with the response headers and for every read after it.
+    let deliver = |decoded: &mut Vec<u8>, liveness: &mut SseLiveness, now_ms: u64| {
+        for frame in take_sse_frames(decoded) {
+            match frame {
+                // Only proof of life, but that is exactly what the liveness
+                // tracker needs to learn the cadence.
+                SseFrame::Comment(_) => liveness.note_comment(now_ms),
+                SseFrame::Event { name, .. } => {
+                    let name = name.unwrap_or_default();
+                    if is_remote_change_event(&name) {
+                        let _ = tx.send_blocking(PushEvent {
+                            generation,
+                            kind: PushEventKind::FileNotification(Vec::new()),
+                        });
+                    }
+                }
+            }
+        }
+    };
+
     let url = sse_subscribe_url(&server);
     let parts = match parse_url(&url) {
         Ok(parts) => parts,
@@ -990,6 +1011,15 @@ fn sse_worker_main(inputs: SseWorkerInputs) {
 
     let started = Instant::now();
     let mut liveness = SseLiveness::new(0);
+    // A server is free to put the first frames in the same packet as the
+    // response headers, so they are delivered now: waiting for a read that may
+    // never come would drop them.
+    deliver(&mut decoded, &mut liveness, 0);
+    if let BodyFraming::Chunked(decoder) = &framing {
+        if decoder.finished() {
+            return closed("The event stream ended.".to_string());
+        }
+    }
     let mut chunk = [0u8; 4096];
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -1012,22 +1042,7 @@ fn sse_worker_main(inputs: SseWorkerInputs) {
                 if let Err(reason) = framing.decode(&mut raw, &mut decoded) {
                     return closed(reason);
                 }
-                for frame in take_sse_frames(&mut decoded) {
-                    match frame {
-                        // Only proof of life, but that is exactly what the
-                        // liveness tracker needs to learn the cadence.
-                        SseFrame::Comment(_) => liveness.note_comment(now_ms),
-                        SseFrame::Event { name, .. } => {
-                            let name = name.unwrap_or_default();
-                            if is_remote_change_event(&name) {
-                                let _ = tx.send_blocking(PushEvent {
-                                    generation,
-                                    kind: PushEventKind::FileNotification(Vec::new()),
-                                });
-                            }
-                        }
-                    }
-                }
+                deliver(&mut decoded, &mut liveness, now_ms);
                 if let BodyFraming::Chunked(decoder) = &framing {
                     if decoder.finished() {
                         return closed("The event stream ended.".to_string());
@@ -1875,6 +1890,9 @@ mod tests {
         Unauthorized,
         /// Announces no channel at all (an OpenCloud older than the service).
         NoChannel,
+        /// Same stream, written as a single packet: headers and frames reach
+        /// the client in one read, which a real server is free to do.
+        OneWrite,
     }
 
     /// A tiny OpenCloud: the capabilities endpoint plus the event stream.
@@ -1999,9 +2017,21 @@ mod tests {
         if head.contains("accept: text/event-stream") && head.contains("authorization: basic ") {
             well_formed_subscribes.fetch_add(1, Ordering::SeqCst);
         }
-        let _ = stream.write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n",
-        );
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n";
+        if behaviour == SseBehaviour::OneWrite {
+            let body = [
+                ": keepalive\n\n",
+                "id: 1\ndata: {\"itemid\":\"a!b\"}\nevent: file-locked\n\n",
+                "id: 2\ndata: {\"itemid\":\"a!c\",\"etag\":\"x\"}\nevent: item-moved\n\n",
+            ]
+            .iter()
+            .map(|payload| format!("{:x}\r\n{payload}\r\n", payload.len()))
+            .collect::<String>();
+            let _ = stream.write_all(format!("{head}{body}0\r\n\r\n").as_bytes());
+            let _ = stream.flush();
+            return;
+        }
+        let _ = stream.write_all(head.as_bytes());
         let _ = stream.flush();
         // Field order and the comment shape are the server's own (`r3labs/sse`).
         write_chunk(&mut stream, ": keepalive\n\n");
@@ -2070,6 +2100,26 @@ mod tests {
             1,
             "the subscribe request must carry Accept and Authorization"
         );
+    }
+
+    #[test]
+    fn frames_sharing_the_read_with_the_headers_are_not_lost() {
+        // The read that brings the response headers can bring frames too, and
+        // the worker used to decode them and then wait for a read to deliver
+        // them, which on a server that said everything at once never came: the
+        // change was dropped and the folder stayed stale until the next poll.
+        let server = FakeSseServer::start(SseBehaviour::OneWrite);
+        let events = run_sse_worker(&server, 3);
+        let kinds: Vec<&str> = events
+            .iter()
+            .map(|event| match &event.kind {
+                PushEventKind::Authenticated => "authenticated",
+                PushEventKind::FileNotification(_) => "file_notification",
+                PushEventKind::Closed { .. } => "closed",
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds, vec!["authenticated", "file_notification", "closed"]);
     }
 
     #[test]
