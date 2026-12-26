@@ -57,6 +57,9 @@ impl HttpClient {
             .allow_non_standard_methods(true)
             .timeout_global(Some(opts.timeout))
             .max_redirects(0)
+            // The default keeps 3: one fewer than the workers of every phase,
+            // which would open a new TLS connection over and over.
+            .max_idle_connections_per_host(8)
             .tls_config(tls.build());
         if let Some(proxy) = &opts.proxy {
             let p = ureq::Proxy::new(proxy).map_err(|e| Error::Config(format!("proxy: {e}")))?;

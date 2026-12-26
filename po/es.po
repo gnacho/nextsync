@@ -2685,6 +2685,12 @@ msgstr "Carpeta remota: {folder}"
 msgid "Waiting to synchronize"
 msgstr "A la espera"
 
+msgid "checking the server · {count} folder"
+msgstr "analizando el servidor · {count} carpeta"
+
+msgid "checking the server · {count} folders"
+msgstr "analizando el servidor · {count} carpetas"
+
 msgid "checking {file}"
 msgstr "comprobando {file}"
 

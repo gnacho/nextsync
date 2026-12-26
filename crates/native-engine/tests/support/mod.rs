@@ -1,6 +1,7 @@
 //! An in-memory WebDAV server with Nextcloud's ETag rules (a change moves the
 //! ETag of every ancestor) and injectable failures, so whole engine runs can
 //! be tested without a real server.
+#![allow(dead_code)] // every test binary uses a different part of it
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -31,6 +32,10 @@ struct State {
     clock: u64,
     failures: Vec<Failure>,
     log: Vec<String>,
+    /// How long each PROPFIND takes, and how many overlapped at most.
+    delay: std::time::Duration,
+    listing: usize,
+    peak: usize,
 }
 
 impl State {
@@ -125,6 +130,16 @@ impl Server {
         });
     }
 
+    /// Make every PROPFIND take this long, like a server far away.
+    pub fn slow_listings(&self, delay: std::time::Duration) {
+        self.state.lock().unwrap().delay = delay;
+    }
+
+    /// The most PROPFINDs that were ever in progress at once.
+    pub fn peak_listings(&self) -> usize {
+        self.state.lock().unwrap().peak
+    }
+
     /// `METHOD path` of every request since the last call.
     pub fn take_log(&self) -> Vec<String> {
         std::mem::take(&mut self.state.lock().unwrap().log)
@@ -182,6 +197,16 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
         }
     }
 
+    if method == "PROPFIND" {
+        let delay = {
+            let mut state = shared.lock().unwrap();
+            state.listing += 1;
+            state.peak = state.peak.max(state.listing);
+            state.delay
+        };
+        std::thread::sleep(delay);
+        shared.lock().unwrap().listing -= 1;
+    }
     let (status, body) = respond(&mut shared.lock().unwrap(), &method, &path, &headers, body);
     let _ = write!(
         stream,
