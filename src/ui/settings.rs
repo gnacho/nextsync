@@ -1050,12 +1050,12 @@ fn build_advanced_page(
     }
     {
         let store = store.clone();
-        export_row.connect_activated(move |_| export_configuration(&store));
+        export_row.connect_activated(move |row| export_configuration(row, &store));
     }
     {
         let store = store.clone();
         let callbacks = callbacks.clone();
-        import_row.connect_activated(move |_| import_configuration(&store, &callbacks));
+        import_row.connect_activated(move |row| import_configuration(row, &store, &callbacks));
     }
     backup_group.add(&export_row);
     backup_group.add(&import_row);
@@ -1599,8 +1599,8 @@ pub fn present_add_folder_dialog(
         .css_classes(["flat"])
         .build();
     let entry_for_picker = local_entry.clone();
-    choose.connect_clicked(move |_| {
-        choose_local_folder(entry_for_picker.clone(), provider);
+    choose.connect_clicked(move |button| {
+        choose_local_folder(button, entry_for_picker.clone(), provider);
     });
     local_entry.add_suffix(&choose);
     entry_box.append(&local_entry);
@@ -1910,25 +1910,12 @@ fn size_threshold_bytes(store: &ConfigStore) -> Option<u64> {
 }
 
 /// Present a folder chooser and write the selection into the entry row.
-fn choose_local_folder(entry: libadwaita::EntryRow, provider: Provider) {
-    let dialog = gtk4::FileDialog::builder()
-        .title(match provider {
-            Provider::OpenCloud => t("Choose OpenCloud Folder"),
-            Provider::Nextcloud => t("Choose NextCloud Folder"),
-        })
-        .modal(true)
-        .build();
-    dialog.select_folder(
-        None::<&gtk4::Window>,
-        None::<&gio::Cancellable>,
-        move |result| {
-            if let Ok(file) = result {
-                if let Some(path) = file.path() {
-                    entry.set_text(&path.to_string_lossy());
-                }
-            }
-        },
-    );
+fn choose_local_folder(button: &gtk4::Button, entry: libadwaita::EntryRow, provider: Provider) {
+    let title = match provider {
+        Provider::OpenCloud => t("Choose OpenCloud Folder"),
+        Provider::Nextcloud => t("Choose NextCloud Folder"),
+    };
+    crate::ui::file_chooser::choose_folder(button, entry, title);
 }
 
 /// Outcome of resolving the remote-folder list for the Add Folder picker.
@@ -2644,7 +2631,7 @@ fn present_remove_account_step_two(
 // ---------------------------------------------------------------------------
 
 /// Export the full configuration to a user-chosen JSON file (issue #47).
-fn export_configuration(store: &ConfigStore) {
+fn export_configuration(row: &libadwaita::ActionRow, store: &ConfigStore) {
     let dialog = gtk4::FileDialog::new();
     dialog.set_title(t("Export configuration"));
     dialog.set_initial_name(Some("nextsync-config.json"));
@@ -2655,10 +2642,12 @@ fn export_configuration(store: &ConfigStore) {
             return;
         }
     };
+    let chooser = crate::ui::file_chooser::OpenChooser::from(row);
     dialog.save(
-        None::<&gtk4::Window>,
+        chooser.parent().as_ref(),
         None::<&gio::Cancellable>,
         move |result| {
+            let _open = chooser;
             let Ok(file) = result else {
                 // A dismissed dialog is a plain cancel, not a failure.
                 return;
@@ -2679,15 +2668,21 @@ fn export_configuration(store: &ConfigStore) {
 
 /// Import a configuration backup, validating it through the same loader
 /// before replacing the current settings atomically (issue #47).
-fn import_configuration(store: &ConfigStore, callbacks: &SettingsCallbacks) {
+fn import_configuration(
+    row: &libadwaita::ActionRow,
+    store: &ConfigStore,
+    callbacks: &SettingsCallbacks,
+) {
     let dialog = gtk4::FileDialog::new();
     dialog.set_title(t("Import configuration"));
     let store = store.clone();
     let callbacks = callbacks.clone();
+    let chooser = crate::ui::file_chooser::OpenChooser::from(row);
     dialog.open(
-        None::<&gtk4::Window>,
+        chooser.parent().as_ref(),
         None::<&gio::Cancellable>,
         move |result| {
+            let _open = chooser;
             let Ok(file) = result else {
                 return;
             };

@@ -1060,8 +1060,8 @@ fn present_add_folder_dialog(
         .css_classes(["flat"])
         .build();
     let entry_for_picker = local_entry.clone();
-    choose.connect_clicked(move |_| {
-        choose_local_folder(entry_for_picker.clone(), provider);
+    choose.connect_clicked(move |button| {
+        choose_local_folder(button, entry_for_picker.clone(), provider);
     });
     local_entry.add_suffix(&choose);
     entry_box.append(&local_entry);
@@ -1880,25 +1880,12 @@ fn populate_wizard_remote_picker(
 }
 
 /// Present a folder chooser and write the selection into the entry row.
-fn choose_local_folder(entry: libadwaita::EntryRow, provider: Provider) {
-    let dialog = gtk4::FileDialog::builder()
-        .title(match provider {
-            Provider::OpenCloud => t("Choose OpenCloud Folder"),
-            Provider::Nextcloud => t("Choose NextCloud Folder"),
-        })
-        .modal(true)
-        .build();
-    dialog.select_folder(
-        None::<&gtk4::Window>,
-        None::<&gio::Cancellable>,
-        move |result| {
-            if let Ok(file) = result {
-                if let Some(path) = file.path() {
-                    entry.set_text(&path.to_string_lossy());
-                }
-            }
-        },
-    );
+fn choose_local_folder(button: &gtk4::Button, entry: libadwaita::EntryRow, provider: Provider) {
+    let title = match provider {
+        Provider::OpenCloud => t("Choose OpenCloud Folder"),
+        Provider::Nextcloud => t("Choose NextCloud Folder"),
+    };
+    crate::ui::file_chooser::choose_folder(button, entry, title);
 }
 
 /// Load → mutate → save the top-level configuration.
