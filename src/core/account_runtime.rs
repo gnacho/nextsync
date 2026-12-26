@@ -17,6 +17,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 use crate::core::debounce::TimeoutSource;
 use crate::core::delete_guard::DeleteGuard;
@@ -60,6 +61,9 @@ fn default_watcher_factory() -> WatcherFactory {
         suspend: SuspendWatcher::login1(),
     })
 }
+
+/// How often the battery state is read again: sysfs does not push changes.
+const POWER_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Live scheduler/push handles the system watchers fan out to.
 ///
@@ -605,6 +609,8 @@ pub struct AccountRuntime {
     /// [`Self::stop`].
     network_watcher: Option<NetworkWatcher>,
     power_watcher: Option<PowerWatcher>,
+    /// Repeating timer that re-reads the battery while the preference is on.
+    power_poll: Option<u64>,
     suspend_watcher: Option<SuspendWatcher>,
     /// notify_push client; `None` for OpenCloud or when remote push is disabled.
     push: Option<NotifyPushClient>,
@@ -674,6 +680,7 @@ impl AccountRuntime {
             network,
             network_watcher: None,
             power_watcher: None,
+            power_poll: None,
             suspend_watcher: None,
             push: None,
             targets: Rc::new(RefCell::new(targets)),
@@ -806,6 +813,24 @@ impl AccountRuntime {
         for scheduler in &schedulers {
             scheduler.set_battery_paused(pause);
         }
+        self.poll_power();
+    }
+
+    /// (Re)arm the battery poll, only while the preference asks for it.
+    fn poll_power(&mut self) {
+        if let Some(id) = self.power_poll.take() {
+            self.source.borrow_mut().cancel(id);
+        }
+        if !self.targets.borrow().pause_on_battery {
+            return;
+        }
+        let Some(watcher) = self.power_watcher.clone() else {
+            return;
+        };
+        self.power_poll = Some(self.source.borrow_mut().add_repeating(
+            POWER_POLL_INTERVAL,
+            Box::new(move || watcher.clone().refresh()),
+        ));
     }
 
     /// Replace the network config used by future engine runs (issue #56).
@@ -931,7 +956,12 @@ impl AccountRuntime {
             WatcherTargets::apply_on_battery(&power_targets, on_battery)
         });
         let suspend_targets = Rc::clone(&self.targets);
-        suspend.set_on_resume(move || WatcherTargets::apply_resume(&suspend_targets));
+        let resumed_power = power.clone();
+        suspend.set_on_resume(move || {
+            // The charger may have been plugged or pulled while asleep.
+            resumed_power.clone().refresh();
+            WatcherTargets::apply_resume(&suspend_targets);
+        });
 
         // `start` reports the current network/battery state synchronously, which
         // fans out to the schedulers through the callbacks above.
@@ -943,6 +973,7 @@ impl AccountRuntime {
         self.power_watcher = Some(power);
         self.suspend_watcher = Some(suspend);
         self.push = push;
+        self.poll_power();
     }
 
     /// Build the notify_push client for this account, or `None` when the
@@ -1097,6 +1128,9 @@ impl AccountRuntime {
         }
         if let Some(mut power) = self.power_watcher.take() {
             power.stop();
+        }
+        if let Some(id) = self.power_poll.take() {
+            self.source.borrow_mut().cancel(id);
         }
         if let Some(mut suspend) = self.suspend_watcher.take() {
             suspend.stop();
@@ -2180,6 +2214,69 @@ mod tests {
         env.metered.set(true);
         net.set(true);
         assert!(env.metered_reads.get() > before, "metering not read again");
+    }
+
+    fn write_battery_status(root: &std::path::Path, status: &str) {
+        let battery = root.join("BAT0");
+        std::fs::create_dir_all(&battery).unwrap();
+        std::fs::write(battery.join("type"), "Battery\n").unwrap();
+        std::fs::write(battery.join("status"), format!("{status}\n")).unwrap();
+    }
+
+    /// A runtime that pauses on battery over a fake sysfs tree, started while
+    /// discharging.
+    fn runtime_on_battery(
+        root: &std::path::Path,
+        source: Rc<RefCell<FakeTimeoutSource>>,
+        suspend: &FakeSuspendProbe,
+    ) -> AccountRuntime {
+        write_battery_status(root, "Discharging");
+        let mut runtime = AccountRuntime::new(
+            sample_account(true),
+            NetworkConfig::default(),
+            source,
+            None,
+            true,
+        );
+        runtime.start_without_watchers();
+        runtime.mount_test(
+            online_network_watcher(),
+            PowerWatcher::new(Box::new(crate::core::power::SysfsPowerProbe::with_path(
+                root,
+            ))),
+            SuspendWatcher::new(Box::new(suspend.clone())),
+            None,
+        );
+        assert_eq!(runtime.state().snapshot().state, AppState::PausedBattery);
+        runtime
+    }
+
+    #[test]
+    fn plugging_in_is_noticed_without_a_power_signal() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = fake_source();
+        let mut runtime =
+            runtime_on_battery(dir.path(), source.clone(), &FakeSuspendProbe::default());
+        write_battery_status(dir.path(), "Charging");
+        let ids = source.borrow().ids();
+        for id in ids {
+            if source.borrow().has(id) {
+                crate::core::debounce::fire_timer(&source, id);
+            }
+        }
+        assert_ne!(runtime.state().snapshot().state, AppState::PausedBattery);
+        runtime.stop();
+        assert_eq!(source.borrow().pending(), 0, "the poll is cancelled");
+    }
+
+    #[test]
+    fn the_power_supply_is_reread_on_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let suspend = FakeSuspendProbe::default();
+        let runtime = runtime_on_battery(dir.path(), fake_source(), &suspend);
+        write_battery_status(dir.path(), "Charging");
+        suspend.fire_resume();
+        assert_ne!(runtime.state().snapshot().state, AppState::PausedBattery);
     }
 
     // ---- suspend watcher wiring -------------------------------------------
