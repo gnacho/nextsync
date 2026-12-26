@@ -38,16 +38,26 @@ pub trait NetworkProbe {
 }
 
 /// Parse `nmcli -t -f IN-USE,SSID dev wifi` output into the active SSID.
-/// Lines look like `yes:HomeNet` / `no:Other`; only the `yes` row matters.
+/// Lines look like `*:HomeNet` / ` :Other`; only the `*` row matters. Terse
+/// mode writes `:` and `\` inside a value as `\:` and `\\`.
 pub fn parse_active_ssid(output: &str) -> Option<String> {
     output.lines().find_map(|line| {
         let (used, ssid) = line.split_once(':')?;
-        if used.trim() == "yes" && !ssid.trim().is_empty() {
-            Some(ssid.trim().to_owned())
-        } else {
-            None
-        }
+        let ssid = unescape_terse(ssid.trim());
+        (used == "*" && !ssid.is_empty()).then_some(ssid)
     })
+}
+
+fn unescape_terse(value: &str) -> String {
+    let mut chars = value.chars();
+    let mut plain = String::with_capacity(value.len());
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => plain.extend(chars.next()),
+            c => plain.push(c),
+        }
+    }
+    plain
 }
 
 /// Parse the raw `network.allowed_ssids` config value (comma separated).
@@ -330,12 +340,24 @@ mod tests {
     #[test]
     fn parse_active_ssid_finds_the_in_use_row() {
         assert_eq!(
-            parse_active_ssid("no:CoffeeShop\nyes:HomeNet\nno:Other"),
+            parse_active_ssid(" :CoffeeShop\n*:HomeNet\n :Other\n"),
             Some("HomeNet".to_owned())
         );
-        assert_eq!(parse_active_ssid("no:CoffeeShop\nno:Other"), None);
-        assert_eq!(parse_active_ssid("yes:"), None);
+        assert_eq!(parse_active_ssid(" :CoffeeShop\n :Other\n"), None);
+        assert_eq!(parse_active_ssid("*:\n"), None);
         assert_eq!(parse_active_ssid(""), None);
+    }
+
+    #[test]
+    fn parse_active_ssid_undoes_the_terse_escaping() {
+        assert_eq!(
+            parse_active_ssid("*:Home\\:5G\n"),
+            Some("Home:5G".to_owned())
+        );
+        assert_eq!(
+            parse_active_ssid("*:back\\\\slash\n"),
+            Some("back\\slash".to_owned())
+        );
     }
 
     #[test]
