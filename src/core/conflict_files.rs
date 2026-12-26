@@ -3,8 +3,11 @@
 //! Mirrors `core/conflict_files.py` (v0.4.0): the sync engine preserves files
 //! that changed on both sides as `<name> (Nextcloud conflicted copy <date>)
 //! <ext>` and this module finds them, describes them and performs the local
-//! resolution actions (`keep_local` / `keep_remote`). It never runs
-//! `nextcloudcmd`; it only scans the synchronized folder.
+//! resolution actions ([`keep`]). It never runs `nextcloudcmd`; it only scans
+//! the synchronized folder.
+//!
+//! The working file keeps the server version and the conflicted copy holds the
+//! local one. Whatever a resolution discards goes to the trash.
 //!
 //! # Deviations from `conflict_files.py` (motivated)
 //!
@@ -27,11 +30,13 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+
+use gio::prelude::FileExt;
 
 use crate::core::exclusions::ExclusionMatcher;
 use crate::storage::config::expanduser;
@@ -329,42 +334,92 @@ pub fn conflict_iso_date(value: &str) -> String {
     value.trim().replace(' ', "T")
 }
 
-/// Delete the conflicted copy, keeping the working file in place.
-pub fn keep_local(conflict: &ConflictFile) -> bool {
-    match fs::remove_file(&conflict.path) {
-        Ok(()) => true,
-        // The copy may already be gone; keeping the working file still
-        // "succeeded" from the user's point of view.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-        Err(_) => false,
+/// The version the person wants to keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// Their own changes, which the engine moved into the conflicted copy.
+    Local,
+    /// The server version, which the engine downloaded over the working file.
+    Remote,
+}
+
+/// Move a file to the system trash.
+pub fn system_trash(path: &Path) -> io::Result<()> {
+    gio::File::for_path(path)
+        .trash(None::<&gio::Cancellable>)
+        .map_err(io::Error::other)
+}
+
+/// Keep one side of every conflict in `conflicts`, returning how many working
+/// files were resolved and how many could not be.
+///
+/// A file can have several conflicted copies: keeping the local side promotes
+/// the newest one and discards the others.
+pub fn keep(
+    side: Side,
+    conflicts: &[ConflictFile],
+    trash: &dyn Fn(&Path) -> io::Result<()>,
+) -> (usize, usize) {
+    let mut files: BTreeMap<&Path, Vec<&ConflictFile>> = BTreeMap::new();
+    for conflict in conflicts {
+        files
+            .entry(&conflict.original_path)
+            .or_default()
+            .push(conflict);
+    }
+    let (mut resolved, mut failed) = (0, 0);
+    for mut copies in files.into_values() {
+        copies.sort_by(|a, b| {
+            b.modified
+                .total_cmp(&a.modified)
+                .then_with(|| b.conflict_date.cmp(&a.conflict_date))
+        });
+        let done = match side {
+            // The older copies stay where they are unless the newest made it.
+            Side::Local => promote_copy(copies[0], trash) && discard_copies(&copies[1..], trash),
+            Side::Remote => discard_copies(&copies, trash),
+        };
+        if done {
+            resolved += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    (resolved, failed)
+}
+
+fn discard_copies(copies: &[&ConflictFile], trash: &dyn Fn(&Path) -> io::Result<()>) -> bool {
+    let mut done = true;
+    for copy in copies {
+        done &= discard_copy(copy, trash);
+    }
+    done
+}
+
+/// Move the conflicted copy to the trash, leaving the working file in place.
+pub fn discard_copy(conflict: &ConflictFile, trash: &dyn Fn(&Path) -> io::Result<()>) -> bool {
+    match fs::symlink_metadata(&conflict.path) {
+        Ok(_) => trash(&conflict.path).is_ok(),
+        // Already gone, so there is nothing left to discard.
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
     }
 }
 
-/// Replace the local working file with the conflicted copy.
-///
-/// The conflicted copy is the engine's version of the remote content; keeping
-/// it promotes that content over whatever the local working file holds. The
-/// modification time is preserved like `shutil.copy2`.
-pub fn keep_remote(conflict: &ConflictFile) -> bool {
+/// Make the conflicted copy the working file, moving the current working file
+/// to the trash.
+pub fn promote_copy(conflict: &ConflictFile, trash: &dyn Fn(&Path) -> io::Result<()>) -> bool {
     (|| -> io::Result<()> {
-        let source = fs::metadata(&conflict.path)?;
-        let modified = source.modified().unwrap_or(UNIX_EPOCH);
-        fs::copy(&conflict.path, &conflict.original_path)?;
-        fs::File::options()
-            .write(true)
-            .open(&conflict.original_path)?
-            .set_times(fs::FileTimes::new().set_modified(modified))?;
-        // The conflicted copy was promoted; remove it so the next discovery
-        // does not report the same conflict again (and the engine does not
-        // reprocess it on the following run).
-        match fs::remove_file(&conflict.path) {
-            Ok(()) => {}
-            // The copy may already be gone; promoting the content is what
-            // matters.
+        // A stale entry must not send the working file to the trash.
+        fs::symlink_metadata(&conflict.path)?;
+        match fs::symlink_metadata(&conflict.original_path) {
+            Ok(current) if current.is_dir() => {
+                return Err(io::ErrorKind::IsADirectory.into());
+            }
+            Ok(_) => trash(&conflict.original_path)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => {}
+            Err(error) => return Err(error),
         }
-        Ok(())
+        fs::rename(&conflict.path, &conflict.original_path)
     })()
     .is_ok()
 }
@@ -579,52 +634,63 @@ mod tests {
         assert!(names[0] < names[1]);
     }
 
-    // ---- keep_local / keep_remote ------------------------------------------
+    // ---- resolution ---------------------------------------------------------
 
-    #[test]
-    fn keep_local_deletes_the_copy() {
-        let dir = root();
-        let name = "report.pdf (Nextcloud conflicted copy 2026-08-11 09-30-00).pdf";
-        let path = dir.path().join(name);
-        fs::write(&path, "b").expect("write");
-        let original = dir.path().join("report.pdf");
-        fs::write(&original, "keep-me").expect("write");
-        let conflicts = find_conflicts(dir.path(), &empty_matcher());
-        assert!(keep_local(&conflicts[0]));
-        assert!(!path.exists());
-        assert!(original.exists());
-        assert_eq!(fs::read_to_string(&original).unwrap(), "keep-me");
+    fn remove(path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+
+    fn pair(dir: &Path) -> ConflictFile {
+        let name = "report (Nextcloud conflicted copy 2026-08-11 09-30-00).pdf";
+        fs::write(dir.join(name), "local-content").expect("write");
+        fs::write(dir.join("report.pdf"), "server-content").expect("write");
+        find_conflicts(dir, &empty_matcher()).remove(0)
     }
 
     #[test]
-    fn keep_local_accepts_a_missing_copy() {
+    fn discarding_accepts_a_missing_copy() {
         let dir = root();
-        let name = "report.pdf (Nextcloud conflicted copy 2026-08-11 09-30-00).pdf";
-        let conflicts = find_conflicts(dir.path(), &empty_matcher());
-        assert!(conflicts.is_empty());
-        let conflict = ConflictFile {
-            path: dir.path().join(name),
-            original_name: "report.pdf".to_string(),
-            original_path: dir.path().join("report.pdf"),
-            conflict_date: "2026-08-11 09-30-00".to_string(),
-            size: 0,
-            modified: 0.0,
-        };
-        assert!(keep_local(&conflict));
+        let conflict = pair(dir.path());
+        fs::remove_file(&conflict.path).expect("remove");
+        assert!(discard_copy(&conflict, &remove));
     }
 
     #[test]
-    fn keep_remote_replaces_the_working_file() {
+    fn promoting_a_missing_copy_leaves_the_working_file() {
         let dir = root();
-        let name = "report.pdf (Nextcloud conflicted copy 2026-08-11 09-30-00).pdf";
-        fs::write(dir.path().join(name), "remote-content").expect("write");
-        let original = dir.path().join("report.pdf");
-        fs::write(&original, "local-content").expect("write");
-        let conflicts = find_conflicts(dir.path(), &empty_matcher());
-        assert!(keep_remote(&conflicts[0]));
-        assert!(original.exists());
-        assert_eq!(fs::read_to_string(&original).unwrap(), "remote-content");
-        assert!(!dir.path().join(name).exists());
+        let conflict = pair(dir.path());
+        fs::remove_file(&conflict.path).expect("remove");
+        assert!(!promote_copy(&conflict, &remove));
+        assert_eq!(
+            fs::read_to_string(&conflict.original_path).unwrap(),
+            "server-content"
+        );
+    }
+
+    #[test]
+    fn a_failing_trash_changes_nothing() {
+        let dir = root();
+        let conflict = pair(dir.path());
+        let broken = |_: &Path| Err(io::ErrorKind::Unsupported.into());
+        for side in [Side::Local, Side::Remote] {
+            assert_eq!(keep(side, std::slice::from_ref(&conflict), &broken), (0, 1));
+        }
+        assert_eq!(fs::read_to_string(&conflict.path).unwrap(), "local-content");
+        assert_eq!(
+            fs::read_to_string(&conflict.original_path).unwrap(),
+            "server-content"
+        );
+    }
+
+    #[test]
+    fn a_directory_is_never_replaced() {
+        let dir = root();
+        let conflict = pair(dir.path());
+        fs::remove_file(&conflict.original_path).expect("remove");
+        fs::create_dir(&conflict.original_path).expect("mkdir");
+        assert!(!promote_copy(&conflict, &remove));
+        assert!(conflict.path.exists());
+        assert!(conflict.original_path.is_dir());
     }
 
     // ---- helpers ------------------------------------------------------------
