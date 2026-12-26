@@ -4,7 +4,9 @@
 
 mod support;
 
-use native_engine::{CancelToken, Engine, EngineConfig, NullSink, Provider, SyncSummary};
+use native_engine::{
+    CancelToken, Engine, EngineConfig, NullSink, Progress, ProgressSink, Provider, SyncSummary,
+};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use support::Server;
@@ -267,4 +269,33 @@ fn a_move_blocked_at_the_destination_does_not_bring_the_old_folder_back() {
     mode(0o755);
     sync(&server, root);
     assert!(!back, "the old folder was created on the server again");
+}
+
+struct Events(std::sync::Mutex<Vec<String>>);
+
+impl ProgressSink for Events {
+    fn event(&self, p: Progress) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", p.action, p.path));
+    }
+}
+
+/// The application log and the progress label are fed from these events.
+#[test]
+fn a_kept_file_is_not_announced_as_deleted() {
+    let (server, root) = synced_tree(&["docs/edited"]);
+    write_local(root.path(), "docs/edited", "a longer edit");
+    server.remove("docs/edited");
+    let sink = Events(Default::default());
+    Engine::new(config(&server, root.path()))
+        .run(&sink, &CancelToken::new())
+        .unwrap();
+    let events = sink.0.into_inner().unwrap();
+    assert!(root.path().join("docs/edited").exists());
+    assert!(
+        !events.contains(&"delete docs/edited".to_string()),
+        "{events:?}"
+    );
 }

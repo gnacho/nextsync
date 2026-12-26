@@ -936,8 +936,8 @@ impl Engine {
                 Ok(())
             }
             Action::DeleteLocal { rel } => {
-                progress("delete", rel);
                 if self.delete_local(db, rel, loc, &deletions.failed)? {
+                    progress("delete", rel);
                     deletions.removed += 1;
                 }
                 Ok(())
