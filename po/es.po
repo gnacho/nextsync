@@ -2541,6 +2541,10 @@ msgid "Paused on battery"
 msgstr "En pausa por batería"
 
 #: src/core/scheduler.rs
+msgid "The local folder does not exist. Check that its disk is mounted and try again."
+msgstr "La carpeta local no existe. Comprueba que su disco está montado y vuelve a intentarlo."
+
+#: src/core/scheduler.rs
 msgid "The missing files could not be restored. Nothing was changed."
 msgstr "No se han podido recuperar los ficheros que faltan. No se ha cambiado nada."
 

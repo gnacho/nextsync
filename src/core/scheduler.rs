@@ -1291,10 +1291,13 @@ impl SchedulerInner {
         if let Some(guard) = &mut self.guard {
             if let Err(error) = guard.restore_from_server() {
                 eprintln!("rescan from the server: {error}");
-                self.state.set(
-                    AppState::DeleteReview,
-                    t("The missing files could not be restored. Nothing was changed."),
-                );
+                let message = match error {
+                    native_engine::Error::NotFound(_) => t(
+                        "The local folder does not exist. Check that its disk is mounted and try again.",
+                    ),
+                    _ => t("The missing files could not be restored. Nothing was changed."),
+                };
+                self.state.set(AppState::DeleteReview, message);
                 return;
             }
         }

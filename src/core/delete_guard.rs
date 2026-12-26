@@ -447,16 +447,12 @@ impl DeleteGuard {
     /// journals, then reset the baseline. Returns the number of entries the
     /// engine forgot.
     ///
-    /// A missing root is an error: it may be a disk that is not mounted, and
-    /// the baseline has to survive until it is back.
+    /// A missing root is `Error::NotFound`: it may be a disk that is not
+    /// mounted, and the baseline has to survive until it is back.
     pub fn restore_from_server(&self) -> native_engine::Result<usize> {
         let root = self.local_root();
         if !root.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "the local synchronization folder is missing",
-            )
-            .into());
+            return Err(native_engine::Error::NotFound(root.display().to_string()));
         }
         let journal = root.join(".nextsync").join("state.db");
         // Without a journal the next run is a first sync, which never deletes.

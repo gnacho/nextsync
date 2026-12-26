@@ -16,6 +16,7 @@ use nextsync::nextcloud::native_runner::NativeEngineRunner;
 use nextsync::nextcloud::provider::Provider;
 use nextsync::state::{AppState, StateController};
 use nextsync::storage::config::{AccountConfig, DeleteGuardConfig, FolderConfig};
+use nextsync::util::i18n::t;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -367,7 +368,9 @@ fn restoring_a_conflicted_copy_brings_back_the_other_files() {
     });
 }
 
-fn stays_blocked(break_it: impl FnOnce(&Path)) {
+const NOT_RESTORED: &str = "The missing files could not be restored. Nothing was changed.";
+
+fn stays_blocked(message: &str, break_it: impl FnOnce(&Path)) {
     with_context(|context| {
         let folder = Fixture::new(context, Provider::Nextcloud);
         folder.lose(12);
@@ -378,10 +381,9 @@ fn stays_blocked(break_it: impl FnOnce(&Path)) {
         folder.scheduler.restore_from_server();
 
         assert!(folder.scheduler.delete_alert().is_some(), "alert cleared");
-        assert_eq!(
-            folder.scheduler.state().snapshot().state,
-            AppState::DeleteReview
-        );
+        let shown = folder.scheduler.state().snapshot();
+        assert_eq!(shown.state, AppState::DeleteReview);
+        assert_eq!(shown.message, t(message));
         for _ in 0..300 {
             folder.turn();
         }
@@ -396,7 +398,7 @@ fn stays_blocked(break_it: impl FnOnce(&Path)) {
 
 #[test]
 fn an_unreadable_journal_keeps_the_folder_blocked() {
-    stays_blocked(|root| {
+    stays_blocked(NOT_RESTORED, |root| {
         for suffix in ["-wal", "-shm"] {
             let _ = std::fs::remove_file(root.join(format!(".nextsync/state.db{suffix}")));
         }
@@ -407,12 +409,15 @@ fn an_unreadable_journal_keeps_the_folder_blocked() {
 /// Symbolic links are not synchronized, so the rescan stops there.
 #[test]
 fn a_symlink_over_a_missing_file_keeps_the_folder_blocked() {
-    stays_blocked(|root| {
+    stays_blocked(NOT_RESTORED, |root| {
         std::os::unix::fs::symlink("missing", root.join(name(0))).unwrap();
     });
 }
 
 #[test]
 fn a_missing_folder_keeps_the_folder_blocked() {
-    stays_blocked(|root| std::fs::remove_dir_all(root).unwrap());
+    stays_blocked(
+        "The local folder does not exist. Check that its disk is mounted and try again.",
+        |root| std::fs::remove_dir_all(root).unwrap(),
+    );
 }
