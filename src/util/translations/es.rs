@@ -520,6 +520,8 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("already gone from the server", "ya no está en el servidor"),
     ("and {count} more…", "y {count} más…"),
     ("checked {checked} of {count}", "comprobados {checked} de {count}"),
+    ("checking the server · {count} folder", "analizando el servidor · {count} carpeta"),
+    ("checking the server · {count} folders", "analizando el servidor · {count} carpetas"),
     ("checking the server…", "comprobando el servidor…"),
     ("checking {file}", "comprobando {file}"),
     ("conflict on {file}", "conflicto en {file}"),

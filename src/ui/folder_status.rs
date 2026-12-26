@@ -99,6 +99,16 @@ pub fn progress_line_text(
     progress: &crate::nextcloud::sync_progress::SyncProgress,
     file: &str,
 ) -> String {
+    if progress.action == "checking" && progress.processed > 0 {
+        // Several folders are listed at once, so one path says little; the
+        // growing count shows that the sync is alive.
+        return plural(
+            u64::from(progress.processed),
+            t("checking the server · {count} folder"),
+            t("checking the server · {count} folders"),
+        )
+        .replace("{count}", &progress.processed.to_string());
+    }
     let action = match progress.action.as_str() {
         "download" => t("downloading {file}"),
         "upload" => t("uploading {file}"),
@@ -742,6 +752,25 @@ mod tests {
         assert_eq!(
             progress_line_text(&progress, "b.txt"),
             "subiendo b.txt · 1 archivo"
+        );
+        reset_locale();
+    }
+
+    #[test]
+    fn listing_the_server_shows_how_many_folders_it_has_seen() {
+        let mut progress = crate::nextcloud::sync_progress::SyncProgress::new("checking", "a/b");
+        set_locale(Locale::English);
+        assert_eq!(progress_line_text(&progress, "b"), "checking b");
+        progress.processed = 1;
+        assert_eq!(
+            progress_line_text(&progress, "b"),
+            "checking the server · 1 folder"
+        );
+        set_locale(Locale::Spanish);
+        progress.processed = 1444;
+        assert_eq!(
+            progress_line_text(&progress, "b"),
+            "analizando el servidor · 1444 carpetas"
         );
         reset_locale();
     }

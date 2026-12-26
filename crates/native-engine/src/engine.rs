@@ -9,6 +9,7 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 /// Consecutive failed runs after which a path is skipped until its signature
 /// changes. The official engine uses three (nc-desktop
@@ -119,6 +120,119 @@ pub fn filter_blacklisted(
         })
         .collect();
     (kept, skipped)
+}
+
+/// What one directory listing contributes to the walk.
+struct Listing {
+    entries: Vec<RemoteEntry>,
+    /// Directories to list next, as path and URL.
+    pending: Vec<(String, String)>,
+    complete: bool,
+}
+
+/// Everything the walk has found so far.
+struct Found {
+    entries: Vec<RemoteEntry>,
+    unlisted: Vec<String>,
+    complete: bool,
+    /// Ends the run: the account, not one directory, was rejected.
+    fatal: Option<Error>,
+    pending: Vec<(String, String)>,
+    /// Workers holding a directory: each may still add more to `pending`.
+    busy: usize,
+    listed: u32,
+}
+
+/// The walk of the server tree, shared by the workers that list it (#367).
+struct Walk {
+    found: Mutex<Found>,
+    changed: Condvar,
+}
+
+/// Counts a worker as busy, and lets the others go on even if it panics.
+struct Busy<'a>(&'a Walk);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.lock().busy -= 1;
+        self.0.changed.notify_all();
+    }
+}
+
+impl Walk {
+    fn new(root_url: String) -> Self {
+        Self {
+            found: Mutex::new(Found {
+                entries: Vec::new(),
+                unlisted: Vec::new(),
+                complete: true,
+                fatal: None,
+                pending: vec![(String::new(), root_url)],
+                busy: 0,
+                listed: 0,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Found> {
+        self.found.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next directory to list, waiting while others may still find more.
+    /// `None` when the walk is over.
+    fn next(&self, cancel: &CancelToken) -> Option<(String, String, Busy<'_>)> {
+        let mut found = self.lock();
+        loop {
+            if cancel.is_cancelled() || found.fatal.is_some() {
+                return None;
+            }
+            if let Some((prefix, url)) = found.pending.pop() {
+                found.busy += 1;
+                return Some((prefix, url, Busy(self)));
+            }
+            if found.busy == 0 {
+                return None;
+            }
+            found = self
+                .changed
+                .wait(found)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Adds the outcome of one directory; returns how many are done.
+    fn finish(&self, prefix: String, listing: Result<Listing>) -> u32 {
+        let mut found = self.lock();
+        match listing {
+            Ok(listing) => {
+                found.entries.extend(listing.entries);
+                found.pending.extend(listing.pending);
+                found.complete &= listing.complete;
+            }
+            // 403 on one directory is about that directory; anywhere else a
+            // rejection is about the account and ends the run.
+            Err(Error::Auth(m)) if prefix.is_empty() || !m.starts_with("403") => {
+                found.fatal = Some(Error::Auth(m));
+            }
+            Err(e) => {
+                log::warn!("propfind /{prefix}: {e}");
+                found.complete = false;
+                found.unlisted.push(prefix);
+            }
+        }
+        found.listed += 1;
+        let listed = found.listed;
+        drop(found);
+        self.changed.notify_all();
+        listed
+    }
+
+    fn into_found(self) -> Found {
+        self.found
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Drops uploads and directory creations for paths the server never got to
@@ -1158,90 +1272,109 @@ impl Engine {
             .iter()
             .map(|entry| (entry.path.clone(), entry))
             .collect();
-        let mut out = Vec::new();
-        let mut queue = vec![(String::new(), ep.remote_root.clone())];
-        let mut complete = true;
-        let mut unlisted = Vec::new();
-        while let Some((prefix, url)) = queue.pop() {
-            if cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            sink.event(Progress::new(
-                "checking",
-                if prefix.is_empty() { "/" } else { &prefix },
-            ));
-            let entries = match http.propfind(&url, "1") {
-                Ok(e) => e,
-                // 403 on one directory is about that directory; anywhere else a
-                // rejection is about the account and ends the run.
-                Err(Error::Auth(m)) if prefix.is_empty() || !m.starts_with("403") => {
-                    return Err(Error::Auth(m))
-                }
-                Err(e) => {
-                    log::warn!("propfind {url}: {e}");
-                    complete = false;
-                    unlisted.push(prefix);
-                    continue;
-                }
-            };
-            for mut entry in entries {
-                let rel = if prefix.is_empty() {
-                    entry.path.clone()
-                } else {
-                    format!("{prefix}/{}", entry.path)
-                };
-                entry.path = rel.clone();
-                if !crate::is_safe_rel(&rel) {
-                    // Never let a server-chosen path leave the synced folder.
-                    log::warn!("ignoring unsafe remote path: {rel:?}");
-                    complete = false;
-                    continue;
-                }
-                if !accept_remote_entry(&rel, entry.is_dir, &self.cfg) {
-                    // Issue #271: the local scan never yields hidden or
-                    // excluded paths, so a remote entry the local side would
-                    // not produce must not look like a local deletion.
-                    continue;
-                }
-                if entry.is_dir {
-                    // The parent's Depth:1 response already carries this ETag.
-                    // A match proves the whole cached subtree is unchanged;
-                    // anything missing or different falls through to a PROPFIND.
-                    let cached_dir = !entry.etag.is_empty()
-                        && cached_by_path
-                            .get(&rel)
-                            .is_some_and(|cached| cached.is_dir && cached.etag == entry.etag);
-                    if cached_dir {
-                        out.push(entry.clone());
-                        let prefix = format!("{rel}/");
-                        out.extend(
-                            cached_by_path
-                                .range(prefix.clone()..)
-                                .take_while(|(path, _)| path.starts_with(&prefix))
-                                .filter(|(_, cached)| {
-                                    accept_remote_entry(&cached.path, cached.is_dir, &self.cfg)
-                                })
-                                .map(|(_, cached)| RemoteEntry {
-                                    path: cached.path.clone(),
-                                    is_dir: cached.is_dir,
-                                    size: cached.size,
-                                    etag: cached.etag.clone(),
-                                    fileid: cached.fileid.clone(),
-                                    mtime: Some(cached.mtime),
-                                    checksum: None,
-                                }),
-                        );
-                        continue;
+        let workers = std::env::var("NATIVE_DISCOVERY_WORKERS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(4usize)
+            .clamp(1, 16);
+        let walk = Walk::new(ep.remote_root.clone());
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    while let Some((prefix, url, _busy)) = walk.next(cancel) {
+                        let listed = self.list_directory(http, ep, &cached_by_path, &prefix, &url);
+                        let count = walk.finish(prefix.clone(), listed);
+                        let path = if prefix.is_empty() { "/" } else { &prefix };
+                        sink.event(Progress::new("checking", path).with_processed(count));
                     }
-                    queue.push((
-                        rel.clone(),
-                        format!("{}/{}", ep.remote_root, percent_encode_path(&rel)),
-                    ));
-                }
-                out.push(entry);
+                });
             }
+        });
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
         }
-        Ok((out, complete, unlisted))
+        let found = walk.into_found();
+        if let Some(e) = found.fatal {
+            return Err(e);
+        }
+        Ok((found.entries, found.complete, found.unlisted))
+    }
+
+    /// One `PROPFIND` of the walk: what is in `prefix`, and which directories
+    /// below it still have to be listed.
+    fn list_directory(
+        &self,
+        http: &HttpClient,
+        ep: &Endpoints,
+        cached_by_path: &BTreeMap<String, &DbEntry>,
+        prefix: &str,
+        url: &str,
+    ) -> Result<Listing> {
+        let entries = http.propfind(url, "1")?;
+        let mut out = Vec::new();
+        let mut queue = Vec::new();
+        let mut complete = true;
+        for mut entry in entries {
+            let rel = if prefix.is_empty() {
+                entry.path.clone()
+            } else {
+                format!("{prefix}/{}", entry.path)
+            };
+            entry.path = rel.clone();
+            if !crate::is_safe_rel(&rel) {
+                // Never let a server-chosen path leave the synced folder.
+                log::warn!("ignoring unsafe remote path: {rel:?}");
+                complete = false;
+                continue;
+            }
+            if !accept_remote_entry(&rel, entry.is_dir, &self.cfg) {
+                // Issue #271: the local scan never yields hidden or
+                // excluded paths, so a remote entry the local side would
+                // not produce must not look like a local deletion.
+                continue;
+            }
+            if entry.is_dir {
+                // The parent's Depth:1 response already carries this ETag.
+                // A match proves the whole cached subtree is unchanged;
+                // anything missing or different falls through to a PROPFIND.
+                let cached_dir = !entry.etag.is_empty()
+                    && cached_by_path
+                        .get(&rel)
+                        .is_some_and(|cached| cached.is_dir && cached.etag == entry.etag);
+                if cached_dir {
+                    out.push(entry.clone());
+                    let prefix = format!("{rel}/");
+                    out.extend(
+                        cached_by_path
+                            .range(prefix.clone()..)
+                            .take_while(|(path, _)| path.starts_with(&prefix))
+                            .filter(|(_, cached)| {
+                                accept_remote_entry(&cached.path, cached.is_dir, &self.cfg)
+                            })
+                            .map(|(_, cached)| RemoteEntry {
+                                path: cached.path.clone(),
+                                is_dir: cached.is_dir,
+                                size: cached.size,
+                                etag: cached.etag.clone(),
+                                fileid: cached.fileid.clone(),
+                                mtime: Some(cached.mtime),
+                                checksum: None,
+                            }),
+                    );
+                    continue;
+                }
+                queue.push((
+                    rel.clone(),
+                    format!("{}/{}", ep.remote_root, percent_encode_path(&rel)),
+                ));
+            }
+            out.push(entry);
+        }
+        Ok(Listing {
+            entries: out,
+            pending: queue,
+            complete,
+        })
     }
 }
 

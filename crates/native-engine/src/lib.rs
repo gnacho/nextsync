@@ -210,6 +210,12 @@ impl Progress {
         }
     }
 
+    /// Attach how many items this phase has been through.
+    pub fn with_processed(mut self, processed: u32) -> Self {
+        self.processed = processed;
+        self
+    }
+
     /// Attach byte counters so the UI can show copied and remaining size.
     pub fn with_bytes(mut self, done: u64, total: u64) -> Self {
         self.bytes_done = done;
