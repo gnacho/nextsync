@@ -4,7 +4,7 @@ use crate::Result;
 use rusqlite::{params, Connection};
 use std::path::Path;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbEntry {
@@ -43,6 +43,15 @@ impl StateDb {
                     inode INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+            )?;
+            // Version 2 journaled files that failed to download as if they were
+            // on disk (inode 0), and marked their directories as up to date.
+            // Forget those rows, or the next run deletes the files from the
+            // server, and list every directory once more (#355).
+            conn.execute_batch(
+                "DELETE FROM entries WHERE inode = 0;
+                UPDATE entries SET etag = '' WHERE is_dir = 1;
+                DELETE FROM meta WHERE key = 'root_etag';",
             )?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
@@ -98,6 +107,25 @@ impl StateDb {
                 e.fileid,
                 e.inode as i64
             ],
+        )?;
+        Ok(())
+    }
+
+    pub fn etag(&self, path: &str) -> Result<Option<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT etag FROM entries WHERE path = ?1")?;
+        let mut rows = stmt.query(params![path])?;
+        Ok(match rows.next()? {
+            Some(row) => Some(row.get(0)?),
+            None => None,
+        })
+    }
+
+    pub fn set_etag(&self, path: &str, etag: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE entries SET etag = ?2 WHERE path = ?1",
+            params![path, etag],
         )?;
         Ok(())
     }
@@ -211,6 +239,30 @@ mod tests {
             fileid: Some("1".into()),
             inode: 42,
         }
+    }
+
+    #[test]
+    fn upgrading_forgets_files_that_never_reached_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        let db = StateDb::open(&path).unwrap();
+        db.upsert(&entry("kept")).unwrap();
+        let mut ghost = entry("ghost");
+        ghost.inode = 0;
+        db.upsert(&ghost).unwrap();
+        let mut folder = entry("folder");
+        folder.is_dir = true;
+        db.upsert(&folder).unwrap();
+        db.set_meta("root_etag", "r").unwrap();
+        db.conn.pragma_update(None, "user_version", 2).unwrap();
+        drop(db);
+
+        let db = StateDb::open(&path).unwrap();
+
+        assert_eq!(db.etag("ghost").unwrap(), None);
+        assert_eq!(db.etag("kept").unwrap().as_deref(), Some("\"e\""));
+        assert_eq!(db.etag("folder").unwrap().as_deref(), Some(""));
+        assert_eq!(db.get_meta("root_etag").unwrap(), None);
     }
 
     #[test]

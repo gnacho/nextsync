@@ -144,6 +144,20 @@ pub struct Engine {
     cfg: EngineConfig,
 }
 
+/// What a finished run knows, for [`Engine::settle_directories`].
+struct Outcome<'a> {
+    local: &'a BTreeMap<&'a str, &'a LocalEntry>,
+    remote: &'a BTreeMap<&'a str, &'a RemoteEntry>,
+    /// Whether the remote listing covered the whole tree.
+    complete: bool,
+    /// Root ETag read before the listing.
+    root_etag: Option<&'a str>,
+    /// Directories whose remote content the run changed.
+    changed: &'a BTreeSet<String>,
+    /// Files the run uploaded.
+    uploaded: &'a BTreeSet<String>,
+}
+
 struct Endpoints {
     /// WebDAV root of the synced folder, no trailing slash.
     remote_root: String,
@@ -257,8 +271,22 @@ impl Engine {
             return Ok(summary);
         }
 
+        // A row that is gone on both sides must not outlive this run: the next
+        // one may rebuild an unchanged subtree from the journal, and a stale
+        // row would come back as a remote file the user "deleted" (#355).
+        if complete {
+            for entry in &db_entries {
+                let path = entry.path.as_str();
+                if !loc.contains_key(path) && !rem.contains_key(path) {
+                    db.remove(path)?;
+                }
+            }
+        }
+
         let mut processed = 0u32;
+        // Directories whose remote content this run changed.
         let mut refresh: BTreeSet<String> = BTreeSet::new();
+        let mut uploaded: BTreeSet<String> = BTreeSet::new();
         let mut download_jobs: Vec<&Action> = Vec::new();
         let mut upload_jobs: Vec<&Action> = Vec::new();
 
@@ -297,6 +325,9 @@ impl Engine {
                 &mut refresh,
             ) {
                 Ok(()) => match action {
+                    Action::MkdirRemote { rel } => {
+                        refresh.insert(rel.clone());
+                    }
                     Action::Download { .. } => summary.downloaded += 1,
                     Action::Upload { .. } => summary.uploaded += 1,
                     Action::DeleteLocal { .. } => summary.deleted_local += 1,
@@ -324,7 +355,6 @@ impl Engine {
             let next = std::sync::atomic::AtomicUsize::new(0);
             let done = std::sync::atomic::AtomicU32::new(0);
             let failures = std::sync::Mutex::new(Vec::<String>::new());
-            let dirs = std::sync::Mutex::new(BTreeSet::<String>::new());
             let ok_paths = std::sync::Mutex::new(Vec::<String>::new());
             let failed_paths = std::sync::Mutex::new(Vec::<(String, String, String)>::new());
             std::thread::scope(|scope| {
@@ -338,13 +368,10 @@ impl Engine {
                             break;
                         };
                         match self.run_download(&http, &endpoints, action, &rem, sink, cancel) {
-                            Ok(dir) => {
+                            Ok(()) => {
                                 done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                 if let Ok(mut paths) = ok_paths.lock() {
                                     paths.push(action.rel().to_string());
-                                }
-                                if let Ok(mut dirs) = dirs.lock() {
-                                    dirs.insert(dir);
                                 }
                             }
                             Err(Error::Auth(m)) => {
@@ -374,6 +401,9 @@ impl Engine {
             summary.downloaded += done.load(std::sync::atomic::Ordering::SeqCst);
             if let Ok(paths) = ok_paths.into_inner() {
                 for path in paths {
+                    if let Some(entry) = rem.get(path.as_str()) {
+                        self.record_download(&db, entry)?;
+                    }
                     let _ = db.clear_failure(&path);
                 }
             }
@@ -383,9 +413,6 @@ impl Engine {
                         let _ = db.record_failure(&path, &signature, &error);
                     }
                 }
-            }
-            if let Ok(dirs) = dirs.into_inner() {
-                refresh.extend(dirs);
             }
             if let Ok(failures) = failures.into_inner() {
                 summary.errors += failures.len() as u32;
@@ -459,6 +486,7 @@ impl Engine {
             if let Ok(paths) = ok_paths.into_inner() {
                 for path in paths {
                     let _ = db.clear_failure(&path);
+                    uploaded.insert(path);
                 }
             }
             if let Ok(entries) = failed_paths.into_inner() {
@@ -482,28 +510,19 @@ impl Engine {
             }
         }
 
-        // One Depth:1 listing per touched directory instead of one Depth:0
-        // PROPFIND per transferred file (issue #268). Directory ETags change
-        // on every ancestor, so refresh those too or the next discovery cannot
-        // safely prune the unchanged subtrees.
-        let mut ancestor_refresh = BTreeSet::new();
-        for dir in &refresh {
-            if let Err(e) = self.refresh_dir(&http, &endpoints, &db, dir) {
-                log::warn!("refresh {dir}: {e}");
-            }
-            let mut ancestor = parent_dir(dir);
-            while !ancestor.is_empty() {
-                ancestor_refresh.insert(ancestor.clone());
-                ancestor = parent_dir(&ancestor);
-            }
-        }
-        for dir in &ancestor_refresh {
-            if !refresh.contains(dir) {
-                if let Err(e) = self.refresh_dir_etag(&http, &endpoints, &db, dir) {
-                    log::warn!("refresh directory etag {dir}: {e}");
-                }
-            }
-        }
+        self.settle_directories(
+            &http,
+            &endpoints,
+            &db,
+            &Outcome {
+                local: &loc,
+                remote: &rem,
+                complete,
+                root_etag: root_etag.as_deref(),
+                changed: &refresh,
+                uploaded: &uploaded,
+            },
+        )?;
 
         summary.exit = if summary.errors > 0 {
             ExitState::Failed
@@ -512,9 +531,6 @@ impl Engine {
         } else {
             ExitState::Success
         };
-        if let Some(etag) = self.root_etag(&http, &endpoints)? {
-            db.set_meta("root_etag", &etag)?;
-        }
         db.set_meta("last_sync", &crate::http::now_epoch().to_string())?;
         let _ = total_actions;
         Ok(summary)
@@ -532,7 +548,7 @@ impl Engine {
         rem: &BTreeMap<&str, &RemoteEntry>,
         sink: &dyn ProgressSink,
         cancel: &CancelToken,
-    ) -> Result<String> {
+    ) -> Result<()> {
         let Action::Download {
             rel,
             etag,
@@ -567,8 +583,7 @@ impl Engine {
             rel,
             self.cfg.multipart_threshold,
             self.cfg.multipart_streams,
-        )?;
-        Ok(parent_dir(rel))
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -645,7 +660,9 @@ impl Engine {
             }
             Action::MkdirRemote { rel } => {
                 progress("mkdir", rel);
-                let _ = http.mkcol(&self.url(ep, rel));
+                // Journaling a directory the server refused to create would
+                // make the next run delete the local one (#355).
+                http.mkcol(&self.url(ep, rel))?;
                 self.record(db, action, loc, rem)?;
                 refresh.insert(parent_dir(rel));
                 Ok(())
@@ -676,9 +693,9 @@ impl Engine {
                     self.cfg.multipart_threshold,
                     self.cfg.multipart_streams,
                 )?;
-                {
-                    refresh.insert(parent_dir(rel));
-                    Ok(())
+                match rem.get(rel.as_str()) {
+                    Some(entry) => self.record_download(db, entry),
+                    None => Ok(()),
                 }
             }
             Action::Upload { rel } => {
@@ -765,6 +782,10 @@ impl Engine {
                         target = path.with_file_name(conflict_name_n(&path, n)?);
                         n += 1;
                     }
+                    // From here on the path has no local file. If the download
+                    // below fails, a surviving row would read as "deleted
+                    // locally" and take the server copy with it (#355).
+                    db.remove(rel)?;
                     std::fs::rename(&path, &target)?;
                 }
                 let (etag, mtime, checksum, total) = rem
@@ -794,9 +815,9 @@ impl Engine {
                     self.cfg.multipart_threshold,
                     self.cfg.multipart_streams,
                 )?;
-                {
-                    refresh.insert(parent_dir(rel));
-                    Ok(())
+                match rem.get(rel.as_str()) {
+                    Some(entry) => self.record_download(db, entry),
+                    None => Ok(()),
                 }
             }
         }
@@ -812,102 +833,187 @@ impl Engine {
         let rel = action.rel();
         let l = loc.get(rel);
         let r = rem.get(rel);
+        let is_dir = l.map(|e| e.is_dir).or(r.map(|e| e.is_dir)).unwrap_or(false);
+        let mut etag = r.map(|e| e.etag.clone()).unwrap_or_default();
+        // A journaled directory ETag promises that everything below is in the
+        // journal too, and discovery skips the subtree on the strength of it.
+        // Nothing has been transferred yet, so a new ETag has to wait for
+        // `settle_directories` (#355).
+        if is_dir && db.etag(rel)?.as_deref() != Some(etag.as_str()) {
+            etag.clear();
+        }
         let entry = DbEntry {
             path: rel.to_string(),
-            is_dir: l.map(|e| e.is_dir).or(r.map(|e| e.is_dir)).unwrap_or(false),
+            is_dir,
             size: l.map(|e| e.size).or(r.map(|e| e.size)).unwrap_or(0),
             mtime: l.map(|e| e.mtime).or(r.and_then(|e| e.mtime)).unwrap_or(0),
-            etag: r.map(|e| e.etag.clone()).unwrap_or_default(),
+            etag,
             fileid: r.and_then(|e| e.fileid.clone()),
             inode: l.map(|e| e.inode).unwrap_or(0),
         };
         db.upsert(&entry)
     }
 
-    /// Refresh a directory's own ETag after a transfer changed a descendant.
-    fn refresh_dir_etag(
-        &self,
-        http: &HttpClient,
-        ep: &Endpoints,
-        db: &StateDb,
-        dir: &str,
-    ) -> Result<()> {
-        if dir.is_empty() {
-            return Ok(());
-        }
-        let url = format!("{}/", self.url(ep, dir));
-        let Some(entry) = http.propfind(&url, "0")?.into_iter().next() else {
-            return Ok(());
-        };
-        let path = self.local_path(dir);
-        let meta = std::fs::symlink_metadata(&path).ok();
-        let mtime = meta
-            .as_ref()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(entry.mtime.unwrap_or(0));
+    /// Journal a file that was just downloaded, with the ETag it was planned
+    /// from. If the server moved on meanwhile, the next run sees a newer ETag.
+    fn record_download(&self, db: &StateDb, remote: &RemoteEntry) -> Result<()> {
+        let meta = std::fs::symlink_metadata(self.local_path(&remote.path))?;
         db.upsert(&DbEntry {
-            path: dir.to_string(),
-            is_dir: true,
-            size: 0,
-            mtime,
-            etag: entry.etag,
-            fileid: entry.fileid,
-            inode: inode_of_meta(meta.as_ref()),
+            path: remote.path.clone(),
+            is_dir: false,
+            size: meta.len(),
+            mtime: mtime_of_meta(&meta).unwrap_or(remote.mtime.unwrap_or(0)),
+            etag: remote.etag.clone(),
+            fileid: remote.fileid.clone(),
+            inode: inode_of_meta(Some(&meta)),
         })
     }
 
-    /// Read back the authoritative remote state after a transfer.
-    /// Refresh every entry of one directory with a single Depth:1 listing.
-    fn refresh_dir(
+    /// Decide which directory ETags the next run may trust.
+    ///
+    /// A directory ETag in the journal lets discovery skip the subtree, so it
+    /// is only stored once every remote child is journaled at the version the
+    /// listing shows. Anything else (a failed download, a skipped path, a
+    /// change made by someone else meanwhile) leaves the ETag empty and the
+    /// next run lists that directory again. Children are never journaled here
+    /// just because the server has them: a file that is not on disk would read
+    /// as a local deletion (#355).
+    fn settle_directories(
         &self,
         http: &HttpClient,
         ep: &Endpoints,
         db: &StateDb,
-        dir: &str,
+        run: &Outcome<'_>,
     ) -> Result<()> {
+        let mut journal: BTreeMap<String, (bool, String)> = db
+            .load_all()?
+            .into_iter()
+            .map(|e| (e.path, (e.is_dir, e.etag)))
+            .collect();
+        // A change below a directory moves the ETag of every ancestor.
+        let mut changed: BTreeSet<String> = BTreeSet::new();
+        for dir in run.changed {
+            let mut current = dir.clone();
+            while !current.is_empty() {
+                changed.insert(current.clone());
+                current = parent_dir(&current);
+            }
+            changed.insert(String::new());
+        }
+        let mut children: BTreeMap<String, Vec<RemoteEntry>> = BTreeMap::new();
+        let mut dirs: BTreeSet<String> = changed.clone();
+        dirs.insert(String::new());
+        if run.complete {
+            for entry in run.remote.values() {
+                children
+                    .entry(parent_dir(&entry.path))
+                    .or_default()
+                    .push((*entry).clone());
+                if entry.is_dir {
+                    dirs.insert(entry.path.clone());
+                }
+            }
+        }
+        // Deepest first: a parent is only settled when its children are.
+        let mut ordered: Vec<String> = dirs.into_iter().collect();
+        ordered.sort_by_key(|dir| std::cmp::Reverse(dir_depth(dir)));
+
+        for dir in ordered {
+            let (etag, listing) = if changed.contains(&dir) {
+                match self.list_changed(http, ep, &dir) {
+                    Ok(fresh) => fresh,
+                    Err(Error::Auth(m)) => return Err(Error::Auth(m)),
+                    Err(e) => {
+                        log::warn!("refresh {dir}: {e}");
+                        (String::new(), Vec::new())
+                    }
+                }
+            } else {
+                let etag = if dir.is_empty() {
+                    // Without a full listing nothing vouches for the root.
+                    run.root_etag.filter(|_| run.complete)
+                } else {
+                    run.remote.get(dir.as_str()).map(|e| e.etag.as_str())
+                };
+                let etag = etag.unwrap_or_default().to_string();
+                if !etag.is_empty() && journal.get(&dir).is_some_and(|(_, known)| *known == etag) {
+                    continue;
+                }
+                (etag, children.remove(&dir).unwrap_or_default())
+            };
+
+            for entry in &listing {
+                if entry.is_dir || !run.uploaded.contains(&entry.path) {
+                    continue;
+                }
+                // The scanned size and mtime, not the current ones: an edit
+                // made during the run has to look like a change next time.
+                let Some(local) = run.local.get(entry.path.as_str()) else {
+                    continue;
+                };
+                db.upsert(&DbEntry {
+                    path: entry.path.clone(),
+                    is_dir: false,
+                    size: local.size,
+                    mtime: local.mtime,
+                    etag: entry.etag.clone(),
+                    fileid: entry.fileid.clone(),
+                    inode: local.inode,
+                })?;
+                journal.insert(entry.path.clone(), (false, entry.etag.clone()));
+            }
+
+            let settled = !etag.is_empty()
+                && listing
+                    .iter()
+                    .filter(|e| accept_remote_entry(&e.path, e.is_dir, &self.cfg))
+                    .all(|e| {
+                        !e.etag.is_empty()
+                            && journal.get(&e.path).is_some_and(|(is_dir, known)| {
+                                *is_dir == e.is_dir && *known == e.etag
+                            })
+                    });
+            let etag = if settled { etag } else { String::new() };
+            if dir.is_empty() {
+                db.set_meta("root_etag", &etag)?;
+            } else {
+                db.set_etag(&dir, &etag)?;
+                if let Some((_, known)) = journal.get_mut(&dir) {
+                    *known = etag;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The current ETag and children of a directory this run changed.
+    ///
+    /// The ETag is read before the listing: a change landing in between leaves
+    /// the older ETag in the journal and the next run lists the directory again.
+    fn list_changed(
+        &self,
+        http: &HttpClient,
+        ep: &Endpoints,
+        dir: &str,
+    ) -> Result<(String, Vec<RemoteEntry>)> {
         let url = if dir.is_empty() {
             ep.remote_root.clone()
         } else {
-            format!("{}/", self.url(ep, dir))
+            self.url(ep, dir)
         };
-        let entries = http.propfind(&url, "1")?;
-        for entry in entries {
-            let rel = if dir.is_empty() {
-                entry.path.clone()
-            } else {
-                format!("{dir}/{}", entry.path)
-            };
-            if rel.is_empty() {
-                continue;
+        let etag = http
+            .propfind(&url, "0")?
+            .into_iter()
+            .next()
+            .map(|entry| entry.etag)
+            .unwrap_or_default();
+        let mut listing = http.propfind(&url, "1")?;
+        if !dir.is_empty() {
+            for entry in &mut listing {
+                entry.path = format!("{dir}/{}", entry.path);
             }
-            let path = self.local_path(&rel);
-            let meta = std::fs::symlink_metadata(&path).ok();
-            let is_dir = entry.is_dir;
-            let size = meta
-                .as_ref()
-                .map(|m| if is_dir { 0 } else { m.len() })
-                .unwrap_or(entry.size);
-            let mtime = meta
-                .as_ref()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(entry.mtime.unwrap_or(0));
-            db.upsert(&DbEntry {
-                path: rel,
-                is_dir,
-                size,
-                mtime,
-                etag: entry.etag.clone(),
-                fileid: entry.fileid.clone(),
-                inode: inode_of_meta(meta.as_ref()),
-            })?;
         }
-        // Only mark the directory fresh after all its children were refreshed.
-        // A failed listing leaves the old ETag and forces discovery next run.
-        self.refresh_dir_etag(http, ep, db, dir)
+        Ok((etag, listing))
     }
 
     fn ensure_remote_root(&self, http: &HttpClient) -> Result<()> {
@@ -1136,6 +1242,22 @@ fn parent_dir(rel: &str) -> String {
     rel.rsplit_once('/')
         .map(|(dir, _)| dir.to_string())
         .unwrap_or_default()
+}
+
+/// Nesting level of a directory, 0 for the sync root.
+fn dir_depth(dir: &str) -> usize {
+    if dir.is_empty() {
+        0
+    } else {
+        dir.split('/').count()
+    }
+}
+
+fn mtime_of_meta(meta: &std::fs::Metadata) -> Option<i64> {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
 }
 
 fn inode_of_meta(meta: Option<&std::fs::Metadata>) -> u64 {
@@ -1368,10 +1490,6 @@ mod tests {
                 .collect();
             requests.sort();
             requests
-        }
-
-        fn requests_with_depth(&self) -> Vec<(String, String)> {
-            self.requests.lock().unwrap().clone()
         }
     }
 
@@ -1637,62 +1755,6 @@ mod tests {
                 to: "new/a.txt".into(),
             }),
             BTreeSet::from(["new".to_string(), "old".to_string()])
-        );
-    }
-
-    #[test]
-    fn refresh_dir_updates_the_directory_own_etag() {
-        let body = webdav_listing(
-            "/dav/stable",
-            &[("", true, "s2"), ("keep.txt", false, "k1")],
-        );
-        let server = TestWebdav::start(BTreeMap::from([("/dav/stable/".into(), body)]));
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = EngineConfig::new(
-            Provider::Nextcloud,
-            server.url.clone(),
-            "user",
-            "secret",
-            dir.path(),
-            "",
-        );
-        let db = StateDb::open(&cfg.db_path()).unwrap();
-        db.upsert(&cached_entry("stable", true, "s1")).unwrap();
-        let engine = Engine::new(cfg);
-        let http = HttpClient::new(&HttpOptions {
-            base_url: server.url.clone(),
-            username: "user".into(),
-            password: "secret".into(),
-            trust_invalid_certificates: false,
-            proxy: None,
-            timeout: std::time::Duration::from_secs(5),
-        })
-        .unwrap();
-        let endpoints = Endpoints {
-            remote_root: format!("{}/dav", server.url),
-            upload_root: String::new(),
-            space_root: String::new(),
-        };
-
-        engine
-            .refresh_dir(&http, &endpoints, &db, "stable")
-            .unwrap();
-
-        assert_eq!(
-            server.requests_with_depth(),
-            [
-                ("/dav/stable/".to_string(), "1".to_string()),
-                ("/dav/stable/".to_string(), "0".to_string()),
-            ]
-        );
-        let cached = db.load_all().unwrap();
-        assert_eq!(
-            cached
-                .iter()
-                .find(|entry| entry.path == "stable")
-                .unwrap()
-                .etag,
-            "s2"
         );
     }
 
