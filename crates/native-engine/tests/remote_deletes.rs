@@ -1,5 +1,6 @@
 //! A deletion on the server only takes away what was synchronized and has not
-//! changed since. Everything else stays on disk.
+//! changed since. Everything else stays on disk, and a deletion that fails is
+//! retried.
 
 mod support;
 
@@ -132,4 +133,71 @@ fn a_folder_kept_only_for_ignored_files_is_not_created_again() {
     assert_eq!(counts(&summary), (1, 0, 0, 0));
     assert_eq!(server.read("docs/later.txt").as_deref(), Some("later"));
     assert!(!server.exists("docs/sub"));
+}
+
+/// Removes write permission, and gives it back so the directory can be cleaned.
+struct ReadOnly(std::path::PathBuf);
+
+impl ReadOnly {
+    fn new(path: std::path::PathBuf) -> Self {
+        set_mode(&path, 0o555);
+        Self(path)
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        set_mode(&self.0, 0o755);
+    }
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_local_deletion_that_fails_is_retried_and_not_uploaded_back() {
+    let (server, root) = synced_docs(&["docs/a.txt", "docs/b.txt"]);
+    let root = root.path();
+    let locked = ReadOnly::new(root.join("docs"));
+    server.remove("docs/a.txt");
+
+    for _ in 0..3 {
+        let summary = sync(&server, root);
+        assert_eq!(counts(&summary), (0, 0, 0, 1));
+        assert!(!server.exists("docs/a.txt"));
+    }
+
+    drop(locked);
+    assert_eq!(counts(&sync(&server, root)), (0, 1, 0, 0));
+    assert!(!root.join("docs/a.txt").exists());
+}
+
+#[test]
+fn a_failed_deletion_inside_a_deleted_folder_does_not_bring_the_folder_back() {
+    let (server, root) = synced_docs(&["docs/locked/a.txt", "docs/b.txt"]);
+    let root = root.path();
+    let locked = ReadOnly::new(root.join("docs/locked"));
+    server.remove("docs");
+
+    for _ in 0..3 {
+        let summary = sync(&server, root);
+        assert_eq!(summary.errors, 1);
+        assert_eq!(summary.uploaded, 0);
+        assert!(!server.exists("docs"));
+    }
+
+    // A new file next to the stuck one still reaches the server.
+    write_local(root, "docs/new.txt", "new");
+    sync(&server, root);
+    sync(&server, root);
+    assert_eq!(server.read("docs/new.txt").as_deref(), Some("new"));
+    assert!(!server.exists("docs/locked/a.txt"));
+
+    drop(locked);
+    sync(&server, root);
+    assert!(!root.join("docs/locked").exists());
+    assert!(!server.exists("docs/locked"));
+    assert_eq!(read(root, "docs/new.txt").as_deref(), Some("new"));
 }

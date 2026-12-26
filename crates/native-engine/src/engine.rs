@@ -292,6 +292,8 @@ fn hold_back_under_deletions(plan: Vec<Action>) -> Vec<Action> {
 #[derive(Default)]
 struct LocalDeletions {
     removed: u32,
+    /// Paths that could not be deleted and keep their journal row.
+    failed: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -520,6 +522,9 @@ impl Engine {
                 Err(e) => {
                     eprintln!("{} failed: {e}", action.rel());
                     summary.errors += 1;
+                    if matches!(action, Action::DeleteLocal { .. }) {
+                        deletions.failed.insert(action.rel().to_string());
+                    }
                     continue;
                 }
             }
@@ -704,6 +709,16 @@ impl Engine {
                 uploaded: &uploaded,
             },
         )?;
+        // A row whose file should be gone must not be taken for a file the
+        // server still has: the next run has to list down to it again.
+        for path in &deletions.failed {
+            let mut dir = parent_dir(path);
+            while !dir.is_empty() {
+                db.set_etag(&dir, "")?;
+                dir = parent_dir(&dir);
+            }
+            db.set_meta("root_etag", "")?;
+        }
 
         summary.exit = if summary.errors > 0 {
             ExitState::Failed
@@ -918,7 +933,7 @@ impl Engine {
             }
             Action::DeleteLocal { rel } => {
                 progress("delete", rel);
-                if self.delete_local(db, rel)? {
+                if self.delete_local(db, rel, loc, &deletions.failed)? {
                     deletions.removed += 1;
                 }
                 Ok(())
@@ -1008,7 +1023,13 @@ impl Engine {
     /// still as it was synchronized goes away: whatever else is there never
     /// reached the server, so it stays and loses its journal row, which makes
     /// the next run treat it as new. Returns whether something was deleted.
-    fn delete_local(&self, db: &StateDb, rel: &str) -> Result<bool> {
+    fn delete_local(
+        &self,
+        db: &StateDb,
+        rel: &str,
+        loc: &BTreeMap<&str, &LocalEntry>,
+        failed: &BTreeSet<String>,
+    ) -> Result<bool> {
         let Some(known) = db.entry(rel)? else {
             return Ok(false);
         };
@@ -1046,6 +1067,16 @@ impl Engine {
                 Ok(false)
             }
             Err(e) if known.is_dir && e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                // Only there because of a deletion that failed: keep the row,
+                // or the folder would be created on the server again before
+                // that deletion can be retried. Unless there is something new
+                // in it to upload.
+                let below = format!("{rel}/");
+                if failed.iter().any(|path| path.starts_with(&below))
+                    && !self.holds_new_entries(db, &below, loc)?
+                {
+                    return Ok(false);
+                }
                 log::warn!("{rel}: deleted on the server, kept for what is left inside");
                 db.keep_dir(rel)?;
                 db.remove(rel)?;
@@ -1053,6 +1084,25 @@ impl Engine {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Whether something on disk below `below` still has to be uploaded.
+    fn holds_new_entries(
+        &self,
+        db: &StateDb,
+        below: &str,
+        loc: &BTreeMap<&str, &LocalEntry>,
+    ) -> Result<bool> {
+        let kept = db.kept_dirs()?;
+        for (rel, _) in loc.range(below..).take_while(|(r, _)| r.starts_with(below)) {
+            if !kept.contains(*rel)
+                && db.entry(rel)?.is_none()
+                && std::fs::symlink_metadata(self.local_path(rel)).is_ok()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Leaves out the creation of folders the server deleted and that stayed
