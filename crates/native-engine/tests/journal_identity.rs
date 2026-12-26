@@ -192,3 +192,23 @@ fn another_spelling_of_the_same_remote_keeps_the_journal() {
     assert_eq!(server.take_log(), quiet, "no extra request");
     assert!(!root.path().join(".nextsync/state.db.previous").exists());
 }
+
+/// Settings that never worked leave an empty journal behind. Going back to the
+/// ones that did must not replace the history set aside with it.
+#[test]
+fn an_empty_journal_does_not_replace_the_one_set_aside() {
+    let server = Server::start();
+    fill_current(&server, "docs");
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    sync(&server, root, "docs");
+    let mut cfg = config(&server, root, "docs");
+    cfg.base_url = "http://127.0.0.1:1".into();
+    let failed = Engine::new(cfg).run(&NullSink, &CancelToken::new());
+    assert!(failed.map_or(true, |summary| summary.errors > 0));
+
+    sync(&server, root, "docs");
+
+    let previous = StateDb::open(&root.join(".nextsync/state.db.previous")).unwrap();
+    assert_eq!(previous.count().unwrap(), 12);
+}

@@ -2550,6 +2550,16 @@ mod tests {
     fn journal_in(root: &Path, identity: Option<&str>) -> PathBuf {
         let path = root.join(".nextsync").join("state.db");
         let db = native_engine::StateDb::open(&path).unwrap();
+        db.upsert(&native_engine::DbEntry {
+            path: "a.txt".into(),
+            is_dir: false,
+            size: 1,
+            mtime: 1,
+            etag: "e".into(),
+            fileid: None,
+            inode: 1,
+        })
+        .unwrap();
         if let Some(identity) = identity {
             db.set_meta("identity", identity).unwrap();
         }

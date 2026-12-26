@@ -276,7 +276,8 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Rename a journal to `<name>.previous`, replacing an older one, so the next
-/// run starts with a first sync. Returns whether there was a journal. Fails,
+/// run starts with a first sync. One without entries is deleted instead: it
+/// has no history, and the older one may. Returns whether there was a journal. Fails,
 /// without touching it, while somebody else has it open.
 pub fn set_aside(path: &Path) -> Result<bool> {
     if !path.exists() {
@@ -289,6 +290,9 @@ pub fn set_aside(path: &Path) -> Result<bool> {
             conn.busy_timeout(Duration::from_secs(1))?;
             conn.pragma_update_and_check(None, "journal_mode", "DELETE", |row| {
                 row.get::<_, String>(0)
+            })?;
+            conn.query_row("SELECT EXISTS(SELECT 1 FROM entries)", [], |row| {
+                row.get::<_, bool>(0)
             })
         });
     match released {
@@ -302,7 +306,13 @@ pub fn set_aside(path: &Path) -> Result<bool> {
         }
         // Not a usable database: nothing to fold, move it as it is.
         Err(e) => log::warn!("{}: {e}", path.display()),
-        Ok(_) => {}
+        Ok(true) => {}
+        Ok(false) => {
+            for suffix in ["", "-wal", "-shm"] {
+                remove_if_present(&with_suffix(path, suffix))?;
+            }
+            return Ok(true);
+        }
     }
     let previous = with_suffix(path, ".previous");
     for suffix in ["-wal", "-shm"] {
