@@ -186,6 +186,7 @@ impl HttpClient {
         path: &Path,
         mtime: Option<i64>,
         checksum: Option<&str>,
+        create: bool,
     ) -> Result<u16> {
         let file = std::fs::File::open(path)?;
         let mtime_s = mtime.map(|m| m.to_string()).unwrap_or_default();
@@ -195,6 +196,10 @@ impl HttpClient {
         }
         if let Some(cs) = checksum {
             headers.push(("OC-Checksum", cs));
+        }
+        if create {
+            // 412 instead of replacing a file the listing did not show (#357).
+            headers.push(("If-None-Match", "*"));
         }
         let m = ureq::http::Method::from_bytes(b"PUT").unwrap();
         let mut b = ureq::http::Request::builder()
