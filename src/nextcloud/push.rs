@@ -354,20 +354,28 @@ impl NotifyPushClient {
         );
     }
 
-    /// Close the push channel. `keep_enabled` keeps the configuration (and the
-    /// DISABLED state emission) while still stopping the worker.
+    /// Close the push channel. `keep_enabled` keeps the configuration and
+    /// reports that a dropped connection is waiting to be opened again, instead
+    /// of DISABLED.
     pub fn disconnect(&self, keep_enabled: bool) {
-        {
+        let dropped = {
             let mut inner = self.inner.borrow_mut();
             inner.generation += 1;
             inner.cancel_reconnect();
-            if let Some(connection) = inner.connection.take() {
+            let connection = inner.connection.take();
+            if let Some(connection) = &connection {
                 connection.stop.store(true, Ordering::SeqCst);
             }
             inner.force_password_auth = false;
-        }
+            connection.is_some()
+        };
         if !keep_enabled {
             self.on_state(PushState::Disabled, t("Disconnected"));
+        } else if dropped {
+            self.on_state(
+                PushState::Reconnecting,
+                t("Waiting for a network connection"),
+            );
         }
     }
 
