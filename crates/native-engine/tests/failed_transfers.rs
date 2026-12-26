@@ -247,3 +247,59 @@ fn deletions_still_propagate() {
     assert_eq!(server.read("b.txt").as_deref(), Some("b.txt"));
     assert_idle(&server, root.path());
 }
+
+/// Leave what a killed download leaves: the part and the version it is from.
+fn leave_part(root: &Path, rel: &str, content: &str, etag: &str) {
+    std::fs::write(root.join(format!("{rel}.part")), content).unwrap();
+    std::fs::write(root.join(format!("{rel}.part.etag")), etag).unwrap();
+}
+
+fn leftovers(root: &Path) -> Vec<String> {
+    std::fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains(".part"))
+        .collect()
+}
+
+/// #360: killed between the last byte and the rename, the part is complete and
+/// resuming it asked for a range past the end of the file.
+#[test]
+fn a_complete_part_does_not_fail_the_download() {
+    let server = Server::start();
+    server.write("a.txt", "whole file");
+    let root = tempfile::tempdir().unwrap();
+    leave_part(root.path(), "a.txt", "whole file", &server.etag("a.txt"));
+
+    let summary = sync(&server, root.path());
+
+    assert_eq!((summary.downloaded, summary.errors), (1, 0));
+    assert_eq!(read(root.path(), "a.txt").as_deref(), Some("whole file"));
+    assert_eq!(leftovers(root.path()), Vec::<String>::new());
+}
+
+#[test]
+fn a_part_from_another_version_is_never_completed_with_the_new_one() {
+    let server = Server::start();
+    server.write("a.txt", "new content");
+    let root = tempfile::tempdir().unwrap();
+    leave_part(root.path(), "a.txt", "OLD", "another-etag");
+
+    sync(&server, root.path());
+
+    assert_eq!(read(root.path(), "a.txt").as_deref(), Some("new content"));
+    assert_eq!(leftovers(root.path()), Vec::<String>::new());
+}
+
+#[test]
+fn a_partial_download_of_the_same_version_is_resumed() {
+    let server = Server::start();
+    server.write("a.txt", "0123456789");
+    let root = tempfile::tempdir().unwrap();
+    // Marked bytes prove they were kept instead of downloaded again.
+    leave_part(root.path(), "a.txt", "abcd", &server.etag("a.txt"));
+
+    sync(&server, root.path());
+
+    assert_eq!(read(root.path(), "a.txt").as_deref(), Some("abcd456789"));
+}

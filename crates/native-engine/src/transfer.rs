@@ -101,7 +101,7 @@ pub fn download(
                 &mut reporter,
             )
         } else {
-            try_download(client, url, &tmp, expected_etag, &mut reporter)
+            try_download(client, url, &tmp, total, expected_etag, &mut reporter)
         };
         match outcome {
             Ok(()) => {
@@ -251,9 +251,20 @@ fn try_download(
     client: &HttpClient,
     url: &str,
     tmp: &Path,
-    expected: Option<&str>,
+    total: u64,
+    expected_etag: Option<&str>,
     reporter: &mut ProgressReporter,
 ) -> Result<()> {
+    // Bytes from another version of the file must never be mixed in, and a
+    // part that already has every byte leaves nothing to ask for: the server
+    // answers 416 to a range that starts at the end of the file. Its length
+    // alone does not prove it is intact (a ranged download reserves the full
+    // size up front), so it starts over (#360).
+    let part = std::fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
+    if part >= total || version_of(tmp).as_deref() != expected_etag {
+        discard_part(tmp);
+    }
+    remember_version(tmp, expected_etag)?;
     // Resume a partial download when a previous attempt left bytes behind.
     let offset = std::fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
     let (mut reader, status) = client.get_reader_from(url, offset)?;
@@ -291,7 +302,6 @@ fn try_download(
             }
         }
     }
-    let _ = expected;
     Ok(())
 }
 
