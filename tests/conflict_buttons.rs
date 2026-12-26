@@ -6,19 +6,33 @@ mod support;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
 
 use native_engine::engine::Engine;
-use native_engine::{CancelToken, EngineConfig, NullSink, Provider};
+use native_engine::{CancelToken, ConflictPolicy, EngineConfig, NullSink, Provider};
 use nextsync::core::conflict_files::{find_conflicts, keep, ConflictFile, Side};
 use nextsync::core::exclusions::ExclusionMatcher;
 use support::Server;
 use tempfile::{tempdir, TempDir};
 
+fn run(server: &Server, root: &Path, policy: ConflictPolicy) -> native_engine::Result<()> {
+    let mut cfg = EngineConfig::new(Provider::Nextcloud, &server.url, "user", "pass", root, "");
+    cfg.conflict_policy = policy;
+    Engine::new(cfg).run(&NullSink, &CancelToken::new())?;
+    Ok(())
+}
+
 fn sync(server: &Server, root: &Path) {
-    let cfg = EngineConfig::new(Provider::Nextcloud, &server.url, "user", "pass", root, "");
-    Engine::new(cfg)
-        .run(&NullSink, &CancelToken::new())
-        .expect("sync");
+    run(server, root, ConflictPolicy::KeepBoth).expect("sync");
+}
+
+/// Sync and return the requests that changed or fetched something.
+fn requests(server: &Server, root: &Path, policy: ConflictPolicy) -> Vec<String> {
+    server.take_log();
+    run(server, root, policy).expect("sync");
+    let mut log = server.take_log();
+    log.retain(|line| !line.starts_with("PROPFIND"));
+    log
 }
 
 fn conflicted() -> (Server, TempDir) {
@@ -142,4 +156,79 @@ fn keep_remote_for_all_discards_every_copy() {
         "newer server side change"
     );
     assert_eq!(contents(bin.path()), ["local change", "newer local change"]);
+}
+
+/// After a button, one run sends what is left to send and the next does nothing.
+#[test]
+fn immediate_buttons_and_idle_second_run() {
+    for policy in [ConflictPolicy::KeepBoth, ConflictPolicy::KeepNewest] {
+        for (side, kept) in [
+            (Side::Local, "local change"),
+            (Side::Remote, "server side change"),
+        ] {
+            let (server, root) = conflicted();
+            let bin = tempdir().unwrap();
+            let found = conflicts(root.path());
+            assert_eq!(keep(side, &found, &into(&bin)), (1, 0));
+            let first = requests(&server, root.path(), policy);
+            let second = requests(&server, root.path(), policy);
+            assert_eq!(contents(root.path()), [kept]);
+            assert_eq!(server.read("informe.docx").unwrap(), kept);
+            assert!(conflicts(root.path()).is_empty());
+            assert!(second.is_empty(), "{side:?} {policy:?}: {second:?}");
+            match side {
+                Side::Local => assert_eq!(first.len(), 1, "{first:?}"),
+                Side::Remote => assert!(first.is_empty(), "{first:?}"),
+            }
+        }
+    }
+}
+
+/// A conflict whose two versions have the same size and modification second.
+fn conflicted_alike() -> (Server, TempDir) {
+    let server = Server::start();
+    server.write("informe.docx", "base");
+    let root = tempdir().unwrap();
+    sync(&server, root.path());
+    fs::write(root.path().join("informe.docx"), "AAAA local").unwrap();
+    server.write("informe.docx", "BBBB remot");
+    sync(&server, root.path());
+    let second = fs::metadata(root.path().join("informe.docx"))
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    fs::File::open(&conflicts(root.path())[0].path)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(second))
+        .unwrap();
+    (server, root)
+}
+
+#[test]
+fn same_size_and_second_is_uploaded() {
+    let (server, root) = conflicted_alike();
+    let bin = tempdir().unwrap();
+    let found = conflicts(root.path());
+    assert_eq!(keep(Side::Local, &found, &into(&bin)), (1, 0));
+    sync(&server, root.path());
+    assert_eq!(server.read("informe.docx").unwrap(), "AAAA local");
+}
+
+#[test]
+fn same_size_and_second_survives_a_later_server_change() {
+    let (server, root) = conflicted_alike();
+    let bin = tempdir().unwrap();
+    let found = conflicts(root.path());
+    assert_eq!(keep(Side::Local, &found, &into(&bin)), (1, 0));
+    // The server moves on before the next run: that has to be a conflict.
+    server.write("informe.docx", "third version");
+    sync(&server, root.path());
+    let kept = contents(root.path());
+    assert!(
+        kept.iter().any(|text| text == "AAAA local"),
+        "local version lost: {kept:?}"
+    );
 }

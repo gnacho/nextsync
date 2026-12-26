@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use gio::prelude::FileExt;
 
@@ -411,12 +411,22 @@ pub fn discard_copy(conflict: &ConflictFile, trash: &dyn Fn(&Path) -> io::Result
 pub fn promote_copy(conflict: &ConflictFile, trash: &dyn Fn(&Path) -> io::Result<()>) -> bool {
     (|| -> io::Result<()> {
         // A stale entry must not send the working file to the trash.
-        fs::symlink_metadata(&conflict.path)?;
+        let copy = fs::symlink_metadata(&conflict.path)?;
         match fs::symlink_metadata(&conflict.original_path) {
             Ok(current) if current.is_dir() => {
                 return Err(io::ErrorKind::IsADirectory.into());
             }
-            Ok(_) => trash(&conflict.original_path)?,
+            Ok(current) => {
+                // The engine tells a change by size and modification second. A
+                // copy matching the working file in both would never be sent.
+                if current.len() == copy.len()
+                    && modified_seconds(&current).floor() == modified_seconds(&copy).floor()
+                {
+                    fs::File::open(&conflict.path)?
+                        .set_modified(copy.modified()? + Duration::from_secs(1))?;
+                }
+                trash(&conflict.original_path)?;
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
