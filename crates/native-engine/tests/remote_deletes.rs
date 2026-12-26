@@ -163,6 +163,34 @@ fn synced_tree(files: &[&str]) -> (Server, tempfile::TempDir) {
     (server, root)
 }
 
+/// The run that deletes leaves what it keeps for one more run, and says so.
+#[test]
+fn a_deletion_that_keeps_something_to_upload_asks_for_one_more_run() {
+    for (rel, content) in [("docs/new", "new"), ("docs/a", "a longer edit")] {
+        let (server, root) = synced_docs(&["docs/a"]);
+        let root = root.path();
+        write_local(root, rel, content);
+        server.remove("docs");
+
+        let runs: Vec<bool> = (0..3)
+            .map(|_| sync(&server, root).another_sync_needed)
+            .collect();
+
+        assert_eq!(runs, [true, false, false], "{rel}");
+        assert_eq!(server.read(rel).as_deref(), Some(content));
+    }
+}
+
+#[test]
+fn a_deletion_that_keeps_only_ignored_files_asks_for_no_more_runs() {
+    let (server, root) = synced_docs(&["docs/a"]);
+    let root = root.path();
+    write_local(root, "docs/.notes", "hidden");
+    server.remove("docs");
+
+    assert!(!sync(&server, root).another_sync_needed);
+}
+
 /// Removes write permission, and gives it back so the directory can be cleaned.
 struct ReadOnly(std::path::PathBuf);
 

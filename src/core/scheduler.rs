@@ -116,6 +116,12 @@ pub trait SyncRunner {
 
     /// Cancel a running reconciliation (best effort).
     fn cancel(&mut self) {}
+
+    /// Whether the run that just finished left work for another one. Reading
+    /// it clears it.
+    fn take_another_sync_needed(&mut self) -> bool {
+        false
+    }
 }
 
 /// A deletion-guard alert that blocks synchronization until reviewed.
@@ -1005,6 +1011,14 @@ impl SchedulerInner {
                 (false, false)
             }
         };
+        // A run that deletes a folder leaves what it keeps for one more run.
+        // Nobody else would ask for it with push ready, and watcher events are
+        // dropped while a run is in flight. A failed run does not get one: a
+        // deletion that cannot be applied would repeat it forever.
+        let another_sync_needed = self.runner.take_another_sync_needed();
+        if another_sync_needed && matches!(outcome, SyncOutcome::Success | SyncOutcome::Conflict) {
+            self.queue.add(Trigger::Retry);
+        }
         // Fase 3: after a successful run the guard baseline is refreshed so
         // it reflects what the run just reconciled (Python: only for
         // `result.successful`, which covers conflicts too).
@@ -1464,6 +1478,7 @@ mod tests {
         reasons: Vec<Vec<Trigger>>,
         pending: Option<Box<dyn FnOnce(SyncOutcome, u64)>>,
         cancelled: bool,
+        another_sync_needed: bool,
     }
 
     impl SyncRunner for FakeRunner {
@@ -1472,6 +1487,10 @@ mod tests {
             state.start_calls += 1;
             state.reasons.push(reasons.to_vec());
             state.pending = Some(on_finished);
+        }
+
+        fn take_another_sync_needed(&mut self) -> bool {
+            std::mem::take(&mut self.0.borrow_mut().another_sync_needed)
         }
 
         fn cancel(&mut self) {
@@ -1533,6 +1552,42 @@ mod tests {
     fn finish_after_deleting(runner: &FakeRunner, outcome: SyncOutcome, deleted_local: u64) {
         let callback = runner.0.borrow_mut().pending.take().unwrap();
         callback(outcome, deleted_local);
+    }
+
+    #[test]
+    fn work_left_by_a_run_starts_one_more_with_push_ready() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_remote_push_ready(true);
+        scheduler.request(Trigger::RemotePush);
+        run_idle(&source);
+
+        runner.0.borrow_mut().another_sync_needed = true;
+        finish(&runner, SyncOutcome::Success);
+        assert_eq!(runner.0.borrow().start_calls, 1, "waits for the cooldown");
+        run_idle(&source); // cooldown
+        run_idle(&source); // start
+
+        assert_eq!(runner.0.borrow().start_calls, 2);
+        assert_eq!(runner.0.borrow().reasons[1], vec![Trigger::Retry]);
+
+        finish(&runner, SyncOutcome::Success);
+        run_idle(&source); // cooldown
+        assert_eq!(source.borrow().pending(), 0);
+        assert_eq!(runner.0.borrow().start_calls, 2);
+    }
+
+    #[test]
+    fn work_left_by_a_failed_run_does_not_start_another() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+
+        runner.0.borrow_mut().another_sync_needed = true;
+        finish(&runner, SyncOutcome::Failed);
+        run_idle(&source); // cooldown
+
+        assert_eq!(source.borrow().pending(), 0);
+        assert_eq!(runner.0.borrow().start_calls, 1);
     }
 
     #[test]

@@ -10,6 +10,8 @@ use crate::storage::config::{AccountConfig, FolderConfig, NetworkConfig};
 use native_engine::{
     CancelToken, Engine, EngineConfig, ExitState, Progress, ProgressSink, Provider,
 };
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Counts the deletions the run applied locally. A failed run returns no
@@ -59,6 +61,7 @@ pub struct NativeEngineRunner {
     progress: async_channel::Sender<SyncProgress>,
     credentials: Option<Arc<dyn CredentialSource>>,
     cancel: CancelToken,
+    another_sync_needed: Rc<Cell<bool>>,
 }
 
 impl NativeEngineRunner {
@@ -75,6 +78,7 @@ impl NativeEngineRunner {
             progress,
             credentials: Some(Arc::new(KeyringCredentialSource)),
             cancel: CancelToken::new(),
+            another_sync_needed: Rc::default(),
         }
     }
 
@@ -155,6 +159,8 @@ impl SyncRunner for NativeEngineRunner {
             deleted_local: std::sync::Arc::clone(&deleted_local),
         };
         let cancel = self.cancel.clone();
+        let another_sync_needed = Rc::clone(&self.another_sync_needed);
+        another_sync_needed.set(false);
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || engine.run(&sink, &cancel)).await;
             if let Ok(Ok(summary)) = &result {
@@ -168,6 +174,7 @@ impl SyncRunner for NativeEngineRunner {
                     summary.conflicts,
                     summary.errors
                 );
+                another_sync_needed.set(summary.another_sync_needed && summary.errors == 0);
             }
             let outcome = match result {
                 Ok(Ok(summary)) => match summary.exit {
@@ -196,6 +203,10 @@ impl SyncRunner for NativeEngineRunner {
 
     fn update_sync_config(&mut self, sync: &crate::storage::config::SyncConfig) {
         self.account.sync = sync.clone();
+    }
+
+    fn take_another_sync_needed(&mut self) -> bool {
+        self.another_sync_needed.take()
     }
 
     fn cancel(&mut self) {

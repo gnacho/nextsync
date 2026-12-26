@@ -265,13 +265,16 @@ fn drop_blind_creations(
 
 /// Nothing is created below a directory that is about to be deleted here: the
 /// server no longer has it. What survives the deletion goes up in the next run.
-fn hold_back_under_deletions(plan: Vec<Action>) -> Vec<Action> {
+/// Also returns whether anything was held back.
+fn hold_back_under_deletions(plan: Vec<Action>) -> (Vec<Action>, bool) {
     let deleted: BTreeSet<String> = plan
         .iter()
         .filter(|a| matches!(a, Action::DeleteLocal { .. }))
         .map(|a| a.rel().to_string())
         .collect();
-    plan.into_iter()
+    let planned = plan.len();
+    let plan: Vec<Action> = plan
+        .into_iter()
         .filter(|action| {
             let (Action::Upload { rel } | Action::MkdirRemote { rel }) = action else {
                 return true;
@@ -285,7 +288,9 @@ fn hold_back_under_deletions(plan: Vec<Action>) -> Vec<Action> {
             }
             true
         })
-        .collect()
+        .collect();
+    let held_back = plan.len() < planned;
+    (plan, held_back)
 }
 
 /// What the local deletions of a run did.
@@ -294,6 +299,8 @@ struct LocalDeletions {
     removed: u32,
     /// Paths that could not be deleted and keep their journal row.
     failed: BTreeSet<String>,
+    /// A file that changed here was kept and now counts as new.
+    left_to_upload: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -306,6 +313,9 @@ pub struct SyncSummary {
     pub conflicts: u32,
     pub errors: u32,
     pub actions: usize,
+    /// The run left work for the next one on purpose, and nothing else may
+    /// ask for it: the caller should run again.
+    pub another_sync_needed: bool,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -412,8 +422,8 @@ impl Engine {
         // directory that could not be read, a local file with no journal row
         // may well exist remotely, in a newer version (#357).
         let (plan, held_back) = drop_blind_creations(plan, &rem, &unlisted);
-        let plan = hold_back_under_deletions(plan);
         let plan = self.skip_kept_dirs(plan, &loc, &rem, &db)?;
+        let (plan, held_under_deletions) = hold_back_under_deletions(plan);
         for dir in &unlisted {
             eprintln!("remote listing failed for /{dir}, nothing new is uploaded there");
         }
@@ -724,6 +734,7 @@ impl Engine {
             db.set_meta("root_etag", "")?;
         }
 
+        summary.another_sync_needed = held_under_deletions || deletions.left_to_upload;
         summary.exit = if summary.errors > 0 {
             ExitState::Failed
         } else if summary.conflicts > 0 {
@@ -936,7 +947,7 @@ impl Engine {
                 Ok(())
             }
             Action::DeleteLocal { rel } => {
-                if self.delete_local(db, rel, loc, &deletions.failed)? {
+                if self.delete_local(db, rel, loc, deletions)? {
                     progress("delete", rel);
                     deletions.removed += 1;
                 }
@@ -1032,7 +1043,7 @@ impl Engine {
         db: &StateDb,
         rel: &str,
         loc: &BTreeMap<&str, &LocalEntry>,
-        failed: &BTreeSet<String>,
+        deletions: &mut LocalDeletions,
     ) -> Result<bool> {
         let Some(known) = db.entry(rel)? else {
             return Ok(false);
@@ -1058,6 +1069,8 @@ impl Engine {
             std::fs::remove_file(&path)
         } else {
             log::warn!("{rel}: deleted on the server but changed here, keeping it");
+            // Not listed by the local scan means it is never uploaded.
+            deletions.left_to_upload |= loc.contains_key(rel);
             db.remove(rel)?;
             return Ok(false);
         };
@@ -1076,7 +1089,7 @@ impl Engine {
                 // that deletion can be retried. Unless there is something new
                 // in it to upload.
                 let below = format!("{rel}/");
-                if failed.iter().any(|path| path.starts_with(&below))
+                if deletions.failed.iter().any(|path| path.starts_with(&below))
                     && !self.holds_new_entries(db, &below, loc)?
                 {
                     return Ok(false);
