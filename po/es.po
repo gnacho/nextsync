@@ -2832,3 +2832,6 @@ msgstr "Quedarse con la más reciente"
 
 msgid "Some conflicts could not be resolved. No file was permanently deleted."
 msgstr "No se han podido resolver algunos conflictos. No se ha borrado ningún archivo de forma permanente."
+
+msgid "Some files could not be moved to the trash. Nothing was deleted."
+msgstr "No se han podido mover algunos archivos a la papelera. No se ha borrado nada."

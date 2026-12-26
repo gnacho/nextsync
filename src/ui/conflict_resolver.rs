@@ -41,6 +41,7 @@
 //!   catalog does not carry fall back to English. The pure activity parsing
 //!   lives in [`crate::ui::activity`] and is imported here.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -481,18 +482,35 @@ fn confirm_bulk_resolve(target: &ReloadTarget, side: Side) {
         }
         dialog.close();
         let conflicts = find_conflicts(&target_for_apply.local_root, &target_for_apply.matcher);
-        let (resolved, failed) = keep(side, &conflicts, &system_trash);
+        let (resolved, unresolved) = resolve(side, &conflicts, &system_trash);
         target_for_apply.toast(done.replacen("{count}", &resolved.to_string(), 1));
-        if failed > 0 {
-            target_for_apply.toast(unresolved_message());
+        if let Some(message) = unresolved {
+            target_for_apply.toast(message);
         }
         target_for_apply.reload();
     });
     dialog.present(Some(&target.parent));
 }
 
-fn unresolved_message() -> String {
-    t("Some conflicts could not be resolved. No file was permanently deleted.").to_string()
+/// Resolve `conflicts` to `side`: how many files were resolved and, when some
+/// were not, what to tell the person.
+fn resolve(
+    side: Side,
+    conflicts: &[ConflictFile],
+    trash: &dyn Fn(&Path) -> std::io::Result<()>,
+) -> (usize, Option<String>) {
+    let trash_failed = Cell::new(false);
+    let watched = |path: &Path| trash(path).inspect_err(|_| trash_failed.set(true));
+    let (resolved, failed) = keep(side, conflicts, &watched);
+    let message = (failed > 0).then(|| {
+        let message = if trash_failed.get() {
+            t("Some files could not be moved to the trash. Nothing was deleted.")
+        } else {
+            t("Some conflicts could not be resolved. No file was permanently deleted.")
+        };
+        message.to_string()
+    });
+    (resolved, message)
 }
 
 /// Rebuild the Conflicts list from a fresh scan.
@@ -588,13 +606,15 @@ fn build_conflict_row(conflict: &ConflictFile, target: &ReloadTarget) -> gtk4::L
     )));
     keep_local_button.connect_clicked(move |_| {
         let one = std::slice::from_ref(&conflict_local);
-        if keep(Side::Local, one, &system_trash).1 == 0 {
-            target_local.toast(
-                t("Kept local version of {name}").replace("{name}", &conflict_local.original_name),
-            );
-            target_local.reload();
-        } else {
-            target_local.toast(unresolved_message());
+        match resolve(Side::Local, one, &system_trash).1 {
+            None => {
+                target_local.toast(
+                    t("Kept local version of {name}")
+                        .replace("{name}", &conflict_local.original_name),
+                );
+                target_local.reload();
+            }
+            Some(message) => target_local.toast(message),
         }
     });
     actions.append(&keep_local_button);
@@ -610,14 +630,15 @@ fn build_conflict_row(conflict: &ConflictFile, target: &ReloadTarget) -> gtk4::L
     )));
     keep_remote_button.connect_clicked(move |_| {
         let one = std::slice::from_ref(&conflict_remote);
-        if keep(Side::Remote, one, &system_trash).1 == 0 {
-            target_remote.toast(
-                t("Kept remote version of {name}")
-                    .replace("{name}", &conflict_remote.original_name),
-            );
-            target_remote.reload();
-        } else {
-            target_remote.toast(unresolved_message());
+        match resolve(Side::Remote, one, &system_trash).1 {
+            None => {
+                target_remote.toast(
+                    t("Kept remote version of {name}")
+                        .replace("{name}", &conflict_remote.original_name),
+                );
+                target_remote.reload();
+            }
+            Some(message) => target_remote.toast(message),
         }
     });
     actions.append(&keep_remote_button);
@@ -699,6 +720,27 @@ fn recent_row(entry: &ActivityEntry) -> gtk4::ListBoxRow {
 mod tests {
     use super::*;
     use crate::util::i18n::{reset_locale, set_locale, Locale};
+
+    #[test]
+    fn a_failing_trash_is_named_as_the_reason() {
+        set_locale(Locale::English);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let copy = "a (Nextcloud conflicted copy 2026-08-11 09-30-00).txt";
+        std::fs::write(dir.path().join(copy), "mine").expect("write");
+        std::fs::write(dir.path().join("a.txt"), "server").expect("write");
+        let found = find_conflicts(
+            dir.path(),
+            &ExclusionMatcher::new(Vec::<String>::new(), true),
+        );
+        let broken = |_: &Path| Err(std::io::ErrorKind::Unsupported.into());
+        let (resolved, message) = resolve(Side::Local, &found, &broken);
+        assert_eq!(resolved, 0);
+        assert_eq!(
+            message.as_deref(),
+            Some("Some files could not be moved to the trash. Nothing was deleted.")
+        );
+        reset_locale();
+    }
 
     struct FakeLog(Vec<String>);
 

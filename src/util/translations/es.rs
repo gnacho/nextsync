@@ -393,6 +393,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Sign in with browser", "Iniciar sesión con el navegador"),
     ("Signed in.", "Sesión iniciada."),
     ("Some conflicts could not be resolved. No file was permanently deleted.", "No se han podido resolver algunos conflictos. No se ha borrado ningún archivo de forma permanente."),
+    ("Some files could not be moved to the trash. Nothing was deleted.", "No se han podido mover algunos archivos a la papelera. No se ha borrado nada."),
     ("Source code on GitHub", "Código fuente en GitHub"),
     ("Space", "Espacio"),
     ("Start", "Empezar"),

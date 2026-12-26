@@ -349,6 +349,12 @@ pub fn system_trash(path: &Path) -> io::Result<()> {
     gio::File::for_path(path)
         .trash(None::<&gio::Cancellable>)
         .map_err(io::Error::other)
+        .inspect_err(|error| {
+            eprintln!(
+                "conflicts: could not move {} to the trash: {error}",
+                path.display()
+            );
+        })
 }
 
 /// Keep one side of every conflict in `conflicts`, returning how many working
