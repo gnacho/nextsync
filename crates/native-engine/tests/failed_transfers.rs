@@ -303,3 +303,65 @@ fn a_partial_download_of_the_same_version_is_resumed() {
 
     assert_eq!(read(root.path(), "a.txt").as_deref(), Some("abcd456789"));
 }
+
+/// #357: a directory that could not be listed made every local file in it look
+/// new, and uploading them replaced newer versions on the server.
+#[test]
+fn nothing_is_uploaded_where_the_server_could_not_be_listed() {
+    for status in [500, 403] {
+        let server = Server::start();
+        server.mkdir("docs");
+        server.mkdir("docs/deep");
+        server.write("docs/a.txt", "newer on the server");
+        server.write("docs/deep/b.txt", "newer on the server");
+        server.fail("PROPFIND", "docs", status, 1);
+        let root = tempfile::tempdir().unwrap();
+        for rel in ["docs/a.txt", "docs/deep/b.txt", "other/c.txt"] {
+            write_local(root.path(), rel, "old local", MODIFIED_EPOCH - 1000);
+        }
+
+        let first = sync(&server, root.path());
+
+        assert_eq!(first.uploaded, 1, "only the directory that was listed");
+        assert!(first.errors > 0, "the run must not look complete");
+        assert_eq!(server.read("other/c.txt").as_deref(), Some("old local"));
+
+        sync(&server, root.path());
+        for rel in ["docs/a.txt", "docs/deep/b.txt"] {
+            assert_eq!(server.read(rel).as_deref(), Some("newer on the server"));
+            assert_eq!(
+                read(root.path(), rel).as_deref(),
+                Some("newer on the server")
+            );
+        }
+    }
+}
+
+/// The path was free when the server was listed and taken by upload time.
+#[test]
+fn a_new_file_never_replaces_one_that_appeared_meanwhile() {
+    for threshold in [u64::MAX, 1] {
+        let server = Server::start();
+        let root = tempfile::tempdir().unwrap();
+        write_local(root.path(), "a.txt", "mine", MODIFIED_EPOCH - 1000);
+        struct AppearBeforeUpload<'a>(&'a Server);
+        impl native_engine::ProgressSink for AppearBeforeUpload<'_> {
+            fn event(&self, p: native_engine::Progress) {
+                if p.action == "upload" && self.0.read("a.txt").is_none() {
+                    self.0.write("a.txt", "theirs");
+                }
+            }
+        }
+        let mut cfg = config(&server, root.path());
+        cfg.chunk_threshold = threshold;
+        let summary = Engine::new(cfg)
+            .run(&AppearBeforeUpload(&server), &CancelToken::new())
+            .unwrap();
+
+        assert_eq!((summary.uploaded, summary.errors), (0, 1));
+        assert_eq!(server.read("a.txt").as_deref(), Some("theirs"));
+        // The next run sees both sides and keeps both.
+        assert_eq!(sync(&server, root.path()).conflicts, 1);
+        assert_eq!(server.read("a.txt").as_deref(), Some("theirs"));
+    }
+}

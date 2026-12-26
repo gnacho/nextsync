@@ -121,6 +121,34 @@ pub fn filter_blacklisted(
     (kept, skipped)
 }
 
+/// Drops uploads and directory creations for paths the server never got to
+/// answer about: nothing known remotely, below a directory in `unlisted`.
+/// Returns the filtered plan and how many entries went.
+fn drop_blind_creations(
+    plan: Vec<Action>,
+    remote: &BTreeMap<&str, &RemoteEntry>,
+    unlisted: &[String],
+) -> (Vec<Action>, usize) {
+    let before = plan.len();
+    let kept: Vec<Action> = plan
+        .into_iter()
+        .filter(|action| {
+            let (Action::Upload { rel } | Action::MkdirRemote { rel }) = action else {
+                return true;
+            };
+            remote.contains_key(rel.as_str())
+                || !unlisted.iter().any(|dir| {
+                    dir.is_empty()
+                        || rel
+                            .strip_prefix(dir.as_str())
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+        })
+        .collect();
+    let dropped = before - kept.len();
+    (kept, dropped)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncSummary {
     pub exit: ExitState,
@@ -197,7 +225,7 @@ impl Engine {
         let root_etag = self.root_etag(&http, &endpoints)?;
         let reusable =
             !db_entries.is_empty() && root_etag.is_some() && db.get_meta("root_etag")? == root_etag;
-        let (remote, complete) = if reusable {
+        let (remote, complete, unlisted) = if reusable {
             log::info!("root etag unchanged, reusing the journal instead of walking the tree");
             let entries = db_entries
                 .iter()
@@ -211,16 +239,9 @@ impl Engine {
                     checksum: None,
                 })
                 .collect();
-            (entries, true)
+            (entries, true, Vec::new())
         } else {
-            match self.discover_remote(&http, &endpoints, &db_entries, sink, cancel) {
-                Ok(v) => v,
-                Err(e) => {
-                    // A failed or partial scan must never drive deletions.
-                    log::warn!("remote discovery failed: {e}");
-                    (Vec::new(), false)
-                }
-            }
+            self.discover_remote(&http, &endpoints, &db_entries, sink, cancel)?
         };
         // Drop everything the engine is configured to ignore before planning.
         // The local scan already skips these, so keeping them in the remote set
@@ -240,6 +261,16 @@ impl Engine {
         let loc: BTreeMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
         let rem: BTreeMap<&str, &RemoteEntry> =
             remote.iter().map(|e| (e.path.as_str(), e)).collect();
+        // "Not on the server" is only true where the server was listed. Under a
+        // directory that could not be read, a local file with no journal row
+        // may well exist remotely, in a newer version (#357).
+        let (plan, held_back) = drop_blind_creations(plan, &rem, &unlisted);
+        for dir in &unlisted {
+            eprintln!("remote listing failed for /{dir}, nothing new is uploaded there");
+        }
+        if held_back > 0 {
+            eprintln!("{held_back} uploads held back until their directory can be listed");
+        }
         // A transfer that already failed three runs in a row with the same
         // signature is left alone until the file changes. Without this, one
         // unreadable file burns a slot and a retry budget on every single run
@@ -254,6 +285,7 @@ impl Engine {
 
         let mut summary = SyncSummary {
             actions: plan.len(),
+            errors: unlisted.len() as u32,
             ..Default::default()
         };
 
@@ -448,7 +480,7 @@ impl Engine {
                         let Some(action) = upload_jobs.get(index) else {
                             break;
                         };
-                        match self.run_upload(&http, &endpoints, action, &loc, sink, cancel) {
+                        match self.run_upload(&http, &endpoints, action, &loc, &rem, sink, cancel) {
                             Ok(dir) => {
                                 done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                 if let Ok(mut paths) = ok_paths.lock() {
@@ -593,6 +625,7 @@ impl Engine {
         ep: &Endpoints,
         action: &Action,
         loc: &BTreeMap<&str, &LocalEntry>,
+        rem: &BTreeMap<&str, &RemoteEntry>,
         sink: &dyn ProgressSink,
         cancel: &CancelToken,
     ) -> Result<String> {
@@ -619,6 +652,7 @@ impl Engine {
             &ep.upload_root,
             &ep.space_root,
             entry.mtime,
+            !rem.contains_key(rel.as_str()),
             self.cfg.chunk_threshold,
             self.cfg.max_retries,
             cancel,
@@ -713,6 +747,7 @@ impl Engine {
                     &ep.upload_root,
                     &ep.space_root,
                     entry.mtime,
+                    !rem.contains_key(rel.as_str()),
                     self.cfg.chunk_threshold,
                     self.cfg.max_retries,
                     cancel,
@@ -1118,7 +1153,7 @@ impl Engine {
         cached: &[DbEntry],
         sink: &dyn ProgressSink,
         cancel: &CancelToken,
-    ) -> Result<(Vec<RemoteEntry>, bool)> {
+    ) -> Result<(Vec<RemoteEntry>, bool, Vec<String>)> {
         let cached_by_path: BTreeMap<String, &DbEntry> = cached
             .iter()
             .map(|entry| (entry.path.clone(), entry))
@@ -1126,6 +1161,7 @@ impl Engine {
         let mut out = Vec::new();
         let mut queue = vec![(String::new(), ep.remote_root.clone())];
         let mut complete = true;
+        let mut unlisted = Vec::new();
         while let Some((prefix, url)) = queue.pop() {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -1136,13 +1172,15 @@ impl Engine {
             ));
             let entries = match http.propfind(&url, "1") {
                 Ok(e) => e,
-                Err(Error::NotFound(_)) => {
-                    return Ok((out, false));
+                // 403 on one directory is about that directory; anywhere else a
+                // rejection is about the account and ends the run.
+                Err(Error::Auth(m)) if prefix.is_empty() || !m.starts_with("403") => {
+                    return Err(Error::Auth(m))
                 }
-                Err(Error::Auth(m)) => return Err(Error::Auth(m)),
                 Err(e) => {
                     log::warn!("propfind {url}: {e}");
                     complete = false;
+                    unlisted.push(prefix);
                     continue;
                 }
             };
@@ -1203,7 +1241,7 @@ impl Engine {
                 out.push(entry);
             }
         }
-        Ok((out, complete))
+        Ok((out, complete, unlisted))
     }
 }
 
@@ -1595,7 +1633,7 @@ mod tests {
             upload_root: String::new(),
             space_root: String::new(),
         };
-        let (remote, complete) = engine
+        let (remote, complete, _) = engine
             .discover_remote(
                 &http,
                 &endpoints,

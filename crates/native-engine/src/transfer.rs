@@ -321,6 +321,8 @@ pub fn upload(
     upload_root: &str,
     space_root: &str,
     mtime: i64,
+    // The listing did not show this path: refuse to replace anything there.
+    create: bool,
     threshold: u64,
     max_retries: u32,
     cancel: &CancelToken,
@@ -330,6 +332,14 @@ pub fn upload(
     let size = std::fs::metadata(local)?.len();
     let mut reporter = ProgressReporter::new(sink, "upload", path, size);
     if size >= threshold {
+        // Neither chunked v2 nor TUS takes the plain PUT precondition, so ask.
+        if create && exists(client, dest_url)? {
+            return Err(Error::Http {
+                status: 412,
+                url: dest_url.to_string(),
+                body: "appeared on the server since it was listed".into(),
+            });
+        }
         match provider {
             crate::Provider::Nextcloud => chunked_v2(
                 client,
@@ -363,7 +373,7 @@ pub fn upload(
             } else {
                 None
             };
-            match client.put_file(dest_url, local, Some(mtime), cs.as_deref()) {
+            match client.put_file(dest_url, local, Some(mtime), cs.as_deref(), create) {
                 Ok(_) => {
                     reporter.finish();
                     return Ok(());
@@ -379,6 +389,14 @@ pub fn upload(
             }
         }
         Err(last.unwrap_or_else(|| Error::Transport("upload failed".into())))
+    }
+}
+
+fn exists(client: &HttpClient, url: &str) -> Result<bool> {
+    match client.propfind(url, "0") {
+        Ok(_) => Ok(true),
+        Err(Error::NotFound(_)) => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -862,6 +880,7 @@ mod chunk_resume_tests {
             &upload_root,
             &base,
             mtime,
+            false,
             CHUNK,
             0,
             &cancel,
