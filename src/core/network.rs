@@ -30,6 +30,12 @@ pub trait NetworkProbe {
     /// Name of the Wi-Fi network currently connected, when known.
     fn wifi_ssid(&self) -> Option<String>;
 
+    /// Read [`Self::wifi_ssid`] and hand it to `reply`. Probes that block
+    /// answer later, from the caller's main context.
+    fn request_wifi_ssid(&self, reply: Box<dyn FnOnce(Option<String>)>) {
+        reply(self.wifi_ssid());
+    }
+
     /// Subscribe to availability changes. Returns a token for [`Self::unsubscribe`].
     fn subscribe(&self, callback: Rc<dyn Fn(bool)>) -> u64;
 
@@ -58,6 +64,25 @@ fn unescape_terse(value: &str) -> String {
         }
     }
     plain
+}
+
+/// Ask NetworkManager for the active Wi-Fi network, from the list it already
+/// has: a rescan can take seconds.
+fn query_active_ssid() -> Option<String> {
+    let output = std::process::Command::new("nmcli")
+        .args([
+            "-t",
+            "-f",
+            "IN-USE,SSID",
+            "dev",
+            "wifi",
+            "list",
+            "--rescan",
+            "no",
+        ])
+        .output()
+        .ok()?;
+    parse_active_ssid(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// Parse the raw `network.allowed_ssids` config value (comma separated).
@@ -106,12 +131,14 @@ impl NetworkProbe for GioNetworkProbe {
     fn wifi_ssid(&self) -> Option<String> {
         // GLib exposes availability and metering but not the network name;
         // NetworkManager is the source of truth on Linux desktops.
-        let output = std::process::Command::new("nmcli")
-            .args(["-t", "-f", "IN-USE,SSID", "dev", "wifi"])
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        parse_active_ssid(&text)
+        query_active_ssid()
+    }
+
+    fn request_wifi_ssid(&self, reply: Box<dyn FnOnce(Option<String>)>) {
+        let lookup = gio::spawn_blocking(query_active_ssid);
+        glib::spawn_future_local(async move {
+            reply(lookup.await.ok().flatten());
+        });
     }
 
     fn subscribe(&self, callback: Rc<dyn Fn(bool)>) -> u64 {

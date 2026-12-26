@@ -93,6 +93,8 @@ struct WatcherTargets {
     /// (issue #40/#41). The default Gio probe reads NetworkManager on
     /// demand; tests leave it unset.
     network_probe: Option<Rc<dyn crate::core::network::NetworkProbe>>,
+    /// Numbers the Wi-Fi name lookups, so a late answer to an old one is dropped.
+    ssid_lookup: u64,
 }
 
 impl WatcherTargets {
@@ -130,15 +132,41 @@ impl WatcherTargets {
             )
         };
         let schedulers = targets.borrow().schedulers.clone();
+        let metered = probe.as_ref().map(|probe| probe.is_metered());
         for scheduler in &schedulers {
             scheduler.set_skip_metered(skip_metered);
             scheduler.set_allowed_ssids(allowed_ssids.clone());
             scheduler.set_quiet_hours(quiet_hours.clone());
-            if let Some(probe) = &probe {
-                scheduler.set_metered(probe.is_metered());
-                scheduler.set_active_ssid(probe.wifi_ssid());
+            if let Some(metered) = metered {
+                scheduler.set_metered(metered);
             }
         }
+
+        let lookup = {
+            let mut current = targets.borrow_mut();
+            current.ssid_lookup += 1;
+            current.ssid_lookup
+        };
+        let Some(probe) = probe.filter(|_| !allowed_ssids.is_empty()) else {
+            return;
+        };
+        // Forget the old name so nothing starts on it while the new one is read.
+        for scheduler in &schedulers {
+            scheduler.set_active_ssid(None);
+        }
+        let weak = Rc::downgrade(targets);
+        probe.request_wifi_ssid(Box::new(move |ssid| {
+            let Some(targets) = weak.upgrade() else {
+                return;
+            };
+            if targets.borrow().ssid_lookup != lookup {
+                return;
+            }
+            let schedulers = targets.borrow().schedulers.clone();
+            for scheduler in &schedulers {
+                scheduler.set_active_ssid(ssid.clone());
+            }
+        }));
     }
 
     /// Battery state gates sync only when the global preference is on, exactly
@@ -2022,6 +2050,116 @@ mod tests {
         // Flip the preference while still on battery: now paused.
         runtime.set_pause_on_battery(true);
         assert_eq!(runtime.state().snapshot().state, AppState::PausedBattery);
+    }
+
+    // ---- environment gates ------------------------------------------------
+
+    #[derive(Clone, Default)]
+    struct CountingEnvProbe {
+        metered: Rc<std::cell::Cell<bool>>,
+        metered_reads: Rc<std::cell::Cell<u32>>,
+        ssid_reads: Rc<std::cell::Cell<u32>>,
+    }
+    impl NetworkProbe for CountingEnvProbe {
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn is_metered(&self) -> bool {
+            self.metered_reads.set(self.metered_reads.get() + 1);
+            self.metered.get()
+        }
+        fn wifi_ssid(&self) -> Option<String> {
+            self.ssid_reads.set(self.ssid_reads.get() + 1);
+            None
+        }
+        fn subscribe(&self, _callback: Rc<dyn Fn(bool)>) -> u64 {
+            1
+        }
+        fn unsubscribe(&self, _id: u64) {}
+    }
+
+    fn runtime_with_folders(folders: usize, probe: &CountingEnvProbe) -> AccountRuntime {
+        let mut account = sample_account(true);
+        for n in 1..folders {
+            account.folders.push(FolderConfig {
+                id: format!("folder-{n}"),
+                local_root: format!("/tmp/nsync-folder-{n}"),
+                remote_path: format!("/docs{n}"),
+                space_id: None,
+                size_confirmed: false,
+            });
+        }
+        let mut runtime = AccountRuntime::new(
+            account,
+            NetworkConfig::default(),
+            fake_source(),
+            None,
+            false,
+        );
+        runtime.start_without_watchers();
+        runtime.targets.borrow_mut().network_probe = Some(Rc::new(probe.clone()));
+        runtime
+    }
+
+    #[test]
+    fn the_network_name_is_not_looked_up_without_an_allow_list() {
+        let probe = CountingEnvProbe::default();
+        let runtime = runtime_with_folders(4, &probe);
+        runtime.set_environment(true, Vec::new(), None);
+        assert_eq!(probe.ssid_reads.get(), 0);
+    }
+
+    #[test]
+    fn the_network_name_is_looked_up_once_for_all_folders() {
+        let probe = CountingEnvProbe::default();
+        let runtime = runtime_with_folders(4, &probe);
+        runtime.set_environment(true, vec!["HomeNet".to_owned()], None);
+        assert_eq!(probe.ssid_reads.get(), 1);
+    }
+
+    type SsidReply = Box<dyn FnOnce(Option<String>)>;
+
+    /// Keeps every lookup pending until the test answers it.
+    #[derive(Clone, Default)]
+    struct SlowSsidProbe(Rc<RefCell<Vec<SsidReply>>>);
+    impl NetworkProbe for SlowSsidProbe {
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn is_metered(&self) -> bool {
+            false
+        }
+        fn wifi_ssid(&self) -> Option<String> {
+            unreachable!("the lookup must not block")
+        }
+        fn request_wifi_ssid(&self, reply: SsidReply) {
+            self.0.borrow_mut().push(reply);
+        }
+        fn subscribe(&self, _callback: Rc<dyn Fn(bool)>) -> u64 {
+            1
+        }
+        fn unsubscribe(&self, _id: u64) {}
+    }
+
+    #[test]
+    fn a_run_waits_for_the_network_name_and_ignores_late_answers() {
+        let probe = SlowSsidProbe::default();
+        let runtime = runtime_with_folders(1, &CountingEnvProbe::default());
+        runtime.targets.borrow_mut().network_probe = Some(Rc::new(probe.clone()));
+        let allowed = vec!["HomeNet".to_owned()];
+        runtime.set_environment(true, allowed.clone(), None);
+        runtime.set_environment(true, allowed, None);
+        let scheduler = runtime.folders().values().next().unwrap().scheduler();
+        scheduler.request(Trigger::RemotePush);
+        assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
+
+        let old = probe.0.borrow_mut().remove(0);
+        old(Some("HomeNet".to_owned()));
+        assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
+
+        let current = probe.0.borrow_mut().remove(0);
+        current(Some("HomeNet".to_owned()));
+        assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
     }
 
     // ---- suspend watcher wiring -------------------------------------------
