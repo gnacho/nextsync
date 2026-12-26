@@ -291,7 +291,6 @@ fn a_move_blocked_at_the_destination_does_not_bring_the_old_folder_back() {
         |m| std::fs::set_permissions(root.join("dst"), std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
     sync(&server, root);
-    let after_first = read(root, "docs/a");
     sync(&server, root);
     let back = server.exists("docs");
     mode(0o755);
@@ -326,4 +325,313 @@ fn a_kept_file_is_not_announced_as_deleted() {
         !events.contains(&"delete docs/edited".to_string()),
         "{events:?}"
     );
+}
+
+fn marks(root: &Path) -> Vec<String> {
+    native_engine::StateDb::open(&root.join(".nextsync/state.db"))
+        .unwrap()
+        .kept_dirs()
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+fn writes(server: &Server) -> Vec<String> {
+    server
+        .take_log()
+        .into_iter()
+        .filter(|l| !l.starts_with("PROPFIND"))
+        .collect()
+}
+
+struct CancelAfter(CancelToken, std::sync::atomic::AtomicU32);
+
+impl ProgressSink for CancelAfter {
+    fn event(&self, p: Progress) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if p.action == "delete" && self.1.fetch_sub(1, SeqCst) == 1 {
+            self.0.cancel();
+        }
+    }
+}
+
+#[test]
+fn an_untouched_folder_goes_away_downloaded_and_uploaded() {
+    let (server, root) = synced_tree(&["docs/a", "docs/b", "docs/c"]);
+    let root = root.path();
+    // Uploaded from here: real nanosecond mtimes, one odd, one before 1970.
+    write_local(root, "up/now.txt", "now");
+    write_local(root, "up/frac.txt", "frac");
+    write_local(root, "up/old.txt", "old");
+    let set = |p: &str, s: i64, n: u32| {
+        filetime::set_file_mtime(root.join(p), filetime::FileTime::from_unix_time(s, n)).unwrap()
+    };
+    set("up/frac.txt", 1_700_000_001, 999_999_999);
+    set("up/old.txt", -5, 5);
+    sync(&server, root);
+    assert!(server.exists("up/old.txt"));
+    // And one pass in between that only records.
+    sync(&server, root);
+    server.remove("docs");
+    server.remove("up");
+    server.take_log();
+    let s = sync(&server, root);
+    assert_eq!(counts(&s), (0, 8, 0, 0));
+    assert!(!root.join("docs").exists() && !root.join("up").exists());
+    assert_eq!(counts(&sync(&server, root)), (0, 0, 0, 0));
+    assert_eq!(writes(&server), Vec::<String>::new());
+    assert!(marks(root).is_empty());
+}
+
+#[test]
+fn a_file_edited_or_touched_wins_over_a_server_deletion() {
+    let (server, root) = synced_tree(&["docs/edited", "docs/touched", "docs/same"]);
+    let root = root.path();
+    write_local(root, "docs/edited", "a longer edit");
+    filetime::set_file_mtime(root.join("docs/touched"), filetime::FileTime::now()).unwrap();
+    for f in ["edited", "touched", "same"] {
+        server.remove(&format!("docs/{f}"));
+    }
+    assert_eq!(counts(&sync(&server, root)), (0, 1, 0, 0));
+    assert_eq!(counts(&sync(&server, root)), (2, 0, 0, 0));
+    assert_eq!(server.read("docs/edited").as_deref(), Some("a longer edit"));
+    assert!(server.exists("docs/touched") && !server.exists("docs/same"));
+}
+
+#[test]
+fn removing_a_kept_folder_leaves_no_mark() {
+    let (server, root) = synced_tree(&["docs/a", "docs/sub/b"]);
+    let root = root.path();
+    write_local(root, "docs/sub/.h", "h");
+    server.remove("docs");
+    sync(&server, root);
+    assert_eq!(marks(root), ["docs", "docs/sub"]);
+    std::fs::remove_dir_all(root.join("docs")).unwrap();
+    server.take_log();
+    assert_eq!(counts(&sync(&server, root)), (0, 0, 0, 0));
+    assert_eq!(writes(&server), Vec::<String>::new());
+    assert!(marks(root).is_empty());
+}
+
+#[test]
+fn a_kept_folder_back_on_the_server_is_merged() {
+    let (server, root) = synced_tree(&["docs/a", "docs/sub/b"]);
+    let root = root.path();
+    write_local(root, "docs/sub/.h", "h");
+    server.remove("docs");
+    sync(&server, root);
+    server.mkdir("docs");
+    server.mkdir("docs/sub");
+    server.write("docs/sub/z", "other");
+    let s = sync(&server, root);
+    assert_eq!(counts(&s), (0, 0, 0, 0));
+    assert_eq!(read(root, "docs/sub/z").as_deref(), Some("other"));
+    assert_eq!(read(root, "docs/sub/.h").as_deref(), Some("h"));
+    assert!(marks(root).is_empty());
+    // And a second deletion works the same way.
+    server.remove("docs");
+    assert_eq!(counts(&sync(&server, root)), (0, 1, 0, 0));
+    assert_eq!(read(root, "docs/sub/.h").as_deref(), Some("h"));
+    sync(&server, root);
+    assert!(!server.exists("docs"));
+}
+
+#[test]
+fn ignored_files_that_come_into_scope_are_uploaded() {
+    let (server, root) = synced_tree(&["docs/a", "docs/sub/b"]);
+    let root = root.path();
+    write_local(root, "docs/sub/.h", "h");
+    write_local(root, "docs/x.tmp", "x");
+    server.remove("docs");
+    sync(&server, root);
+    let mut cfg = config(&server, root);
+    cfg.sync_hidden_files = true;
+    cfg.exclude_patterns.clear();
+    let s = run(cfg);
+    assert_eq!(counts(&s), (2, 0, 0, 0));
+    assert_eq!(server.read("docs/sub/.h").as_deref(), Some("h"));
+    assert_eq!(server.read("docs/x.tmp").as_deref(), Some("x"));
+    assert!(marks(root).is_empty());
+}
+
+#[test]
+fn a_new_file_inside_an_inner_kept_folder_is_uploaded() {
+    let (server, root) = synced_tree(&["docs/a", "docs/sub/b"]);
+    let root = root.path();
+    write_local(root, "docs/sub/.h", "h");
+    server.remove("docs");
+    sync(&server, root);
+    write_local(root, "docs/sub/new", "n");
+    assert_eq!(counts(&sync(&server, root)), (1, 0, 0, 0));
+    assert_eq!(server.read("docs/sub/new").as_deref(), Some("n"));
+    assert!(marks(root).is_empty());
+}
+
+#[test]
+fn the_next_run_uploads_what_was_kept_with_an_unchanged_root_etag() {
+    let (server, root) = synced_tree(&["docs/a"]);
+    let root = root.path();
+    write_local(root, "docs/new", "new");
+    server.remove("docs");
+    sync(&server, root);
+    server.take_log();
+    sync(&server, root);
+    let log = server.take_log();
+    assert!(!log[..log
+        .iter()
+        .position(|l| l.starts_with("MKCOL docs"))
+        .unwrap()]
+        .iter()
+        .any(|l| l == "PROPFIND keep.txt"));
+    assert_eq!(server.read("docs/new").as_deref(), Some("new"));
+}
+
+#[test]
+fn cancelled_at_every_point_the_next_runs_finish() {
+    for n in 1..=3 {
+        let (server, root) = synced_tree(&["docs/a", "docs/sub/b", "docs/edited", "docs/z"]);
+        let root = root.path();
+        write_local(root, "docs/new", "new");
+        write_local(root, "docs/edited", "a longer edit");
+        write_local(root, "docs/sub/.h", "h");
+        server.remove("docs");
+        let cancel = CancelToken::new();
+        let sink = CancelAfter(cancel.clone(), n.into());
+        let r = Engine::new(config(&server, root)).run(&sink, &cancel);
+        assert!(r.is_err());
+        for _ in 0..3 {
+            sync(&server, root);
+        }
+        assert_eq!(server.read("docs/new").as_deref(), Some("new"), "{n}");
+        assert_eq!(server.read("docs/edited").as_deref(), Some("a longer edit"));
+        assert_eq!(read(root, "docs/sub/.h").as_deref(), Some("h"));
+        for gone in ["docs/a", "docs/z", "docs/sub/b"] {
+            assert!(
+                !server.exists(gone) && !root.join(gone).exists(),
+                "{n} {gone}"
+            );
+        }
+        assert!(!server.exists("docs/sub"), "{n}");
+    }
+}
+
+#[test]
+fn the_engine_guard_stops_a_deleted_folder_before_it_is_touched() {
+    let files: Vec<String> = (0..6).map(|n| format!("docs/f{n}")).collect();
+    let names: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (server, root) = synced_tree(&names);
+    let root = root.path();
+    write_local(root, "docs/new", "new");
+    server.remove("docs");
+    let mut cfg = config(&server, root);
+    cfg.delete_guard.enabled = true;
+    let r = Engine::new(cfg).run(&NullSink, &CancelToken::new());
+    assert!(matches!(r, Err(native_engine::Error::Safety(_))));
+    assert!(root.join("docs/f0").exists() && root.join("docs/new").exists());
+    assert!(marks(root).is_empty());
+}
+
+#[test]
+fn a_folder_renamed_on_the_server_is_not_duplicated() {
+    let (server, root) = synced_tree(&["docs/a", "docs/sub/b", "docs/edited"]);
+    let root = root.path();
+    write_local(root, "docs/edited", "a longer edit");
+    server.rename("docs", "papers");
+    for _ in 0..3 {
+        sync(&server, root);
+    }
+    assert!(!root.join("docs").exists());
+    assert!(!server.exists("docs"));
+    assert_eq!(server.read("papers/a").as_deref(), Some("synced"));
+    assert_eq!(
+        server.read("papers/edited").as_deref(),
+        Some("a longer edit")
+    );
+    assert_eq!(read(root, "papers/sub/b").as_deref(), Some("synced"));
+}
+
+#[test]
+fn a_renamed_folder_keeps_its_new_and_hidden_files() {
+    let (server, root) = synced_tree(&["docs/a"]);
+    let root = root.path();
+    write_local(root, "docs/new", "new");
+    write_local(root, "docs/.h", "h");
+    server.rename("docs", "papers");
+    for _ in 0..3 {
+        sync(&server, root);
+    }
+    assert_eq!(read(root, "docs/new").as_deref(), Some("new"));
+    assert_eq!(read(root, "docs/.h").as_deref(), Some("h"));
+    assert!(!root.join("docs/a").exists() && !server.exists("docs/a"));
+    assert_eq!(server.read("docs/new").as_deref(), Some("new"));
+}
+
+/// Replaces `link` with a link to `target` before anything is deleted.
+struct LinkOnMkdir {
+    link: std::path::PathBuf,
+    target: std::path::PathBuf,
+}
+
+impl ProgressSink for LinkOnMkdir {
+    fn event(&self, p: Progress) {
+        if p.action == "mkdir" {
+            std::fs::remove_file(&self.link).unwrap();
+            std::os::unix::fs::symlink(&self.target, &self.link).unwrap();
+        }
+    }
+}
+
+#[test]
+fn symlinks_are_kept_and_not_followed() {
+    let (server, root) = synced_tree(&["docs/a", "docs/sub/b", "other/b", "target/kept"]);
+    let root = root.path();
+    std::os::unix::fs::symlink(root.join("target"), root.join("docs/dirlink")).unwrap();
+    std::os::unix::fs::symlink(root.join("nothing"), root.join("docs/broken")).unwrap();
+    // A synchronized folder replaced by a link to another one.
+    std::fs::remove_dir_all(root.join("docs/sub")).unwrap();
+    std::os::unix::fs::symlink(root.join("other"), root.join("docs/sub")).unwrap();
+    server.remove("docs");
+    server.take_log();
+    sync(&server, root);
+    sync(&server, root);
+    assert!(root.join("docs/dirlink").is_symlink() && root.join("docs/broken").is_symlink());
+    assert!(root.join("docs/sub").is_symlink());
+    assert_eq!(read(root, "target/kept").as_deref(), Some("synced"));
+    assert_eq!(read(root, "other/b").as_deref(), Some("synced"));
+    assert_eq!(server.read("other/b").as_deref(), Some("synced"));
+    assert_eq!(writes(&server), Vec::<String>::new());
+
+    // A file that turns into a link during the run, to one with the same size
+    // and date.
+    let (server, root) = synced_tree(&["docs/a", "other/a"]);
+    let root = root.path();
+    server.remove("docs");
+    server.mkdir("fresh");
+    let sink = LinkOnMkdir {
+        link: root.join("docs/a"),
+        target: root.join("other/a"),
+    };
+    Engine::new(config(&server, root))
+        .run(&sink, &CancelToken::new())
+        .unwrap();
+    assert!(root.join("docs/a").is_symlink(), "the link was deleted");
+    assert_eq!(read(root, "other/a").as_deref(), Some("synced"));
+}
+
+#[test]
+fn a_stuck_deletion_is_retried_and_always_reported() {
+    let (server, root) = synced_tree(&["docs/a", "docs/b"]);
+    let root = root.path();
+    std::fs::set_permissions(root.join("docs/a"), std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(root.join("docs"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    server.remove("docs");
+    let runs: Vec<_> = (0..6).map(|_| sync(&server, root)).collect();
+    std::fs::set_permissions(root.join("docs"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    for s in &runs {
+        assert_eq!(s.exit, native_engine::ExitState::Failed);
+        assert_eq!(counts(s), (0, 0, 0, 2));
+    }
+    assert!(!server.exists("docs"));
+    // Read-only file in a writable folder: deleted.
+    assert_eq!(counts(&sync(&server, root)), (0, 3, 0, 0));
 }

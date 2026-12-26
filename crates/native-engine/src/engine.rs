@@ -1068,7 +1068,7 @@ impl Engine {
         {
             std::fs::remove_file(&path)
         } else {
-            log::warn!("{rel}: deleted on the server but changed here, keeping it");
+            eprintln!("{rel}: deleted on the server but changed here, keeping it");
             // Not listed by the local scan means it is never uploaded.
             deletions.left_to_upload |= loc.contains_key(rel);
             db.remove(rel)?;
@@ -1094,7 +1094,7 @@ impl Engine {
                 {
                     return Ok(false);
                 }
-                log::warn!("{rel}: deleted on the server, kept for what is left inside");
+                eprintln!("{rel}: deleted on the server, kept for what is left inside");
                 db.keep_dir(rel)?;
                 db.remove(rel)?;
                 Ok(false)
