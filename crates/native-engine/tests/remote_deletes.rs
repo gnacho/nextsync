@@ -5,10 +5,11 @@
 mod support;
 
 use native_engine::{CancelToken, Engine, EngineConfig, NullSink, Provider, SyncSummary};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use support::Server;
 
-fn sync(server: &Server, root: &Path) -> SyncSummary {
+fn config(server: &Server, root: &Path) -> EngineConfig {
     let mut cfg = EngineConfig::new(
         Provider::Nextcloud,
         server.url.clone(),
@@ -20,9 +21,17 @@ fn sync(server: &Server, root: &Path) -> SyncSummary {
     cfg.max_retries = 0;
     cfg.delete_guard.enabled = false;
     cfg.exclude_patterns = vec!["*.tmp".to_string()];
+    cfg
+}
+
+fn run(cfg: EngineConfig) -> SyncSummary {
     Engine::new(cfg)
         .run(&NullSink, &CancelToken::new())
         .unwrap()
+}
+
+fn sync(server: &Server, root: &Path) -> SyncSummary {
+    run(config(server, root))
 }
 
 fn read(root: &Path, rel: &str) -> Option<String> {
@@ -135,6 +144,23 @@ fn a_folder_kept_only_for_ignored_files_is_not_created_again() {
     assert!(!server.exists("docs/sub"));
 }
 
+/// Like [`synced_docs`], for any layout.
+fn synced_tree(files: &[&str]) -> (Server, tempfile::TempDir) {
+    let server = Server::start();
+    server.write("keep.txt", "keep");
+    for file in files {
+        for (at, _) in file.match_indices('/') {
+            if !server.exists(&file[..at]) {
+                server.mkdir(&file[..at]);
+            }
+        }
+        server.write(file, "synced");
+    }
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+    (server, root)
+}
+
 /// Removes write permission, and gives it back so the directory can be cleaned.
 struct ReadOnly(std::path::PathBuf);
 
@@ -152,7 +178,6 @@ impl Drop for ReadOnly {
 }
 
 fn set_mode(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
@@ -200,4 +225,46 @@ fn a_failed_deletion_inside_a_deleted_folder_does_not_bring_the_folder_back() {
     assert!(!root.join("docs/locked").exists());
     assert!(!server.exists("docs/locked"));
     assert_eq!(read(root, "docs/new.txt").as_deref(), Some("new"));
+}
+
+/// The file cannot be moved out of the old folder: the old folder must not
+/// come back on the server.
+#[test]
+fn a_move_that_fails_does_not_bring_the_old_folder_back() {
+    let (server, root) = synced_tree(&["docs/a"]);
+    let root = root.path();
+    server.rename("docs", "papers");
+    let mode = |m| {
+        std::fs::set_permissions(root.join("docs"), std::fs::Permissions::from_mode(m)).unwrap()
+    };
+    mode(0o555);
+    let first = sync(&server, root);
+    let second = sync(&server, root);
+    let back = server.exists("docs");
+    mode(0o755);
+    sync(&server, root);
+    sync(&server, root);
+    assert_eq!((first.errors, second.errors), (1, 1));
+    assert_eq!(server.read("papers/a").as_deref(), Some("synced"));
+    assert_eq!(read(root, "papers/a").as_deref(), Some("synced"));
+    assert!(!back, "the old folder was created on the server again");
+}
+
+/// Same, when it is the destination that cannot be written.
+#[test]
+fn a_move_blocked_at_the_destination_does_not_bring_the_old_folder_back() {
+    let (server, root) = synced_tree(&["docs/a", "dst/k"]);
+    let root = root.path();
+    server.rename("docs/a", "dst/a");
+    server.remove("docs");
+    let mode =
+        |m| std::fs::set_permissions(root.join("dst"), std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    sync(&server, root);
+    let after_first = read(root, "docs/a");
+    sync(&server, root);
+    let back = server.exists("docs");
+    mode(0o755);
+    sync(&server, root);
+    assert!(!back, "the old folder was created on the server again");
 }

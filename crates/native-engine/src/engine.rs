@@ -522,8 +522,12 @@ impl Engine {
                 Err(e) => {
                     eprintln!("{} failed: {e}", action.rel());
                     summary.errors += 1;
-                    if matches!(action, Action::DeleteLocal { .. }) {
-                        deletions.failed.insert(action.rel().to_string());
+                    // The source of a failed move is still on disk too.
+                    match action {
+                        Action::DeleteLocal { rel } | Action::MoveLocal { from: rel, .. } => {
+                            deletions.failed.insert(rel.clone());
+                        }
+                        _ => {}
                     }
                     continue;
                 }
