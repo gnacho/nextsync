@@ -232,3 +232,23 @@ fn same_size_and_second_survives_a_later_server_change() {
         "local version lost: {kept:?}"
     );
 }
+
+#[test]
+fn doubled_extension_after_a_failed_download() {
+    let server = Server::start();
+    server.write("foto.jpg", "unrelated");
+    server.write("foto.jpg.jpg", "base");
+    let root = tempdir().unwrap();
+    let bin = tempdir().unwrap();
+    sync(&server, root.path());
+    fs::write(root.path().join("foto.jpg.jpg"), "mine changed").unwrap();
+    server.write("foto.jpg.jpg", "server side change");
+    server.fail("GET", "foto.jpg.jpg", 500, 50);
+    // The run reports the failed download; the local file is already aside.
+    let _ = run(&server, root.path(), ConflictPolicy::KeepBoth);
+    let found = conflicts(root.path());
+    assert_eq!(found.len(), 1);
+    keep(Side::Local, &found, &into(&bin));
+    let _ = run(&server, root.path(), ConflictPolicy::KeepBoth);
+    assert_eq!(server.read("foto.jpg").unwrap(), "unrelated");
+}

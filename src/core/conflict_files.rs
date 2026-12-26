@@ -223,7 +223,7 @@ fn scan_dir(
             continue;
         };
         let path = entry.path();
-        let original_name = original_name(directory, &parts);
+        let original_name = original_name(&parts);
         let metadata = match fs::metadata(&path) {
             Ok(metadata) => metadata,
             Err(_) => continue,
@@ -299,24 +299,12 @@ impl ConflictIndex {
     }
 }
 
-/// Derive the original (conflict-free) file name of a copy found in `folder`.
-///
-/// The engine always builds stem plus extension. A stem that already ends in
-/// the extension is read as the whole name only when that file exists and the
-/// doubled one does not.
-fn original_name(folder: &Path, parts: &ConflictNameParts) -> String {
+/// Derive the original (conflict-free) file name from the parsed parts. The
+/// engine always builds stem plus extension, even when the stem already ends in
+/// it, whether or not the working file is on disk.
+fn original_name(parts: &ConflictNameParts) -> String {
     let extension = parts.extension.as_deref().unwrap_or_default();
-    let name = format!("{}{}", parts.stem, extension);
-    let holds_extension = !extension.is_empty()
-        && parts
-            .stem
-            .to_ascii_lowercase()
-            .ends_with(&extension.to_ascii_lowercase());
-    if holds_extension && !folder.join(&name).exists() && folder.join(&parts.stem).exists() {
-        parts.stem.clone()
-    } else {
-        name
-    }
+    format!("{}{}", parts.stem, extension)
 }
 
 /// Last modification time as `f64` seconds since the Unix epoch (0 when the
@@ -593,15 +581,14 @@ mod tests {
     }
 
     #[test]
-    fn original_name_falls_back_to_a_stem_that_holds_the_extension() {
+    fn doubled_extension_without_its_working_file() {
         let dir = root();
-        write(dir.path(), "report.pdf");
-        write(
-            dir.path(),
-            "report.pdf (Nextcloud conflicted copy 2026-08-11 09-30-00).pdf",
-        );
+        write(dir.path(), "foto.jpg");
+        let name = native_engine::engine::conflict_name(&dir.path().join("foto.jpg.jpg"))
+            .expect("a valid name");
+        write(dir.path(), &name);
         let conflicts = find_conflicts(dir.path(), &empty_matcher());
-        assert_eq!(conflicts[0].original_path, dir.path().join("report.pdf"));
+        assert_eq!(conflicts[0].original_path, dir.path().join("foto.jpg.jpg"));
     }
 
     #[test]
