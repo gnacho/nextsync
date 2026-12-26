@@ -336,18 +336,24 @@ impl Scheduler {
     /// Configure the Wi-Fi SSIDs syncs are restricted to; an empty list
     /// means any network (issue #41).
     pub fn set_allowed_ssids(&self, ssids: Vec<String>) {
-        self.inner.borrow_mut().allowed_ssids = ssids;
+        self.inner
+            .borrow_mut()
+            .update_gate(|inner| inner.allowed_ssids = ssids);
     }
 
     /// Report the active Wi-Fi SSID, if known (issue #41).
     pub fn set_active_ssid(&self, ssid: Option<String>) {
-        self.inner.borrow_mut().active_ssid = ssid;
+        self.inner
+            .borrow_mut()
+            .update_gate(|inner| inner.active_ssid = ssid);
     }
 
     /// Configure the quiet-hours window (`"HH:MM"` start and end, local
     /// time); `None` disables it (issue #45).
     pub fn set_quiet_hours(&self, hours: Option<(String, String)>) {
-        self.inner.borrow_mut().quiet_hours = hours;
+        self.inner
+            .borrow_mut()
+            .update_gate(|inner| inner.quiet_hours = hours);
     }
 
     /// Block the scheduler with a deletion-guard alert.
@@ -1150,6 +1156,19 @@ impl SchedulerInner {
             } else {
                 self.set_idle_state();
             }
+        }
+    }
+
+    /// Change an environment setting, then run the work it was holding back.
+    fn update_gate(&mut self, change: impl FnOnce(&mut Self)) {
+        let was_blocked = self.environment_gate(false).is_some();
+        change(self);
+        if was_blocked
+            && self.online
+            && !self.queue.is_empty()
+            && self.environment_gate(false).is_none()
+        {
+            self.request(Trigger::NetworkRestored);
         }
     }
 
@@ -2902,5 +2921,50 @@ mod tests {
         assert_eq!(first.state().snapshot().state, AppState::IdleOk);
         assert_eq!(second.state().snapshot().state, AppState::IdleOk);
         assert_eq!(third.state().snapshot().state, AppState::IdleOk);
+    }
+
+    fn drain(source: &Rc<RefCell<FakeTimeoutSource>>) {
+        let ids = source.borrow().ids();
+        for id in ids {
+            fire_timer(source, id);
+        }
+    }
+
+    fn all_day() -> Option<(String, String)> {
+        Some(("00:00".to_owned(), "23:59".to_owned()))
+    }
+
+    #[test]
+    fn returning_to_an_allowed_network_starts_the_held_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_allowed_ssids(vec!["HomeNet".to_owned()]);
+        scheduler.set_online(false);
+        scheduler.set_active_ssid(None);
+        // The order the runtime uses: availability first, then the name.
+        scheduler.set_online(true);
+        scheduler.set_active_ssid(Some("HomeNet".to_owned()));
+        drain(&source);
+        assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn allowing_the_current_network_starts_the_held_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_allowed_ssids(vec!["Office".to_owned()]);
+        scheduler.set_active_ssid(Some("HomeNet".to_owned()));
+        scheduler.request(Trigger::RemotePush);
+        scheduler.set_allowed_ssids(vec!["Office".to_owned(), "HomeNet".to_owned()]);
+        drain(&source);
+        assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn removing_quiet_hours_starts_the_held_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_quiet_hours(all_day());
+        scheduler.request(Trigger::RemotePush);
+        scheduler.set_quiet_hours(None);
+        drain(&source);
+        assert_eq!(runner.0.borrow().start_calls, 1);
     }
 }
