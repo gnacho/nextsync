@@ -121,9 +121,11 @@ fn main() {
             let notifier: std::rc::Rc<dyn nextsync::core::notifications::DesktopNotifier> =
                 std::rc::Rc::new(nextsync::core::notifications::FreedesktopNotifier);
             let notifications_enabled = config.general.show_notifications;
-            for runtime in account_manager.runtimes().values() {
-                runtime.connect_logger(&logger, Some(notifier.clone()), notifications_enabled);
-            }
+            account_manager.connect_logger(nextsync::core::account_runtime::ActivitySink {
+                logger: logger.clone(),
+                notifier: Some(notifier.clone()),
+                notifications_enabled,
+            });
 
             // Show the server's own notifications (shares, comments, mentions)
             // as desktop notifications when the preference is on (issue #31).

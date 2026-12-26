@@ -46,7 +46,9 @@ impl ProgressSink for ChannelSink {
         } else {
             eprintln!("sync: {} {}", progress.action, progress.path);
         }
-        let _ = self.0.send_blocking(progress);
+        // Progress only feeds a label. If nobody reads it fast enough, drop the
+        // update: waiting here would stall the transfer itself (#356).
+        let _ = self.0.try_send(progress);
     }
 }
 
@@ -297,6 +299,22 @@ mod tests {
         assert_eq!(received.action, "upload");
         assert_eq!(received.path, "Docs/a.txt");
         assert!(received.is_operation());
+    }
+
+    #[test]
+    fn progress_nobody_reads_never_stalls_a_transfer() {
+        let (tx, _rx) = async_channel::bounded(4);
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let sink = ChannelSink(tx);
+            for n in 0..10 {
+                sink.event(Progress::new("download", format!("{n}.txt")));
+            }
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("a full channel must not block the engine");
     }
 
     /// Runs the native engine through the same config path and progress sink
