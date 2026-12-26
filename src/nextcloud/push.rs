@@ -1828,8 +1828,7 @@ mod tests {
             let _ = websocket.read();
             let _ = websocket.read();
             if close_before_auth {
-                let _ = websocket.close(None);
-                let _ = websocket.flush();
+                close_gracefully(&mut websocket);
                 return;
             }
             let _ = websocket.send(Message::text("authenticated"));
@@ -1837,11 +1836,46 @@ mod tests {
             if send_notification {
                 let _ = websocket.send(Message::text("notify_notification"));
             }
-            let _ = websocket.close(None);
-            let _ = websocket.flush();
+            close_gracefully(&mut websocket);
             return;
         }
         let _ = stream.shutdown(Shutdown::Both);
+    }
+
+    /// Close a fake server's WebSocket by finishing the handshake instead of
+    /// dropping the socket on whatever the peer has sent us.
+    ///
+    /// Issue #353: sending the close frame and returning left the client's own
+    /// bytes - the close reply, at least - unread in the receive buffer. A
+    /// close with unread input makes the kernel answer with an RST rather than
+    /// a FIN, and an RST **discards what the peer has received but not yet
+    /// read**. The client would lose a text frame it had been sent and report
+    /// `Connection reset by peer (os error 104)` instead of a clean close.
+    ///
+    /// Reading until `ConnectionClosed` drains that input and completes the
+    /// closing handshake, which is what the WebSocket spec asks for anyway. The
+    /// same lesson is already written down for the SSE fake, which deliberately
+    /// drops its stream instead of calling `shutdown(Both)`.
+    fn close_gracefully(websocket: &mut WebSocket<TcpStream>) {
+        let _ = websocket.close(None);
+        let _ = websocket.flush();
+        // The stream carries a 200 ms read timeout, so a WouldBlock here means
+        // "nothing yet", not "nothing ever". The deadline bounds the wait for a
+        // peer that never replies at all.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match websocket.read() {
+                Ok(_) => continue,
+                Err(tungstenite::Error::ConnectionClosed)
+                | Err(tungstenite::Error::AlreadyClosed) => break,
+                Err(tungstenite::Error::Io(error))
+                    if is_would_block(&error) && Instant::now() < deadline =>
+                {
+                    continue
+                }
+                Err(_) => break,
+            }
+        }
     }
 
     #[test]
@@ -2210,7 +2244,17 @@ mod tests {
         let deadline = Instant::now() + timeout;
         while events.len() < count {
             if Instant::now() >= deadline {
-                panic!("timed out; received {}/{} events", events.len(), count);
+                // Naming what did arrive is what turned #353 from "the test is
+                // flaky" into a diagnosis: the missing event came with a
+                // `Closed` carrying `Connection reset by peer`, which is the
+                // whole story.
+                let kinds: Vec<&PushEventKind> =
+                    events.iter().map(|e: &PushEvent| &e.kind).collect();
+                panic!(
+                    "timed out; received {}/{} events: {kinds:?}",
+                    events.len(),
+                    count
+                );
             }
             match rx.try_recv() {
                 Ok(event) => events.push(event),
