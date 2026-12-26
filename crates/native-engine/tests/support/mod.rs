@@ -1,0 +1,285 @@
+//! An in-memory WebDAV server with Nextcloud's ETag rules (a change moves the
+//! ETag of every ancestor) and injectable failures, so whole engine runs can
+//! be tested without a real server.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+const PREFIX: &str = "/remote.php/dav/files/user";
+/// `getlastmodified` of every file, and the same instant in epoch seconds.
+const MODIFIED: &str = "Sun, 06 Nov 1994 08:49:37 GMT";
+pub const MODIFIED_EPOCH: i64 = 784_111_777;
+
+struct Node {
+    content: Option<Vec<u8>>,
+    etag: u64,
+}
+
+struct Failure {
+    method: &'static str,
+    path: String,
+    status: u16,
+    left: usize,
+}
+
+#[derive(Default)]
+struct State {
+    nodes: BTreeMap<String, Node>,
+    clock: u64,
+    failures: Vec<Failure>,
+    log: Vec<String>,
+}
+
+impl State {
+    fn touch(&mut self, path: &str) {
+        self.clock += 1;
+        let etag = self.clock;
+        let mut current = path.to_string();
+        loop {
+            if let Some(node) = self.nodes.get_mut(&current) {
+                node.etag = etag;
+            }
+            if current.is_empty() {
+                break;
+            }
+            current = parent(&current);
+        }
+    }
+
+    fn put(&mut self, path: &str, content: Option<Vec<u8>>) {
+        self.nodes
+            .insert(path.to_string(), Node { content, etag: 0 });
+        self.touch(path);
+    }
+}
+
+fn parent(path: &str) -> String {
+    path.rsplit_once('/')
+        .map(|(dir, _)| dir.to_string())
+        .unwrap_or_default()
+}
+
+pub struct Server {
+    pub url: String,
+    state: Arc<Mutex<State>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Server {
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let state = Arc::new(Mutex::new(State::default()));
+        state.lock().unwrap().put("", None);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (shared, stopped) = (Arc::clone(&state), Arc::clone(&stop));
+        let thread = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || serve(stream.unwrap(), &shared));
+            }
+        });
+        Self {
+            url,
+            state,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    pub fn mkdir(&self, path: &str) {
+        self.state.lock().unwrap().put(path, None);
+    }
+
+    pub fn write(&self, path: &str, content: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .put(path, Some(content.as_bytes().to_vec()));
+    }
+
+    pub fn read(&self, path: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let content = state.nodes.get(path)?.content.clone()?;
+        Some(String::from_utf8(content).unwrap())
+    }
+
+    pub fn etag(&self, path: &str) -> String {
+        format!("e{}", self.state.lock().unwrap().nodes[path].etag)
+    }
+
+    /// Answer the next `times` requests for `method` on `path` with `status`.
+    pub fn fail(&self, method: &'static str, path: &str, status: u16, times: usize) {
+        self.state.lock().unwrap().failures.push(Failure {
+            method,
+            path: path.to_string(),
+            status,
+            left: times,
+        });
+    }
+
+    /// `METHOD path` of every request since the last call.
+    pub fn take_log(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.lock().unwrap().log)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.url.trim_start_matches("http://"));
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut words = line.split_whitespace();
+    let method = words.next().unwrap().to_string();
+    let target = native_engine::http::percent_decode(words.next().unwrap());
+    let path = target
+        .strip_prefix(PREFIX)
+        .unwrap_or(&target)
+        .trim_matches('/')
+        .to_string();
+    let mut headers = BTreeMap::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let Some((name, value)) = line.trim_end().split_once(':') else {
+            break;
+        };
+        headers.insert(name.to_lowercase(), value.trim().to_string());
+    }
+    let mut body = Vec::new();
+    if let Some(length) = headers.get("content-length") {
+        body.resize(length.parse().unwrap(), 0);
+        reader.read_exact(&mut body).unwrap();
+    } else if headers.contains_key("transfer-encoding") {
+        loop {
+            let mut size = String::new();
+            reader.read_line(&mut size).unwrap();
+            let size = usize::from_str_radix(size.trim(), 16).unwrap();
+            let mut chunk = vec![0; size + 2];
+            reader.read_exact(&mut chunk).unwrap();
+            if size == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..size]);
+        }
+    }
+
+    let (status, body) = respond(&mut shared.lock().unwrap(), &method, &path, &headers, body);
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(&body);
+}
+
+fn respond(
+    state: &mut State,
+    method: &str,
+    path: &str,
+    headers: &BTreeMap<String, String>,
+    body: Vec<u8>,
+) -> (u16, Vec<u8>) {
+    state.log.push(format!("{method} {path}"));
+    if let Some(failure) = state
+        .failures
+        .iter_mut()
+        .find(|f| f.left > 0 && f.method == method && f.path == path)
+    {
+        failure.left -= 1;
+        return (failure.status, Vec::new());
+    }
+    match method {
+        "PROPFIND" => {
+            if !state.nodes.contains_key(path) {
+                return (404, Vec::new());
+            }
+            let deep = headers.get("depth").map(String::as_str) == Some("1");
+            let mut xml = String::from("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">");
+            for (name, node) in &state.nodes {
+                let child = deep && !name.is_empty() && parent(name) == path;
+                if name != path && !child {
+                    continue;
+                }
+                let kind = match &node.content {
+                    Some(content) => format!(
+                        "<d:resourcetype/><d:getcontentlength>{}</d:getcontentlength>",
+                        content.len()
+                    ),
+                    None => "<d:resourcetype><d:collection/></d:resourcetype>".to_string(),
+                };
+                let slash = if node.content.is_none() && !name.is_empty() {
+                    "/"
+                } else {
+                    ""
+                };
+                xml.push_str(&format!(
+                    "<d:response><d:href>{PREFIX}/{name}{slash}</d:href><d:propstat><d:prop>\
+                     <d:getetag>\"e{}\"</d:getetag><d:getlastmodified>{MODIFIED}</d:getlastmodified>\
+                     {kind}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+                    node.etag
+                ));
+            }
+            xml.push_str("</d:multistatus>");
+            (207, xml.into_bytes())
+        }
+        "GET" => {
+            let Some(content) = state.nodes.get(path).and_then(|n| n.content.clone()) else {
+                return (404, Vec::new());
+            };
+            let start = headers
+                .get("range")
+                .and_then(|r| r.strip_prefix("bytes="))
+                .and_then(|r| r.split('-').next())
+                .map(|start| start.parse::<usize>().unwrap());
+            match start {
+                Some(start) if start >= content.len() => (416, Vec::new()),
+                Some(start) => (206, content[start..].to_vec()),
+                None => (200, content),
+            }
+        }
+        "PUT" => {
+            if headers.get("if-none-match").map(String::as_str) == Some("*")
+                && state.nodes.contains_key(path)
+            {
+                return (412, Vec::new());
+            }
+            state.put(path, Some(body));
+            (201, Vec::new())
+        }
+        "MKCOL" => {
+            if state.nodes.contains_key(path) {
+                return (405, Vec::new());
+            }
+            state.put(path, None);
+            (201, Vec::new())
+        }
+        "DELETE" => {
+            let below = format!("{path}/");
+            state
+                .nodes
+                .retain(|name, _| name != path && !name.starts_with(&below));
+            state.touch(&parent(path));
+            (204, Vec::new())
+        }
+        _ => (405, Vec::new()),
+    }
+}
