@@ -17,7 +17,7 @@ pub mod reconcile;
 pub mod transfer;
 
 pub use db::{DbEntry, StateDb};
-pub use engine::{Engine, SyncSummary};
+pub use engine::{account_identity, Engine, SyncSummary};
 pub use http::HttpClient;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

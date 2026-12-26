@@ -1465,13 +1465,21 @@ fn journal_identity(cfg: &EngineConfig, ep: &Endpoints) -> String {
         .collect();
     [
         cfg.provider.as_str(),
-        &normalized_server(&cfg.base_url),
-        // The app treats logins that only differ in case as one account.
-        &cfg.username.trim().to_lowercase(),
+        &account_identity(&cfg.base_url, &cfg.username),
         &crate::http::percent_decode(space),
         &format!("/{}", path.join("/")),
     ]
     .join("\n")
+}
+
+/// The server and user part of a journal identity. The app treats logins that
+/// only differ in case as one account.
+pub fn account_identity(server_url: &str, username: &str) -> String {
+    format!(
+        "{}\n{}",
+        normalized_server(server_url),
+        username.trim().to_lowercase()
+    )
 }
 
 /// Scheme and host in lower case, without credentials, default port or

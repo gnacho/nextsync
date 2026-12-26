@@ -888,6 +888,16 @@ impl ConfigStore {
         if updated.id.is_empty() {
             updated.id = lookup_id;
         }
+        // Another server or user is another remote. A journal that does not
+        // name its own would be adopted for the new one (issue #371).
+        let stored = &config.accounts[index];
+        if native_engine::account_identity(&stored.server_url, &stored.login_name)
+            != native_engine::account_identity(&updated.server_url, &updated.login_name)
+        {
+            for folder in &stored.folders {
+                set_aside_unidentified_journal(&folder.local_root)?;
+            }
+        }
         config.accounts[index] = updated;
         self.save(&config)?;
         Ok(())
@@ -2695,5 +2705,53 @@ mod tests {
         assert!(known.is_file());
         assert!(!new.exists() && previous(&new).is_file());
         assert_eq!(store.load().unwrap().accounts[0].folders.len(), 2);
+    }
+
+    /// "Sign in again" with another user before the first run gave the journal
+    /// its identity: the engine would adopt it for the new user.
+    #[test]
+    fn changing_the_login_sets_aside_a_journal_without_identity() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let id = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        for root in [&one, &two] {
+            store
+                .add_folder(&id, &folder_fixture(root.to_str().unwrap(), "/A"))
+                .unwrap();
+        }
+        let (unknown, sealed) = (journal_in(&one, None), journal_in(&two, Some("a")));
+        let mut account = store.account(&id).unwrap().unwrap();
+        account.login_name = "bob".to_string();
+
+        store.update_account(&account).unwrap();
+
+        assert!(!unknown.exists(), "it would be adopted for bob");
+        assert!(previous(&unknown).is_file());
+        assert!(sealed.is_file(), "the engine compares this one");
+    }
+
+    #[test]
+    fn updating_an_account_without_changing_the_login_keeps_its_journals() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let id = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let root = dir.path().join("one");
+        store
+            .add_folder(&id, &folder_fixture(root.to_str().unwrap(), "/A"))
+            .unwrap();
+        let journal = journal_in(&root, None);
+        let mut account = store.account(&id).unwrap().unwrap();
+        account.login_name = "Alice".to_string();
+        account.server_url = "https://Cloud.example.com:443/".to_string();
+        account.sync.sync_hidden_files = !account.sync.sync_hidden_files;
+
+        store.update_account(&account).unwrap();
+
+        assert!(journal.is_file());
     }
 }
