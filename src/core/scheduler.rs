@@ -577,6 +577,8 @@ impl SchedulerInner {
                 }
                 _ => self.remote_pending = true,
             }
+            // The row may still show why it was held before the pause.
+            self.set_idle_state();
             return;
         }
         // Issue #72: once the server rejects the credentials, automatic
@@ -1148,6 +1150,8 @@ impl SchedulerInner {
             } else {
                 self.set_idle_state();
             }
+        } else if was_paused {
+            self.set_idle_state();
         }
     }
 
@@ -3055,5 +3059,23 @@ mod tests {
         assert_eq!(secs("23:30", 0, "07:00"), Some(7 * 3600 + 30 * 60 + 1));
         assert_eq!(secs("06:59", 59, "07:00"), Some(2));
         assert_eq!(secs("06:59", 0, "bad"), None);
+    }
+
+    #[test]
+    fn a_paused_folder_does_not_stay_offline_when_the_network_returns() {
+        let (scheduler, _source, _runner) = make_scheduler(None);
+        scheduler.set_user_paused(true);
+        scheduler.set_online(false);
+        scheduler.set_online(true);
+        assert_eq!(scheduler.state().snapshot().state, AppState::PausedUser);
+    }
+
+    #[test]
+    fn leaving_battery_pause_shows_the_remaining_user_pause() {
+        let (scheduler, _source, _runner) = make_scheduler(None);
+        scheduler.set_user_paused(true);
+        scheduler.set_battery_paused(true);
+        scheduler.set_battery_paused(false);
+        assert_eq!(scheduler.state().snapshot().state, AppState::PausedUser);
     }
 }
