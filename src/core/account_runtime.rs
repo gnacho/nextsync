@@ -584,6 +584,19 @@ pub struct AccountRuntime {
     targets: Rc<RefCell<WatcherTargets>>,
     /// Builds the production watchers on `start`; tests swap in fakes.
     watcher_factory: WatcherFactory,
+    /// Whether [`Self::connect_glue`] ran: folders added later need it too.
+    glue_connected: bool,
+    /// What [`Self::connect_logger`] was given, for folders added later.
+    activity: Option<ActivitySink>,
+}
+
+/// Where finished runs are reported: the activity log and, when enabled, a
+/// desktop notification for problem outcomes.
+#[derive(Clone)]
+pub struct ActivitySink {
+    pub logger: crate::core::log::LogBuffer,
+    pub notifier: Option<Rc<dyn crate::core::notifications::DesktopNotifier>>,
+    pub notifications_enabled: bool,
 }
 
 /// One activity-log line for a finished run: a human readable account label
@@ -637,6 +650,8 @@ impl AccountRuntime {
             push: None,
             targets: Rc::new(RefCell::new(targets)),
             watcher_factory: default_watcher_factory(),
+            glue_connected: false,
+            activity: None,
         }
     }
 
@@ -703,42 +718,39 @@ impl AccountRuntime {
     /// `Clone` over a shared buffer), so the UI recent/log views see the same
     /// lines the engine writes. When `notifications` is enabled, problem
     /// outcomes also raise a desktop notification through `notifier`.
-    pub fn connect_logger(
-        &self,
-        logger: &crate::core::log::LogBuffer,
-        notifier: Option<Rc<dyn crate::core::notifications::DesktopNotifier>>,
-        notifications_enabled: bool,
-    ) {
+    pub fn connect_logger(&mut self, activity: ActivitySink) {
+        for runtime in self.folders.values() {
+            self.connect_folder_logger(runtime, &activity);
+        }
+        self.activity = Some(activity);
+    }
+
+    fn connect_folder_logger(&self, runtime: &FolderRuntime, activity: &ActivitySink) {
         // Human readable account label (`login@host`) and folder local path
         // instead of the internal SHA-256 ids, so the Recent tab rows read
         // naturally (issue #33).
         let login_name = self.account.login_name.clone();
         let server_url = self.account.server_url.clone();
-        for runtime in self.folders.values() {
-            let login_name = login_name.clone();
-            let server_url = server_url.clone();
-            let logger = logger.clone();
-            let notifier = notifier.clone();
-            let folder_path = runtime.folder.local_root.clone();
-            runtime
-                .scheduler()
-                .set_on_completed(Some(Box::new(move |outcome| {
-                    logger.append(&activity_line(
-                        &login_name,
-                        &server_url,
+        let folder_path = runtime.folder.local_root.clone();
+        let activity = activity.clone();
+        runtime
+            .scheduler()
+            .set_on_completed(Some(Box::new(move |outcome| {
+                activity.logger.append(&activity_line(
+                    &login_name,
+                    &server_url,
+                    &folder_path,
+                    outcome,
+                ));
+                if let Some(notifier) = activity.notifier.as_ref() {
+                    crate::core::notifications::notify_for_outcome(
+                        notifier,
+                        activity.notifications_enabled,
                         &folder_path,
                         outcome,
-                    ));
-                    if let Some(notifier) = notifier.as_ref() {
-                        crate::core::notifications::notify_for_outcome(
-                            notifier,
-                            notifications_enabled,
-                            &folder_path,
-                            outcome,
-                        );
-                    }
-                })));
-        }
+                    );
+                }
+            })));
     }
 
     /// The latest notify_push state and message reported by the client.
@@ -866,6 +878,7 @@ impl AccountRuntime {
             runtime.connect_watcher(&account);
             runtime.connect_progress();
         }
+        self.glue_connected = true;
     }
 
     /// Wire callbacks to the given watchers, start them and keep them for
@@ -979,6 +992,12 @@ impl AccountRuntime {
         for folder in desired {
             self.ensure_folder(folder);
         }
+        // "Connected. Add folders from Settings." is over with the first one.
+        if !self.folders.is_empty() {
+            if let Some(idle) = self.idle.take() {
+                self.aggregate.remove(&idle);
+            }
+        }
         self.sync_targets();
     }
 
@@ -1005,7 +1024,7 @@ impl AccountRuntime {
         }
         let (runner, progress_rx) =
             FolderRuntime::engine_for(&self.account, &folder, &self.network, None);
-        let runtime = FolderRuntime::new(
+        let mut runtime = FolderRuntime::new(
             &self.account,
             folder,
             &self.network,
@@ -1016,6 +1035,15 @@ impl AccountRuntime {
         );
         let state = runtime.state();
         self.aggregate.add(state);
+        // The app wires the folders it starts with once, at startup. One added
+        // later has to be wired here, before its first run (#356).
+        if self.glue_connected {
+            runtime.connect_watcher(&self.account);
+            runtime.connect_progress();
+        }
+        if let Some(activity) = &self.activity {
+            self.connect_folder_logger(&runtime, activity);
+        }
         // A folder added while the app runs starts synchronizing right away
         // (in production; tests mount their own watchers and triggers).
         if self.network_watcher.is_some() {
@@ -1067,6 +1095,10 @@ pub struct AccountManager {
     network: NetworkConfig,
     /// Builds the production watchers; tests swap in fakes.
     watcher_factory: WatcherFactory,
+    /// Whether [`Self::connect_all_glue`] ran: accounts added later need it.
+    glue_connected: bool,
+    /// What [`Self::connect_logger`] was given, for accounts added later.
+    activity: Option<ActivitySink>,
 }
 
 /// The network config an account's engine runs with: the account's proxy and
@@ -1099,6 +1131,8 @@ impl AccountManager {
             pause_on_battery: false,
             network: NetworkConfig::default(),
             watcher_factory: default_watcher_factory(),
+            glue_connected: false,
+            activity: None,
         }
     }
 
@@ -1142,6 +1176,16 @@ impl AccountManager {
         for runtime in self.runtimes.values_mut() {
             runtime.connect_glue();
         }
+        self.glue_connected = true;
+    }
+
+    /// Report the finished runs of every folder, including the ones added
+    /// later, to the activity log and the desktop notifications.
+    pub fn connect_logger(&mut self, activity: ActivitySink) {
+        for runtime in self.runtimes.values_mut() {
+            runtime.connect_logger(activity.clone());
+        }
+        self.activity = Some(activity);
     }
 
     /// The account runtimes keyed by account id.
@@ -1174,7 +1218,25 @@ impl AccountManager {
             return false;
         };
         runtime.apply_account(account);
+        let sources = runtime.state_sources();
+        self.replace_sources(&account.id, sources);
         true
+    }
+
+    /// Feed the global state from the folders an account has now.
+    fn replace_sources(&mut self, account_id: &str, sources: Vec<StateController>) {
+        for source in self
+            .aggregate_sources
+            .remove(account_id)
+            .unwrap_or_default()
+        {
+            self.aggregate.remove(&source);
+        }
+        for source in &sources {
+            self.aggregate.add(source.clone());
+        }
+        self.aggregate_sources
+            .insert(account_id.to_string(), sources);
     }
 
     /// Drop a single account runtime, leaving the rest running.
@@ -1205,12 +1267,14 @@ impl AccountManager {
         );
         runtime.watcher_factory = self.watcher_factory.clone();
         runtime.start();
-        let sources = runtime.state_sources();
-        for source in &sources {
-            self.aggregate.add(source.clone());
+        if self.glue_connected {
+            runtime.connect_glue();
         }
-        let account_id = runtime.account_id().to_string();
-        self.aggregate_sources.insert(account_id, sources);
+        if let Some(activity) = &self.activity {
+            runtime.connect_logger(activity.clone());
+        }
+        let sources = runtime.state_sources();
+        self.replace_sources(&runtime.account.id, sources);
         self.runtimes.insert(runtime.account.id.clone(), runtime);
     }
 
@@ -1598,6 +1662,42 @@ mod tests {
         // With folders gone the aggregate falls back to unconfigured until
         // start() is called again to install the idle state.
         assert_eq!(runtime.state().snapshot().state, AppState::Unconfigured);
+    }
+
+    /// #356: nobody read the progress of a folder added while the app runs, so
+    /// its first sync stalled once the channel was full.
+    #[test]
+    fn a_folder_added_later_is_wired_like_the_first_ones() {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let mut account = sample_account(false);
+                account.sync.local_inotify_enabled = false;
+                let mut runtime = AccountRuntime::new(
+                    account.clone(),
+                    NetworkConfig::default(),
+                    fake_source(),
+                    None,
+                    false,
+                );
+                runtime.start_without_watchers();
+                runtime.connect_glue();
+                assert_eq!(runtime.state().snapshot().state, AppState::IdleOk);
+
+                account.folders = sample_account(true).folders;
+                runtime.apply_account(&account);
+
+                assert!(
+                    runtime.folders["folder-1"].progress_rx.is_none(),
+                    "the receiver moved into the forwarder"
+                );
+                assert_eq!(
+                    runtime.state().snapshot().state,
+                    AppState::IdleNotSynced,
+                    "the placeholder for an empty account is gone"
+                );
+            })
+            .unwrap();
     }
 
     /// Issue #154: the startup fan-out must follow the configured folder
