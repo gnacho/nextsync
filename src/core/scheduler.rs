@@ -215,6 +215,8 @@ struct SchedulerInner {
     /// Quiet-hours window in local time; blocks new runs inside it
     /// (issue #45).
     quiet_hours: Option<(String, String)>,
+    /// Timer for the end of the quiet hours while they hold queued work.
+    quiet_source: Option<u64>,
     /// The server rejected the credentials on the last run (issue #72):
     /// automatic triggers stay queued until the user signs in again, so a
     /// revoked password cannot hammer the server into a brute-force lockout.
@@ -276,6 +278,7 @@ impl Scheduler {
             allowed_ssids: Vec::new(),
             active_ssid: None,
             quiet_hours: None,
+            quiet_source: None,
             auth_required: false,
             server_unreachable: false,
             run_active: None,
@@ -351,9 +354,9 @@ impl Scheduler {
     /// Configure the quiet-hours window (`"HH:MM"` start and end, local
     /// time); `None` disables it (issue #45).
     pub fn set_quiet_hours(&self, hours: Option<(String, String)>) {
-        self.inner
-            .borrow_mut()
-            .update_gate(|inner| inner.quiet_hours = hours);
+        let mut inner = self.inner.borrow_mut();
+        inner.update_gate(|inner| inner.quiet_hours = hours);
+        inner.arm_quiet_timer();
     }
 
     /// Block the scheduler with a deletion-guard alert.
@@ -619,6 +622,7 @@ impl SchedulerInner {
         if let Some((_reason, message)) = self.environment_gate(trigger == Trigger::Manual) {
             self.queue.add(trigger);
             self.state.set(AppState::Offline, message);
+            self.arm_quiet_timer();
             return;
         }
         self.queue.add(trigger);
@@ -794,6 +798,7 @@ impl SchedulerInner {
         {
             self.queue.extend(reasons.iter().copied());
             self.state.set(AppState::Offline, message);
+            self.arm_quiet_timer();
             return StartAttempt::Aborted;
         }
         if self.paused() && !reasons.contains(&Trigger::Manual) {
@@ -1159,6 +1164,45 @@ impl SchedulerInner {
         }
     }
 
+    /// Nothing else wakes the folder when the quiet hours end, so arm a timer
+    /// for that moment. It is computed again on every call, which covers a
+    /// changed window and the time the machine spent asleep.
+    fn arm_quiet_timer(&mut self) {
+        if let Some(id) = self.quiet_source.take() {
+            self.source.borrow_mut().cancel(id);
+        }
+        if self.stopped || self.queue.is_empty() {
+            return;
+        }
+        let Some((start, end)) = &self.quiet_hours else {
+            return;
+        };
+        let Ok(now) = glib::DateTime::now_local() else {
+            return;
+        };
+        let hhmm = format!("{:02}:{:02}", now.hour(), now.minute());
+        if !time_in_window(&hhmm, start, end) {
+            return;
+        }
+        let Some(delay) = until_hhmm(&hhmm, now.second() as u64, end) else {
+            return;
+        };
+        let weak = self.self_ref.clone();
+        let id = self.source.borrow_mut().add_timeout(
+            delay,
+            Box::new(move || {
+                if let Some(inner) = weak.upgrade() {
+                    let mut inner = inner.borrow_mut();
+                    inner.quiet_source = None;
+                    if !inner.queue.is_empty() {
+                        inner.request(Trigger::Retry);
+                    }
+                }
+            }),
+        );
+        self.quiet_source = Some(id);
+    }
+
     /// Change an environment setting, then run the work it was holding back.
     fn update_gate(&mut self, change: impl FnOnce(&mut Self)) {
         let was_blocked = self.environment_gate(false).is_some();
@@ -1335,6 +1379,9 @@ impl SchedulerInner {
         if let Some(id) = self.start_source.take() {
             self.source.borrow_mut().cancel(id);
         }
+        if let Some(id) = self.quiet_source.take() {
+            self.source.borrow_mut().cancel(id);
+        }
         self.queue.clear();
         self.local_dirty = false;
         self.remote_pending = false;
@@ -1455,6 +1502,17 @@ fn time_in_window(now: &str, start: &str, end: &str) -> bool {
         // Window crossing midnight: [22:00, 24:00) or [00:00, 06:30).
         now >= start || now < end
     }
+}
+
+/// Time left from `now` (`HH:MM` plus `second`) to the next `end`, one second
+/// late so the timer does not fire inside the window.
+fn until_hhmm(now: &str, second: u64, end: &str) -> Option<Duration> {
+    let now = u64::from(parse_hhmm(now)?);
+    let end = u64::from(parse_hhmm(end)?);
+    let minutes = (end + 24 * 60 - now) % (24 * 60);
+    Some(Duration::from_secs(
+        (minutes * 60 + 1).saturating_sub(second),
+    ))
 }
 
 /// `"HH:MM"` to minutes since midnight.
@@ -2966,5 +3024,36 @@ mod tests {
         scheduler.set_quiet_hours(None);
         drain(&source);
         assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn a_run_held_by_quiet_hours_starts_when_the_timer_fires() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_quiet_hours(all_day());
+        scheduler.request(Trigger::RemotePush);
+        scheduler.request(Trigger::RemotePush);
+        assert_eq!(source.borrow().pending(), 1, "one timer for the window");
+        // The window is over by the time the timer fires.
+        scheduler.inner.borrow_mut().quiet_hours = None;
+        drain(&source); // end of window -> idle armed
+        drain(&source); // idle -> start
+        assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn stopping_cancels_the_quiet_hours_timer() {
+        let (scheduler, source, _runner) = make_scheduler(None);
+        scheduler.set_quiet_hours(all_day());
+        scheduler.request(Trigger::RemotePush);
+        scheduler.stop();
+        assert_eq!(source.borrow().pending(), 0);
+    }
+
+    #[test]
+    fn the_quiet_hours_timer_reaches_the_end_of_the_window() {
+        let secs = |now, second, end| until_hhmm(now, second, end).map(|d| d.as_secs());
+        assert_eq!(secs("23:30", 0, "07:00"), Some(7 * 3600 + 30 * 60 + 1));
+        assert_eq!(secs("06:59", 59, "07:00"), Some(2));
+        assert_eq!(secs("06:59", 0, "bad"), None);
     }
 }
