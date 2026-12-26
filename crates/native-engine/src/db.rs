@@ -2,6 +2,7 @@
 
 use crate::Result;
 use rusqlite::{params, Connection};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 const SCHEMA_VERSION: i64 = 3;
@@ -93,6 +94,25 @@ impl StateDb {
         Ok(out)
     }
 
+    pub fn entry(&self, path: &str) -> Result<Option<DbEntry>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT path, is_dir, size, mtime, etag, fileid, inode FROM entries WHERE path = ?1",
+        )?;
+        let mut rows = stmt.query(params![path])?;
+        Ok(match rows.next()? {
+            Some(r) => Some(DbEntry {
+                path: r.get(0)?,
+                is_dir: r.get::<_, i64>(1)? != 0,
+                size: r.get::<_, i64>(2)? as u64,
+                mtime: r.get(3)?,
+                etag: r.get(4)?,
+                fileid: r.get(5)?,
+                inode: r.get::<_, i64>(6)? as u64,
+            }),
+            None => None,
+        })
+    }
+
     pub fn upsert(&self, e: &DbEntry) -> Result<()> {
         self.conn.execute(
             "INSERT INTO entries(path,is_dir,size,mtime,etag,fileid,inode)
@@ -169,6 +189,32 @@ impl StateDb {
         self.conn.execute(
             "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
             params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Remember a directory the server deleted that stayed on disk. While it
+    /// holds nothing to upload, it must not be created on the server again.
+    pub fn keep_dir(&self, path: &str) -> Result<()> {
+        self.set_meta(&format!("kept:{path}"), "")
+    }
+
+    pub fn kept_dirs(&self) -> Result<BTreeSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT substr(key, 6) FROM meta WHERE key LIKE 'kept:%'")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        let mut out = BTreeSet::new();
+        for row in rows {
+            out.insert(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn forget_kept_dir(&self, path: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            params![format!("kept:{path}")],
         )?;
         Ok(())
     }

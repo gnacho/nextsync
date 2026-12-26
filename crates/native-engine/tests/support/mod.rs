@@ -59,6 +59,13 @@ impl State {
             .insert(path.to_string(), Node { content, etag: 0 });
         self.touch(path);
     }
+
+    fn remove(&mut self, path: &str) {
+        let below = format!("{path}/");
+        self.nodes
+            .retain(|name, _| name != path && !name.starts_with(&below));
+        self.touch(&parent(path));
+    }
 }
 
 fn parent(path: &str) -> String {
@@ -108,6 +115,15 @@ impl Server {
             .lock()
             .unwrap()
             .put(path, Some(content.as_bytes().to_vec()));
+    }
+
+    /// Delete a file or a whole collection, as another client would.
+    pub fn remove(&self, path: &str) {
+        self.state.lock().unwrap().remove(path);
+    }
+
+    pub fn exists(&self, path: &str) -> bool {
+        self.state.lock().unwrap().nodes.contains_key(path)
     }
 
     pub fn read(&self, path: &str) -> Option<String> {
@@ -298,11 +314,7 @@ fn respond(
             (201, Vec::new())
         }
         "DELETE" => {
-            let below = format!("{path}/");
-            state
-                .nodes
-                .retain(|name, _| name != path && !name.starts_with(&below));
-            state.touch(&parent(path));
+            state.remove(path);
             (204, Vec::new())
         }
         _ => (405, Vec::new()),

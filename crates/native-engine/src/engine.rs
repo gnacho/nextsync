@@ -263,6 +263,37 @@ fn drop_blind_creations(
     (kept, dropped)
 }
 
+/// Nothing is created below a directory that is about to be deleted here: the
+/// server no longer has it. What survives the deletion goes up in the next run.
+fn hold_back_under_deletions(plan: Vec<Action>) -> Vec<Action> {
+    let deleted: BTreeSet<String> = plan
+        .iter()
+        .filter(|a| matches!(a, Action::DeleteLocal { .. }))
+        .map(|a| a.rel().to_string())
+        .collect();
+    plan.into_iter()
+        .filter(|action| {
+            let (Action::Upload { rel } | Action::MkdirRemote { rel }) = action else {
+                return true;
+            };
+            let mut dir = parent_dir(rel);
+            while !dir.is_empty() {
+                if deleted.contains(&dir) {
+                    return false;
+                }
+                dir = parent_dir(&dir);
+            }
+            true
+        })
+        .collect()
+}
+
+/// What the local deletions of a run did.
+#[derive(Default)]
+struct LocalDeletions {
+    removed: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncSummary {
     pub exit: ExitState,
@@ -379,6 +410,8 @@ impl Engine {
         // directory that could not be read, a local file with no journal row
         // may well exist remotely, in a newer version (#357).
         let (plan, held_back) = drop_blind_creations(plan, &rem, &unlisted);
+        let plan = hold_back_under_deletions(plan);
+        let plan = self.skip_kept_dirs(plan, &loc, &rem, &db)?;
         for dir in &unlisted {
             eprintln!("remote listing failed for /{dir}, nothing new is uploaded there");
         }
@@ -435,6 +468,7 @@ impl Engine {
         let mut uploaded: BTreeSet<String> = BTreeSet::new();
         let mut download_jobs: Vec<&Action> = Vec::new();
         let mut upload_jobs: Vec<&Action> = Vec::new();
+        let mut deletions = LocalDeletions::default();
 
         for action in &plan {
             if cancel.is_cancelled() {
@@ -469,6 +503,7 @@ impl Engine {
                 processed,
                 cancel,
                 &mut refresh,
+                &mut deletions,
             ) {
                 Ok(()) => match action {
                     Action::MkdirRemote { rel } => {
@@ -476,7 +511,6 @@ impl Engine {
                     }
                     Action::Download { .. } => summary.downloaded += 1,
                     Action::Upload { .. } => summary.uploaded += 1,
-                    Action::DeleteLocal { .. } => summary.deleted_local += 1,
                     Action::DeleteRemote { .. } => summary.deleted_remote += 1,
                     Action::Conflict { .. } => summary.conflicts += 1,
                     _ => {}
@@ -490,6 +524,7 @@ impl Engine {
                 }
             }
         }
+        summary.deleted_local = deletions.removed;
 
         if !download_jobs.is_empty() {
             let workers = std::env::var("NATIVE_DOWNLOAD_WORKERS")
@@ -789,6 +824,7 @@ impl Engine {
         processed: u32,
         cancel: &CancelToken,
         refresh: &mut BTreeSet<String>,
+        deletions: &mut LocalDeletions,
     ) -> Result<()> {
         let progress = |action: &str, path: &str| {
             sink.event(Progress {
@@ -882,13 +918,9 @@ impl Engine {
             }
             Action::DeleteLocal { rel } => {
                 progress("delete", rel);
-                let path = self.local_path(rel);
-                if path.is_dir() {
-                    let _ = std::fs::remove_dir_all(&path);
-                } else {
-                    let _ = std::fs::remove_file(&path);
+                if self.delete_local(db, rel)? {
+                    deletions.removed += 1;
                 }
-                db.remove(rel)?;
                 Ok(())
             }
             Action::MoveLocal { from, to } => {
@@ -970,6 +1002,92 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Apply a deletion made on the server. Only what the journal knows and is
+    /// still as it was synchronized goes away: whatever else is there never
+    /// reached the server, so it stays and loses its journal row, which makes
+    /// the next run treat it as new. Returns whether something was deleted.
+    fn delete_local(&self, db: &StateDb, rel: &str) -> Result<bool> {
+        let Some(known) = db.entry(rel)? else {
+            return Ok(false);
+        };
+        let path = self.local_path(rel);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                db.remove(rel)?;
+                return Ok(false);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let removed = if known.is_dir && meta.is_dir() {
+            // Never recursive: what is inside was either deleted before this
+            // or has to stay.
+            std::fs::remove_dir(&path)
+        } else if !known.is_dir
+            && meta.is_file()
+            && meta.len() == known.size
+            && mtime_of_meta(&meta).unwrap_or(0) == known.mtime
+        {
+            std::fs::remove_file(&path)
+        } else {
+            log::warn!("{rel}: deleted on the server but changed here, keeping it");
+            db.remove(rel)?;
+            return Ok(false);
+        };
+        match removed {
+            Ok(()) => {
+                db.remove(rel)?;
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                db.remove(rel)?;
+                Ok(false)
+            }
+            Err(e) if known.is_dir && e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                log::warn!("{rel}: deleted on the server, kept for what is left inside");
+                db.keep_dir(rel)?;
+                db.remove(rel)?;
+                Ok(false)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Leaves out the creation of folders the server deleted and that stayed
+    /// on disk only for what is never uploaded. A folder stops being one of
+    /// those as soon as it has something to upload, is gone, or is back on the
+    /// server.
+    fn skip_kept_dirs(
+        &self,
+        plan: Vec<Action>,
+        loc: &BTreeMap<&str, &LocalEntry>,
+        rem: &BTreeMap<&str, &RemoteEntry>,
+        db: &StateDb,
+    ) -> Result<Vec<Action>> {
+        let kept = db.kept_dirs()?;
+        let mut skipped: BTreeSet<&str> = BTreeSet::new();
+        for dir in &kept {
+            let below = format!("{dir}/");
+            let stays = loc.get(dir.as_str()).is_some_and(|e| e.is_dir)
+                && !rem.contains_key(dir.as_str())
+                && loc
+                    .range(below.as_str()..)
+                    .take_while(|(rel, _)| rel.starts_with(&below))
+                    .all(|(rel, _)| kept.contains(*rel));
+            if stays {
+                skipped.insert(dir.as_str());
+            } else if !self.cfg.dry_run {
+                db.forget_kept_dir(dir)?;
+            }
+        }
+        Ok(plan
+            .into_iter()
+            .filter(|action| {
+                !matches!(action, Action::MkdirRemote { rel } if skipped.contains(rel.as_str()))
+            })
+            .collect())
     }
 
     fn record(
@@ -1901,6 +2019,7 @@ mod tests {
                 0,
                 &CancelToken::new(),
                 &mut refresh,
+                &mut LocalDeletions::default(),
             )
             .unwrap();
         refresh
