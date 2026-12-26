@@ -924,6 +924,8 @@ impl AccountRuntime {
         }
         let network_targets = Rc::clone(&self.targets);
         network.set_callback(move |online| WatcherTargets::apply_online(&network_targets, online));
+        let refresh_targets = Rc::clone(&self.targets);
+        network.set_refresh_callback(move || WatcherTargets::apply_environment(&refresh_targets));
         let power_targets = Rc::clone(&self.targets);
         power.set_callback(move |on_battery| {
             WatcherTargets::apply_on_battery(&power_targets, on_battery)
@@ -2160,6 +2162,24 @@ mod tests {
         let current = probe.0.borrow_mut().remove(0);
         current(Some("HomeNet".to_owned()));
         assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
+    }
+
+    #[test]
+    fn metering_is_reread_when_the_network_changes_but_stays_available() {
+        let net = FakeNetProbe::default();
+        net.inner.borrow_mut().available = true;
+        let env = CountingEnvProbe::default();
+        let mut runtime = runtime_with_folders(1, &env);
+        runtime.mount_test(
+            NetworkWatcher::new(Box::new(net.clone())),
+            PowerWatcher::new(Box::new(FakePowerProbe::default())),
+            SuspendWatcher::new(Box::new(FakeSuspendProbe::default())),
+            None,
+        );
+        let before = env.metered_reads.get();
+        env.metered.set(true);
+        net.set(true);
+        assert!(env.metered_reads.get() > before, "metering not read again");
     }
 
     // ---- suspend watcher wiring -------------------------------------------

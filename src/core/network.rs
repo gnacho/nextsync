@@ -172,6 +172,7 @@ pub struct NetworkWatcher {
 struct NetworkWatcherInner {
     probe: Box<dyn NetworkProbe>,
     on_change: Option<Rc<dyn Fn(bool)>>,
+    on_refresh: Option<Rc<dyn Fn()>>,
     online: bool,
     subscription: Option<u64>,
 }
@@ -184,6 +185,7 @@ impl NetworkWatcher {
             inner: Rc::new(RefCell::new(NetworkWatcherInner {
                 probe,
                 on_change: None,
+                on_refresh: None,
                 online,
                 subscription: None,
             })),
@@ -199,6 +201,12 @@ impl NetworkWatcher {
     /// is reported once on [`start`](Self::start).
     pub fn set_callback(&mut self, callback: impl Fn(bool) + 'static) {
         self.inner.borrow_mut().on_change = Some(Rc::new(callback));
+    }
+
+    /// Set the callback for network changes that keep the same availability,
+    /// such as a connection becoming metered.
+    pub fn set_refresh_callback(&mut self, callback: impl Fn() + 'static) {
+        self.inner.borrow_mut().on_refresh = Some(Rc::new(callback));
     }
 
     /// Whether the network is currently available.
@@ -220,6 +228,8 @@ impl NetworkWatcher {
                         if let Some(callback) = &inner.on_change {
                             callback(available);
                         }
+                    } else if let Some(refresh) = &inner.on_refresh {
+                        refresh();
                     }
                 }
             }))
