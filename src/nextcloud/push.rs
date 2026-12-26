@@ -74,6 +74,11 @@ pub const PUSH_HEARTBEAT_TIMEOUT_MS: u64 = 75_000;
 /// (3). Prevents an invalid credential from retrying forever on a timer.
 pub const MAX_PUSH_AUTH_ATTEMPTS: u32 = 3;
 
+/// Shortest time between two catch-ups requested by an SSE connect. A proxy
+/// that cuts the stream every minute would otherwise cause a full
+/// reconciliation each time.
+const SSE_CATCH_UP_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
 /// The backoff delay for a given failed-attempt index (capped at the last
 /// value, exactly like `BACKOFF_SECONDS[min(index, len - 1)]` in Python).
 pub fn backoff_seconds(backoff_index: usize) -> u64 {
@@ -183,6 +188,10 @@ struct PushInner {
     auth_failure_count: u32,
     connection: Option<PushConnection>,
     reconnect: Option<glib::JoinHandle<()>>,
+    catch_up_interval: Duration,
+    last_catch_up: Option<Instant>,
+    /// A catch-up waiting for `catch_up_interval` to pass.
+    pending_catch_up: Option<glib::JoinHandle<()>>,
     tls: Option<Arc<ClientConfig>>,
     backoff_scale: f64,
     on_file_notification: Rc<dyn Fn(Vec<i64>)>,
@@ -203,7 +212,8 @@ impl NotifyPushClient {
     /// Create a client for an account bound to `provider`.
     ///
     /// `on_file_notification` fires on every remote file hint, carrying the
-    /// notified file ids (empty for a legacy `notify_file` hint),
+    /// notified file ids (empty for a legacy `notify_file` hint and for the
+    /// catch-up after a connect),
     /// `on_notification`
     /// on every `notify_notification` server hint, `on_state` on every
     /// [`PushState`] transition (message included). All three run on the main
@@ -228,6 +238,12 @@ impl NotifyPushClient {
                 auth_failure_count: 0,
                 connection: None,
                 reconnect: None,
+                catch_up_interval: match provider {
+                    Provider::Nextcloud => Duration::ZERO,
+                    Provider::OpenCloud => SSE_CATCH_UP_INTERVAL,
+                },
+                last_catch_up: None,
+                pending_catch_up: None,
                 tls: None,
                 backoff_scale: 1.0,
                 on_file_notification: Rc::new(on_file_notification),
@@ -367,6 +383,11 @@ impl NotifyPushClient {
                 connection.stop.store(true, Ordering::SeqCst);
             }
             inner.force_password_auth = false;
+            if !keep_enabled {
+                if let Some(pending) = inner.pending_catch_up.take() {
+                    pending.abort();
+                }
+            }
             connection.is_some()
         };
         if !keep_enabled {
@@ -444,6 +465,7 @@ impl NotifyPushClient {
                 inner.auth_failure_count = 0;
                 drop(inner);
                 self.on_state(PushState::Connected, t("Connected"));
+                self.request_catch_up();
             }
             PushEventKind::FileNotification(file_ids) => {
                 let callback = self.inner.borrow().on_file_notification.clone();
@@ -501,6 +523,46 @@ impl NotifyPushClient {
         }
     }
 
+    /// The server does not repeat the notices sent while nobody was listening,
+    /// so every connect asks for them as if one had arrived. A request inside
+    /// the interval is delayed to its end, not dropped.
+    fn request_catch_up(&self) {
+        let wait = {
+            let inner = self.inner.borrow();
+            if inner.pending_catch_up.is_some() {
+                return;
+            }
+            inner.last_catch_up.map_or(Duration::ZERO, |last| {
+                inner.catch_up_interval.saturating_sub(last.elapsed())
+            })
+        };
+        if wait.is_zero() {
+            self.catch_up();
+            return;
+        }
+        let client = self.clone();
+        let context = glib::MainContext::ref_thread_default();
+        let handle = context.spawn_local(async move {
+            glib::timeout_future(wait).await;
+            client.inner.borrow_mut().pending_catch_up = None;
+            client.catch_up();
+        });
+        self.inner.borrow_mut().pending_catch_up = Some(handle);
+    }
+
+    fn catch_up(&self) {
+        let (on_file_notification, on_notification) = {
+            let mut inner = self.inner.borrow_mut();
+            inner.last_catch_up = Some(Instant::now());
+            (
+                inner.on_file_notification.clone(),
+                inner.on_notification.clone(),
+            )
+        };
+        on_file_notification(Vec::new());
+        on_notification();
+    }
+
     fn schedule_reconnect(&self, _reason: String) {
         let (delay, scale) = {
             let mut inner = self.inner.borrow_mut();
@@ -547,6 +609,11 @@ impl NotifyPushClient {
     fn on_state(&self, state: PushState, message: impl Into<String>) {
         let callback = self.inner.borrow().on_state.clone();
         callback(state, message.into());
+    }
+
+    #[cfg(test)]
+    fn set_catch_up_interval(&self, interval: Duration) {
+        self.inner.borrow_mut().catch_up_interval = interval;
     }
 
     #[cfg(test)]
@@ -1840,7 +1907,7 @@ mod tests {
                 return;
             }
             let _ = websocket.send(Message::text("authenticated"));
-            let _ = websocket.send(Message::text("notify_file_id 42"));
+            let _ = websocket.send(Message::text("notify_file_id [42]"));
             if send_notification {
                 let _ = websocket.send(Message::text("notify_notification"));
             }
@@ -1932,6 +1999,8 @@ mod tests {
         Unauthorized,
         /// Announces no channel at all (an OpenCloud older than the service).
         NoChannel,
+        /// A stream that ends without announcing any change.
+        Quiet,
         /// Same stream, written as a single packet: headers and frames reach
         /// the client in one read, which a real server is free to do.
         OneWrite,
@@ -2077,6 +2146,11 @@ mod tests {
         let _ = stream.flush();
         // Field order and the comment shape are the server's own (`r3labs/sse`).
         write_chunk(&mut stream, ": keepalive\n\n");
+        if behaviour == SseBehaviour::Quiet {
+            let _ = stream.write_all(b"0\r\n\r\n");
+            let _ = stream.flush();
+            return;
+        }
         write_chunk(
             &mut stream,
             "id: 1\ndata: {\"itemid\":\"a!b\"}\nevent: file-locked\n\n",
@@ -2414,6 +2488,115 @@ mod tests {
                     "set_online(false) must not emit states: {new_states:?}"
                 );
                 client.disconnect(true);
+            })
+            .expect("the test main context is available");
+    }
+
+    // ---- catching up after a (re)connect -------------------------------------
+
+    /// Run a client against `server_url` until `done` holds (or a deadline),
+    /// with the reconnect backoff shortened to milliseconds.
+    fn pump_client(client: &NotifyPushClient, server_url: &str, done: impl Fn() -> bool) {
+        client.set_backoff_scale(0.01);
+        client.configure(server_url, "alice", "secret", true);
+        let context = glib::MainContext::ref_thread_default();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done() && Instant::now() < deadline {
+            let _ = context.iteration(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn connected_count(states: &TestStates) -> usize {
+        states
+            .borrow()
+            .iter()
+            .filter(|(state, _)| *state == PushState::Connected)
+            .count()
+    }
+
+    #[test]
+    fn every_websocket_connect_asks_for_a_catch_up() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let server = FakePushServer::start("websocket", false, false);
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                // The fake server's own hint carries an id, a catch-up does not.
+                let catch_ups = Rc::new(Cell::new(0));
+                let notification_checks = Rc::new(Cell::new(0));
+                let states: TestStates = Rc::default();
+                let client = NotifyPushClient::new(
+                    Provider::Nextcloud,
+                    {
+                        let catch_ups = Rc::clone(&catch_ups);
+                        move |ids: Vec<i64>| {
+                            if ids.is_empty() {
+                                catch_ups.set(catch_ups.get() + 1);
+                            }
+                        }
+                    },
+                    {
+                        let checks = Rc::clone(&notification_checks);
+                        move || checks.set(checks.get() + 1)
+                    },
+                    {
+                        let states = Rc::clone(&states);
+                        move |state, message| states.borrow_mut().push((state, message))
+                    },
+                );
+                pump_client(&client, &server.server_url(), || {
+                    connected_count(&states) >= 2
+                });
+                client.disconnect(false);
+
+                let connected = connected_count(&states);
+                assert!(connected >= 2, "states: {:?}", states.borrow());
+                assert_eq!(catch_ups.get(), connected);
+                assert_eq!(notification_checks.get(), connected);
+            })
+            .expect("the test main context is available");
+    }
+
+    #[test]
+    fn a_flapping_event_stream_catches_up_once_per_interval() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let server = FakeSseServer::start(SseBehaviour::Quiet);
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let (client, states, notifications) = test_client(Provider::OpenCloud);
+                pump_client(&client, &server.server_url(), || {
+                    connected_count(&states) >= 3
+                });
+                client.disconnect(false);
+
+                assert!(
+                    connected_count(&states) >= 3,
+                    "states: {:?}",
+                    states.borrow()
+                );
+                assert_eq!(notifications.get(), 1);
+            })
+            .expect("the test main context is available");
+    }
+
+    #[test]
+    fn a_catch_up_held_back_by_the_interval_still_happens() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let server = FakeSseServer::start(SseBehaviour::Quiet);
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let (client, states, notifications) = test_client(Provider::OpenCloud);
+                client.set_catch_up_interval(Duration::from_millis(200));
+                pump_client(&client, &server.server_url(), || notifications.get() >= 2);
+                client.disconnect(false);
+
+                assert!(notifications.get() >= 2, "states: {:?}", states.borrow());
             })
             .expect("the test main context is available");
     }
