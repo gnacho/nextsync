@@ -1285,12 +1285,18 @@ impl SchedulerInner {
         if self.delete_alert.is_none() {
             return;
         }
-        // Fase 3: remove the local sync journals and record a fresh deletion
-        // guard baseline so the guard stops blocking. With the journal gone
-        // the next run treats the server as authoritative and re-downloads
-        // the folder (delete_guard.rs).
+        // The engine has to forget the missing files before anything runs, or
+        // the next run deletes them on the server instead of downloading them.
+        // If it could not, the folder stays blocked (#370).
         if let Some(guard) = &mut self.guard {
-            let _ = guard.restore_from_server();
+            if let Err(error) = guard.restore_from_server() {
+                eprintln!("rescan from the server: {error}");
+                self.state.set(
+                    AppState::DeleteReview,
+                    t("The missing files could not be restored. Nothing was changed."),
+                );
+                return;
+            }
         }
         self.delete_alert = None;
         self.delete_bypass_once = false;
@@ -2519,6 +2525,7 @@ mod tests {
         check_calls: usize,
         record_calls: usize,
         restore_calls: usize,
+        restore_fails: bool,
     }
 
     impl GuardCheck for FakeGuard {
@@ -2532,9 +2539,12 @@ mod tests {
             true
         }
 
-        fn restore_from_server(&mut self) -> usize {
+        fn restore_from_server(&mut self) -> native_engine::Result<usize> {
             self.0.borrow_mut().restore_calls += 1;
-            2
+            if self.0.borrow().restore_fails {
+                return Err(native_engine::Error::Safety("test".into()));
+            }
+            Ok(2)
         }
     }
 
@@ -2605,6 +2615,27 @@ mod tests {
         assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
         run_idle(&source);
         assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn a_failed_restore_keeps_the_alert_and_does_not_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        let guard = FakeGuard::default();
+        guard.0.borrow_mut().restore_fails = true;
+        scheduler.set_guard(Some(Box::new(guard.clone())));
+        scheduler.set_delete_alert(DeleteAlert {
+            reason: "mass_local_deletion".to_string(),
+            can_approve_once: true,
+            ..DeleteAlert::default()
+        });
+
+        scheduler.restore_from_server();
+
+        assert_eq!(guard.0.borrow().restore_calls, 1);
+        assert!(scheduler.delete_alert().is_some());
+        assert_eq!(scheduler.state().snapshot().state, AppState::DeleteReview);
+        assert_eq!(source.borrow().pending(), 0);
+        assert_eq!(runner.0.borrow().start_calls, 0);
     }
 
     #[test]

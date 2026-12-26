@@ -444,6 +444,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The folder could not be moved to the trash.", "No se pudo mover la carpeta a la papelera."),
     ("The independent Settings window is released after closing to preserve the low-memory interface lifecycle.", "La ventana independiente de Configuración se libera al cerrarla para conservar el ciclo de vida de la interfaz con bajo consumo de memoria."),
     ("The local folder and all files inside it will remain untouched.", "La carpeta local y todos los archivos que contiene permanecerán intactos."),
+    ("The missing files could not be restored. Nothing was changed.", "No se han podido recuperar los ficheros que faltan. No se ha cambiado nada."),
     ("The package now confirms that the old instance has exited before replacing application files.", "Ahora el paquete confirma que la instancia anterior finalizó antes de reemplazar los archivos de la aplicación."),
     ("The password keyring is locked.", "El almacén de contraseñas está bloqueado."),
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "La carpeta remota ocupa unos {size}. Sus archivos se descargarán en {target}."),

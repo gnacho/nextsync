@@ -262,10 +262,11 @@ pub trait GuardCheck {
     /// Record the current tree as the new baseline.
     fn record_current(&mut self) -> bool;
 
-    /// Remove the local sync journals and record a fresh baseline so the
-    /// guard stops blocking (the engine then re-downloads from the server).
-    /// Returns the number of journal files removed.
-    fn restore_from_server(&mut self) -> usize;
+    /// Make the engine forget what is missing locally, so the next run
+    /// downloads it, and record a fresh baseline so the guard stops blocking.
+    /// Returns the number of forgotten entries. After an error nothing may
+    /// run: the engine would still delete the missing files on the server.
+    fn restore_from_server(&mut self) -> native_engine::Result<usize>;
 }
 
 /// Block a sync when the local tree lost too many previously known files.
@@ -438,18 +439,34 @@ impl DeleteGuard {
             .is_ok()
     }
 
-    /// Remove every local sync journal so the next reconciliation re-downloads
-    /// the remote tree (with the journal gone `nextcloudcmd` treats the server
-    /// as authoritative), then reset the baseline. Returns the number of
-    /// journal files removed.
-    pub fn restore_from_server(&self) -> usize {
+    /// Drop the missing files from the engine's journal so the next
+    /// reconciliation downloads them, remove the leftover `nextcloudcmd`
+    /// journals, then reset the baseline. Returns the number of entries the
+    /// engine forgot.
+    ///
+    /// A missing root is an error: it may be a disk that is not mounted, and
+    /// the baseline has to survive until it is back.
+    pub fn restore_from_server(&self) -> native_engine::Result<usize> {
         let root = self.local_root();
-        let removed = find_sync_databases(&root)
-            .into_iter()
-            .filter(|database| fs::remove_file(database).is_ok())
-            .count();
+        if !root.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the local synchronization folder is missing",
+            )
+            .into());
+        }
+        let journal = root.join(".nextsync").join("state.db");
+        // Without a journal the next run is a first sync, which never deletes.
+        let forgotten = if journal.try_exists()? {
+            native_engine::StateDb::open(&journal)?.forget_missing(&root)?
+        } else {
+            0
+        };
+        for database in find_sync_databases(&root) {
+            let _ = fs::remove_file(database);
+        }
         let _ = self.record_current();
-        removed
+        Ok(forgotten)
     }
 }
 
@@ -462,7 +479,7 @@ impl GuardCheck for DeleteGuard {
         <DeleteGuard>::record_current(self)
     }
 
-    fn restore_from_server(&mut self) -> usize {
+    fn restore_from_server(&mut self) -> native_engine::Result<usize> {
         <DeleteGuard>::restore_from_server(self)
     }
 }
@@ -999,9 +1016,7 @@ mod tests {
         fs::remove_file(dir.path().join(".sync_1.db")).expect("remove");
         assert!(guard.check().is_some());
 
-        let removed = guard.restore_from_server();
-        // Two top-level journals; the nested one is out of reach.
-        assert_eq!(removed, 1);
+        guard.restore_from_server().expect("restore");
         assert!(find_sync_databases(dir.path()).is_empty());
         // The baseline now matches the emptied tree, so the guard is quiet.
         assert!(guard.check().is_none());
@@ -1016,7 +1031,7 @@ mod tests {
         assert!(guard.record_current());
         fs::remove_file(dir.path().join("a.txt")).expect("remove");
         assert!(guard.check().is_some());
-        assert_eq!(guard.restore_from_server(), 0);
+        assert_eq!(guard.restore_from_server().expect("restore"), 0);
         assert!(guard.check().is_none());
     }
 }

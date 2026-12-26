@@ -2541,6 +2541,10 @@ msgid "Paused on battery"
 msgstr "En pausa por batería"
 
 #: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed."
+msgstr "No se han podido recuperar los ficheros que faltan. No se ha cambiado nada."
+
+#: src/core/scheduler.rs
 msgid "Synchronization is paused"
 msgstr "La sincronización está en pausa"
 

@@ -1,7 +1,9 @@
 //! Persistent sync journal.
 
-use crate::Result;
+use crate::{Error, Result};
 use rusqlite::{params, Connection};
+use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::path::Path;
 
 const SCHEMA_VERSION: i64 = 3;
@@ -149,6 +151,35 @@ impl StateDb {
         Ok(())
     }
 
+    /// Forget every entry that is no longer on disk below `root`, so the next
+    /// run downloads it instead of deleting it from the server. Returns how
+    /// many went. The rest of the journal stays: without it, a local edit that
+    /// was not uploaded yet would come back as a conflict.
+    ///
+    /// Directories lose their ETags too. While those match, the engine takes
+    /// the server's tree from the journal and would never see what is missing.
+    ///
+    /// Fails without changing anything when a symbolic link took the place of
+    /// an entry: symbolic links are not synchronized.
+    pub fn forget_missing(&self, root: &Path) -> Result<usize> {
+        let mut directories = HashMap::new();
+        let mut missing = Vec::new();
+        for entry in self.load_all()? {
+            if !on_disk(root, &entry.path, &mut directories)? {
+                missing.push(entry.path);
+            }
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        for path in &missing {
+            tx.execute("DELETE FROM entries WHERE path = ?1", params![path])?;
+            tx.execute("DELETE FROM failures WHERE path = ?1", params![path])?;
+        }
+        tx.execute("UPDATE entries SET etag = '' WHERE is_dir = 1", [])?;
+        tx.execute("DELETE FROM meta WHERE key = 'root_etag'", [])?;
+        tx.commit()?;
+        Ok(missing.len())
+    }
+
     pub fn count(&self) -> Result<usize> {
         let n: i64 = self
             .conn
@@ -225,6 +256,33 @@ impl StateDb {
     }
 }
 
+/// Whether `rel` exists below `root`, looking at each directory on the way only
+/// once. Only a definite "not there" counts as missing.
+fn on_disk(root: &Path, rel: &str, directories: &mut HashMap<String, bool>) -> Result<bool> {
+    if let Some((parent, _)) = rel.rsplit_once('/') {
+        let known = directories.get(parent).copied();
+        let exists = match known {
+            Some(exists) => exists,
+            None => {
+                let exists = on_disk(root, parent, directories)?;
+                directories.insert(parent.to_string(), exists);
+                exists
+            }
+        };
+        if !exists {
+            return Ok(false);
+        }
+    }
+    match std::fs::symlink_metadata(root.join(rel)) {
+        Ok(meta) if meta.is_symlink() => Err(Error::Safety(format!(
+            "/{rel} is a symbolic link now, the rescan cannot restore it"
+        ))),
+        Ok(_) => Ok(true),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +321,61 @@ mod tests {
         assert_eq!(db.etag("kept").unwrap().as_deref(), Some("\"e\""));
         assert_eq!(db.etag("folder").unwrap().as_deref(), Some(""));
         assert_eq!(db.get_meta("root_etag").unwrap(), None);
+    }
+
+    #[test]
+    fn forgetting_missing_entries_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/kept"), "abc").unwrap();
+        let db = StateDb::open(&dir.path().join("s.db")).unwrap();
+        for path in ["sub", "gone"] {
+            let mut folder = entry(path);
+            folder.is_dir = true;
+            db.upsert(&folder).unwrap();
+        }
+        for path in ["sub/kept", "sub/lost", "gone/a", "gone/deeper/b"] {
+            db.upsert(&entry(path)).unwrap();
+        }
+        db.set_meta("root_etag", "r").unwrap();
+        db.record_failure("sub/lost", "s", "boom").unwrap();
+
+        assert_eq!(db.forget_missing(&root).unwrap(), 4);
+
+        let left: Vec<_> = db
+            .load_all()
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.path, e.etag))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                ("sub".to_string(), String::new()),
+                ("sub/kept".to_string(), "\"e\"".to_string())
+            ]
+        );
+        assert_eq!(db.get_meta("root_etag").unwrap(), None);
+        assert_eq!(db.failure_attempts("sub/lost", "s").unwrap(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_the_way_leaves_the_journal_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        std::os::unix::fs::symlink(root.join("other"), root.join("sub")).unwrap();
+        let db = StateDb::open(&dir.path().join("s.db")).unwrap();
+        db.upsert(&entry("lost")).unwrap();
+        db.upsert(&entry("sub/file")).unwrap();
+        db.set_meta("root_etag", "r").unwrap();
+
+        assert!(matches!(db.forget_missing(&root), Err(Error::Safety(_))));
+
+        assert_eq!(db.count().unwrap(), 2);
+        assert_eq!(db.get_meta("root_etag").unwrap().as_deref(), Some("r"));
     }
 
     #[test]
