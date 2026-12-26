@@ -756,6 +756,12 @@ impl ConfigStore {
         check_local_root_free(&self.load()?.accounts, local_root)
     }
 
+    /// Whether several folders synchronize `local_root`. Settings written
+    /// before adding one was checked may say so (issue #371).
+    pub fn is_configured_twice(&self, local_root: &str) -> Result<bool, ConfigError> {
+        Ok(folders_on(&self.load()?.accounts, local_root) > 1)
+    }
+
     /// Replace the whole configuration with an imported one. Its folders that
     /// are not configured here yet are being added, and their journals get
     /// the same treatment as in [`ConfigStore::add_folder`].
@@ -908,17 +914,22 @@ impl ConfigStore {
 /// the other's files as deleted (issue #371). Symlinks and trailing slashes do
 /// not make it another folder.
 fn check_local_root_free(accounts: &[AccountConfig], local_root: &str) -> Result<(), ConfigError> {
-    let root = canonical_sync_root(Path::new(local_root));
-    let taken = accounts
-        .iter()
-        .flat_map(|account| &account.folders)
-        .any(|folder| canonical_sync_root(Path::new(&folder.local_root)) == root);
-    if taken {
+    if folders_on(accounts, local_root) > 0 {
         return Err(ConfigError::new(
             "This local folder is already configured. Remove it first to synchronize it with another remote folder.",
         ));
     }
     Ok(())
+}
+
+/// How many configured folders, in any account, synchronize `local_root`.
+fn folders_on(accounts: &[AccountConfig], local_root: &str) -> usize {
+    let root = canonical_sync_root(Path::new(local_root));
+    accounts
+        .iter()
+        .flat_map(|account| &account.folders)
+        .filter(|folder| canonical_sync_root(Path::new(&folder.local_root)) == root)
+        .count()
 }
 
 /// What makes a folder pair, including the space its fingerprint leaves out.

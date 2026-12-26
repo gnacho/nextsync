@@ -458,6 +458,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("This folder was synchronized before.", "Esta carpeta se sincronizó anteriormente."),
     ("This local folder is already added.", "Esta carpeta local ya está añadida."),
     ("This local folder is already configured. Remove it first to synchronize it with another remote folder.", "Esta carpeta local ya está configurada. Quítala primero para sincronizarla con otra carpeta remota."),
+    ("This local folder is configured twice. Remove one of them.", "Esta carpeta local está configurada dos veces. Quita una de ellas."),
     ("This server does not offer a push channel.", "Este servidor no ofrece un canal de notificaciones push."),
     ("This space has no folders.", "Este espacio no tiene carpetas."),
     ("This update is mandatory. NextSync will not start synchronization or allow use of the current version.", "Esta actualización es obligatoria. NextSync no iniciará la sincronización ni permitirá usar la versión actual."),
