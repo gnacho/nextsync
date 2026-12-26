@@ -15,6 +15,7 @@
 //!
 //! [`DeleteAlert`]: crate::core::scheduler::DeleteAlert
 
+use gio::prelude::*;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
@@ -151,20 +152,22 @@ impl DeleteGuardManifest {
     }
 }
 
-/// Whether a file name looks like a `nextcloudcmd` journal database, matching
-/// the Python `^\.?_?sync.*\.db(?:[-.].*)?$` (case-insensitive).
+/// Whether a file name is a `nextcloudcmd` journal database: `.sync_<hex>.db`,
+/// the older `._sync_<hex>.db`, or one of their SQLite side files. Anything
+/// looser would match the user's own databases, like `sync_clients.db`.
 pub fn is_sync_database_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    let lower = lower.strip_prefix('.').unwrap_or(&lower);
-    let lower = lower.strip_prefix('_').unwrap_or(lower);
-    let Some(tail) = lower.strip_prefix("sync") else {
+    let Some(tail) = name
+        .strip_prefix(".sync_")
+        .or_else(|| name.strip_prefix("._sync_"))
+    else {
         return false;
     };
-    let Some(dot) = tail.find(".db") else {
+    let Some((id, suffix)) = tail.split_once(".db") else {
         return false;
     };
-    let rest = &tail[dot + 3..];
-    rest.is_empty() || rest.starts_with('.') || rest.starts_with('-')
+    !id.is_empty()
+        && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && matches!(suffix, "" | "-wal" | "-shm" | "-journal")
 }
 
 /// The `nextcloudcmd` journal files at the top of a sync folder, sorted by
@@ -440,7 +443,7 @@ impl DeleteGuard {
     }
 
     /// Drop the missing files from the engine's journal so the next
-    /// reconciliation downloads them, remove the leftover `nextcloudcmd`
+    /// reconciliation downloads them, trash the leftover `nextcloudcmd`
     /// journals, then reset the baseline. Returns the number of entries the
     /// engine forgot.
     ///
@@ -463,7 +466,7 @@ impl DeleteGuard {
             0
         };
         for database in find_sync_databases(&root) {
-            let _ = fs::remove_file(database);
+            let _ = gio::File::for_path(database).trash(None::<&gio::Cancellable>);
         }
         let _ = self.record_current();
         Ok(forgotten)
@@ -725,14 +728,30 @@ mod tests {
 
     #[test]
     fn sync_database_names() {
-        assert!(is_sync_database_name(".sync_foo.db"));
-        assert!(is_sync_database_name(".sync.db"));
-        assert!(is_sync_database_name(".Sync.db"));
-        assert!(is_sync_database_name("_sync.db"));
-        assert!(is_sync_database_name("sync_1.db.bak"));
-        assert!(!is_sync_database_name("report.pdf"));
-        assert!(!is_sync_database_name(".gitignore"));
-        assert!(!is_sync_database_name("syncable.txt"));
+        for name in [
+            ".sync_1.db",
+            ".sync_0a1b2c3d4e5f.db",
+            "._sync_0a1b2c3d4e5f.db",
+            ".sync_0a1b2c3d4e5f.db-wal",
+            ".sync_0a1b2c3d4e5f.db-shm",
+            ".sync_0a1b2c3d4e5f.db-journal",
+        ] {
+            assert!(is_sync_database_name(name), "{name} is a journal");
+        }
+        for name in [
+            "sync_clientes.db",
+            "sync_1.db",
+            "_sync_1.db",
+            "syncthing.db",
+            ".sync.db",
+            ".sync_.db",
+            ".sync_notes.db",
+            ".sync_1.db.bak",
+            "report.pdf",
+            ".gitignore",
+        ] {
+            assert!(!is_sync_database_name(name), "{name} is not a journal");
+        }
     }
 
     #[test]
@@ -997,30 +1016,33 @@ mod tests {
     }
 
     #[test]
-    fn restore_from_server_removes_journals_and_resets_baseline() {
+    fn restore_from_server_resets_baseline() {
         let dir = root();
-        write_files(
-            dir.path(),
-            &[
-                "a.txt",
-                "b.txt",
-                ".sync_1.db",
-                ".sync_2.db",
-                "sub/.sync_3.db",
-            ],
-        );
+        write_files(dir.path(), &["a.txt", "b.txt"]);
         let (guard, _manifest_dir) = guard_for(dir.path(), guard_config(3, 60));
         assert!(guard.record_current());
         fs::remove_file(dir.path().join("a.txt")).expect("remove");
         fs::remove_file(dir.path().join("b.txt")).expect("remove");
-        fs::remove_file(dir.path().join(".sync_1.db")).expect("remove");
         assert!(guard.check().is_some());
 
         guard.restore_from_server().expect("restore");
-        assert!(find_sync_databases(dir.path()).is_empty());
         // The baseline now matches the emptied tree, so the guard is quiet.
         assert!(guard.check().is_none());
         assert!(guard.record_current());
+    }
+
+    #[test]
+    fn restore_from_server_keeps_user_databases() {
+        let dir = root();
+        write_files(dir.path(), &["a.txt", "sync_clientes.db", "syncthing.db"]);
+        let (guard, _manifest_dir) = guard_for(dir.path(), guard_config(3, 60));
+        assert!(guard.record_current());
+        fs::remove_file(dir.path().join("a.txt")).expect("remove");
+
+        guard.restore_from_server().expect("restore");
+
+        assert!(dir.path().join("sync_clientes.db").exists());
+        assert!(dir.path().join("syncthing.db").exists());
     }
 
     #[test]
