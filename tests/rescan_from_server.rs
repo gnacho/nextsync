@@ -367,6 +367,9 @@ fn rescan_tries_the_skipped_files_again() {
             folder.server.write(path, "new version");
             folder.server.fail("GET", path, 400, 3);
         }
+        let mine = format!("{}/mine.txt", folder.base);
+        std::fs::write(folder.path("mine.txt"), "mine").unwrap();
+        folder.server.fail("PUT", &mine, 400, 3);
         for _ in 0..4 {
             folder.sync();
         }
@@ -375,11 +378,13 @@ fn rescan_tries_the_skipped_files_again() {
             let tries = log.iter().filter(|l| **l == format!("GET {path}")).count();
             assert_eq!(tries, 3, "the fourth run skips {path}");
         }
+        assert_eq!(folder.on_server("mine.txt"), None);
         folder.lose(12);
         folder.alert();
 
         folder.rescan();
 
+        assert_eq!(folder.on_server("mine.txt").as_deref(), Some("mine"));
         let read = |rel: &str| std::fs::read_to_string(folder.path(rel)).ok();
         assert_eq!(read(&name(0)).as_deref(), Some("new version"));
         assert_eq!(read("new.txt").as_deref(), Some("new version"));
