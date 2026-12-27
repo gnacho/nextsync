@@ -14,7 +14,7 @@
 //! shared `Rc<RefCell<dyn TimeoutSource>>` (the app uses
 //! [`GlibTimeoutSource`], tests use [`FakeTimeoutSource`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -97,8 +97,9 @@ struct WatcherTargets {
     /// (issue #40/#41). The default Gio probe reads NetworkManager on
     /// demand; tests leave it unset.
     network_probe: Option<Rc<dyn crate::core::network::NetworkProbe>>,
-    /// Numbers the Wi-Fi name lookups, so a late answer to an old one is dropped.
-    ssid_lookup: u64,
+    /// The Wi-Fi name lookup in flight, set to `true` when the network is
+    /// reported again before it answers. There is one at a time.
+    ssid_lookup: Option<Rc<Cell<bool>>>,
 }
 
 impl WatcherTargets {
@@ -146,24 +147,54 @@ impl WatcherTargets {
             }
         }
 
-        let lookup = {
-            let mut current = targets.borrow_mut();
-            current.ssid_lookup += 1;
-            current.ssid_lookup
-        };
-        let Some(probe) = probe.filter(|_| !allowed_ssids.is_empty()) else {
+        if probe.is_none() || allowed_ssids.is_empty() {
             return;
-        };
+        }
         // Forget the old name so nothing starts on it while the new one is read.
         for scheduler in &schedulers {
             scheduler.set_active_ssid(None);
         }
+        WatcherTargets::request_ssid(targets);
+    }
+
+    /// Read the Wi-Fi name, unless a lookup is already in flight: that one is
+    /// then asked again, because its answer may be older than this call.
+    fn request_ssid(targets: &Rc<RefCell<WatcherTargets>>) {
+        let (probe, asked_again) = {
+            let mut current = targets.borrow_mut();
+            if current.allowed_ssids.is_empty() {
+                return;
+            }
+            let Some(probe) = current.network_probe.clone() else {
+                return;
+            };
+            if let Some(asked_again) = &current.ssid_lookup {
+                asked_again.set(true);
+                return;
+            }
+            let asked_again = Rc::new(Cell::new(false));
+            current.ssid_lookup = Some(asked_again.clone());
+            (probe, asked_again)
+        };
         let weak = Rc::downgrade(targets);
         probe.request_wifi_ssid(Box::new(move |ssid| {
             let Some(targets) = weak.upgrade() else {
                 return;
             };
-            if targets.borrow().ssid_lookup != lookup {
+            {
+                let mut current = targets.borrow_mut();
+                // `stop` forgets the lookup, and then nobody wants the answer.
+                if !current
+                    .ssid_lookup
+                    .as_ref()
+                    .is_some_and(|flight| Rc::ptr_eq(flight, &asked_again))
+                {
+                    return;
+                }
+                current.ssid_lookup = None;
+            }
+            if asked_again.get() {
+                WatcherTargets::request_ssid(&targets);
                 return;
             }
             let schedulers = targets.borrow().schedulers.clone();
@@ -1123,6 +1154,7 @@ impl AccountRuntime {
             self.aggregate.remove(&idle);
         }
         self.aggregate.clear();
+        self.targets.borrow_mut().ssid_lookup = None;
         if let Some(mut network) = self.network_watcher.take() {
             network.stop();
         }
@@ -2178,24 +2210,54 @@ mod tests {
     }
 
     #[test]
-    fn a_run_waits_for_the_network_name_and_ignores_late_answers() {
+    fn a_burst_of_network_changes_looks_the_name_up_twice() {
+        let net = FakeNetProbe::default();
+        net.inner.borrow_mut().available = true;
         let probe = SlowSsidProbe::default();
-        let runtime = runtime_with_folders(1, &CountingEnvProbe::default());
-        runtime.targets.borrow_mut().network_probe = Some(Rc::new(probe.clone()));
-        let allowed = vec!["HomeNet".to_owned()];
-        runtime.set_environment(true, allowed.clone(), None);
-        runtime.set_environment(true, allowed, None);
+        let mut runtime = runtime_with_folders(1, &CountingEnvProbe::default());
+        {
+            let mut targets = runtime.targets.borrow_mut();
+            targets.network_probe = Some(Rc::new(probe.clone()));
+            targets.allowed_ssids = vec!["HomeNet".to_owned()];
+        }
+        runtime.mount_test(
+            NetworkWatcher::new(Box::new(net.clone())),
+            PowerWatcher::new(Box::new(FakePowerProbe::default())),
+            SuspendWatcher::new(Box::new(FakeSuspendProbe::default())),
+            None,
+        );
+        for _ in 0..50 {
+            net.set(true);
+        }
+        assert_eq!(probe.0.borrow().len(), 1, "one lookup in flight");
         let scheduler = runtime.folders().values().next().unwrap().scheduler();
         scheduler.request(Trigger::RemotePush);
-        assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
 
-        let old = probe.0.borrow_mut().remove(0);
-        old(Some("HomeNet".to_owned()));
+        // The first answer is older than the last change: ask once more.
+        let first = probe.0.borrow_mut().remove(0);
+        first(Some("HomeNet".to_owned()));
         assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
+        assert_eq!(probe.0.borrow().len(), 1, "one repeat");
 
-        let current = probe.0.borrow_mut().remove(0);
-        current(Some("HomeNet".to_owned()));
+        let last = probe.0.borrow_mut().remove(0);
+        last(Some("HomeNet".to_owned()));
         assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
+        assert!(probe.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_stopped_account_drops_the_pending_lookup() {
+        let probe = SlowSsidProbe::default();
+        let mut runtime = runtime_with_folders(1, &CountingEnvProbe::default());
+        runtime.targets.borrow_mut().network_probe = Some(Rc::new(probe.clone()));
+        runtime.set_environment(true, vec!["HomeNet".to_owned()], None);
+        runtime.set_environment(true, vec!["HomeNet".to_owned()], None);
+        runtime.stop();
+        let pending: Vec<_> = probe.0.borrow_mut().drain(..).collect();
+        for reply in pending {
+            reply(Some("HomeNet".to_owned()));
+        }
+        assert!(probe.0.borrow().is_empty(), "looked up again after stop");
     }
 
     #[test]
