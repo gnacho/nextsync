@@ -14,9 +14,10 @@
 //! shared `Rc<RefCell<dyn TimeoutSource>>` (the app uses
 //! [`GlibTimeoutSource`], tests use [`FakeTimeoutSource`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 use crate::core::debounce::TimeoutSource;
 use crate::core::delete_guard::DeleteGuard;
@@ -61,6 +62,9 @@ fn default_watcher_factory() -> WatcherFactory {
     })
 }
 
+/// How often the battery state is read again: sysfs does not push changes.
+const POWER_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Live scheduler/push handles the system watchers fan out to.
 ///
 /// Watcher callbacks arrive asynchronously (from the GLib main loop or the
@@ -93,6 +97,9 @@ struct WatcherTargets {
     /// (issue #40/#41). The default Gio probe reads NetworkManager on
     /// demand; tests leave it unset.
     network_probe: Option<Rc<dyn crate::core::network::NetworkProbe>>,
+    /// The Wi-Fi name lookup in flight, set to `true` when the network is
+    /// reported again before it answers. There is one at a time.
+    ssid_lookup: Option<Rc<Cell<bool>>>,
 }
 
 impl WatcherTargets {
@@ -130,15 +137,71 @@ impl WatcherTargets {
             )
         };
         let schedulers = targets.borrow().schedulers.clone();
+        let metered = probe.as_ref().map(|probe| probe.is_metered());
         for scheduler in &schedulers {
             scheduler.set_skip_metered(skip_metered);
             scheduler.set_allowed_ssids(allowed_ssids.clone());
             scheduler.set_quiet_hours(quiet_hours.clone());
-            if let Some(probe) = &probe {
-                scheduler.set_metered(probe.is_metered());
-                scheduler.set_active_ssid(probe.wifi_ssid());
+            if let Some(metered) = metered {
+                scheduler.set_metered(metered);
             }
         }
+
+        if probe.is_none() || allowed_ssids.is_empty() {
+            return;
+        }
+        // Forget the old name so nothing starts on it while the new one is read.
+        for scheduler in &schedulers {
+            scheduler.set_active_ssid(None);
+        }
+        WatcherTargets::request_ssid(targets);
+    }
+
+    /// Read the Wi-Fi name, unless a lookup is already in flight: that one is
+    /// then asked again, because its answer may be older than this call.
+    fn request_ssid(targets: &Rc<RefCell<WatcherTargets>>) {
+        let (probe, asked_again) = {
+            let mut current = targets.borrow_mut();
+            if current.allowed_ssids.is_empty() {
+                return;
+            }
+            let Some(probe) = current.network_probe.clone() else {
+                return;
+            };
+            if let Some(asked_again) = &current.ssid_lookup {
+                asked_again.set(true);
+                return;
+            }
+            let asked_again = Rc::new(Cell::new(false));
+            current.ssid_lookup = Some(asked_again.clone());
+            (probe, asked_again)
+        };
+        let weak = Rc::downgrade(targets);
+        probe.request_wifi_ssid(Box::new(move |ssid| {
+            let Some(targets) = weak.upgrade() else {
+                return;
+            };
+            {
+                let mut current = targets.borrow_mut();
+                // `stop` forgets the lookup, and then nobody wants the answer.
+                if !current
+                    .ssid_lookup
+                    .as_ref()
+                    .is_some_and(|flight| Rc::ptr_eq(flight, &asked_again))
+                {
+                    return;
+                }
+                current.ssid_lookup = None;
+            }
+            if asked_again.get() {
+                WatcherTargets::request_ssid(&targets);
+                return;
+            }
+            let schedulers = targets.borrow().schedulers.clone();
+            for scheduler in &schedulers {
+                scheduler.set_active_ssid(ssid.clone());
+            }
+        }));
     }
 
     /// Battery state gates sync only when the global preference is on, exactly
@@ -581,6 +644,8 @@ pub struct AccountRuntime {
     /// [`Self::stop`].
     network_watcher: Option<NetworkWatcher>,
     power_watcher: Option<PowerWatcher>,
+    /// Repeating timer that re-reads the battery while the preference is on.
+    power_poll: Option<u64>,
     suspend_watcher: Option<SuspendWatcher>,
     /// notify_push client; `None` for OpenCloud or when remote push is disabled.
     push: Option<NotifyPushClient>,
@@ -650,6 +715,7 @@ impl AccountRuntime {
             network,
             network_watcher: None,
             power_watcher: None,
+            power_poll: None,
             suspend_watcher: None,
             push: None,
             targets: Rc::new(RefCell::new(targets)),
@@ -782,6 +848,24 @@ impl AccountRuntime {
         for scheduler in &schedulers {
             scheduler.set_battery_paused(pause);
         }
+        self.poll_power();
+    }
+
+    /// (Re)arm the battery poll, only while the preference asks for it.
+    fn poll_power(&mut self) {
+        if let Some(id) = self.power_poll.take() {
+            self.source.borrow_mut().cancel(id);
+        }
+        if !self.targets.borrow().pause_on_battery {
+            return;
+        }
+        let Some(watcher) = self.power_watcher.clone() else {
+            return;
+        };
+        self.power_poll = Some(self.source.borrow_mut().add_repeating(
+            POWER_POLL_INTERVAL,
+            Box::new(move || watcher.clone().refresh()),
+        ));
     }
 
     /// Replace the network config used by future engine runs (issue #56).
@@ -900,12 +984,19 @@ impl AccountRuntime {
         }
         let network_targets = Rc::clone(&self.targets);
         network.set_callback(move |online| WatcherTargets::apply_online(&network_targets, online));
+        let refresh_targets = Rc::clone(&self.targets);
+        network.set_refresh_callback(move || WatcherTargets::apply_environment(&refresh_targets));
         let power_targets = Rc::clone(&self.targets);
         power.set_callback(move |on_battery| {
             WatcherTargets::apply_on_battery(&power_targets, on_battery)
         });
         let suspend_targets = Rc::clone(&self.targets);
-        suspend.set_on_resume(move || WatcherTargets::apply_resume(&suspend_targets));
+        let resumed_power = power.clone();
+        suspend.set_on_resume(move || {
+            // The charger may have been plugged or pulled while asleep.
+            resumed_power.clone().refresh();
+            WatcherTargets::apply_resume(&suspend_targets);
+        });
 
         // `start` reports the current network/battery state synchronously, which
         // fans out to the schedulers through the callbacks above.
@@ -917,6 +1008,7 @@ impl AccountRuntime {
         self.power_watcher = Some(power);
         self.suspend_watcher = Some(suspend);
         self.push = push;
+        self.poll_power();
     }
 
     /// Build the notify_push client for this account, or `None` when the
@@ -1066,11 +1158,15 @@ impl AccountRuntime {
             self.aggregate.remove(&idle);
         }
         self.aggregate.clear();
+        self.targets.borrow_mut().ssid_lookup = None;
         if let Some(mut network) = self.network_watcher.take() {
             network.stop();
         }
         if let Some(mut power) = self.power_watcher.take() {
             power.stop();
+        }
+        if let Some(id) = self.power_poll.take() {
+            self.source.borrow_mut().cancel(id);
         }
         if let Some(mut suspend) = self.suspend_watcher.take() {
             suspend.stop();
@@ -2036,6 +2132,227 @@ mod tests {
         // Flip the preference while still on battery: now paused.
         runtime.set_pause_on_battery(true);
         assert_eq!(runtime.state().snapshot().state, AppState::PausedBattery);
+    }
+
+    // ---- environment gates ------------------------------------------------
+
+    #[derive(Clone, Default)]
+    struct CountingEnvProbe {
+        metered: Rc<std::cell::Cell<bool>>,
+        metered_reads: Rc<std::cell::Cell<u32>>,
+        ssid_reads: Rc<std::cell::Cell<u32>>,
+    }
+    impl NetworkProbe for CountingEnvProbe {
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn is_metered(&self) -> bool {
+            self.metered_reads.set(self.metered_reads.get() + 1);
+            self.metered.get()
+        }
+        fn wifi_ssid(&self) -> Option<String> {
+            self.ssid_reads.set(self.ssid_reads.get() + 1);
+            None
+        }
+        fn subscribe(&self, _callback: Rc<dyn Fn(bool)>) -> u64 {
+            1
+        }
+        fn unsubscribe(&self, _id: u64) {}
+    }
+
+    fn runtime_with_folders(folders: usize, probe: &CountingEnvProbe) -> AccountRuntime {
+        let mut account = sample_account(true);
+        for n in 1..folders {
+            account.folders.push(FolderConfig {
+                id: format!("folder-{n}"),
+                local_root: format!("/tmp/nsync-folder-{n}"),
+                remote_path: format!("/docs{n}"),
+                space_id: None,
+                size_confirmed: false,
+            });
+        }
+        let mut runtime = AccountRuntime::new(
+            account,
+            NetworkConfig::default(),
+            fake_source(),
+            None,
+            false,
+        );
+        runtime.start_without_watchers();
+        runtime.targets.borrow_mut().network_probe = Some(Rc::new(probe.clone()));
+        runtime
+    }
+
+    #[test]
+    fn the_network_name_is_not_looked_up_without_an_allow_list() {
+        let probe = CountingEnvProbe::default();
+        let runtime = runtime_with_folders(4, &probe);
+        runtime.set_environment(true, Vec::new(), None);
+        assert_eq!(probe.ssid_reads.get(), 0);
+    }
+
+    #[test]
+    fn the_network_name_is_looked_up_once_for_all_folders() {
+        let probe = CountingEnvProbe::default();
+        let runtime = runtime_with_folders(4, &probe);
+        runtime.set_environment(true, vec!["HomeNet".to_owned()], None);
+        assert_eq!(probe.ssid_reads.get(), 1);
+    }
+
+    type SsidReply = Box<dyn FnOnce(Option<String>)>;
+
+    /// Keeps every lookup pending until the test answers it.
+    #[derive(Clone, Default)]
+    struct SlowSsidProbe(Rc<RefCell<Vec<SsidReply>>>);
+    impl NetworkProbe for SlowSsidProbe {
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn is_metered(&self) -> bool {
+            false
+        }
+        fn wifi_ssid(&self) -> Option<String> {
+            unreachable!("the lookup must not block")
+        }
+        fn request_wifi_ssid(&self, reply: SsidReply) {
+            self.0.borrow_mut().push(reply);
+        }
+        fn subscribe(&self, _callback: Rc<dyn Fn(bool)>) -> u64 {
+            1
+        }
+        fn unsubscribe(&self, _id: u64) {}
+    }
+
+    #[test]
+    fn a_burst_of_network_changes_looks_the_name_up_twice() {
+        let net = FakeNetProbe::default();
+        net.inner.borrow_mut().available = true;
+        let probe = SlowSsidProbe::default();
+        let mut runtime = runtime_with_folders(1, &CountingEnvProbe::default());
+        {
+            let mut targets = runtime.targets.borrow_mut();
+            targets.network_probe = Some(Rc::new(probe.clone()));
+            targets.allowed_ssids = vec!["HomeNet".to_owned()];
+        }
+        runtime.mount_test(
+            NetworkWatcher::new(Box::new(net.clone())),
+            PowerWatcher::new(Box::new(FakePowerProbe::default())),
+            SuspendWatcher::new(Box::new(FakeSuspendProbe::default())),
+            None,
+        );
+        for _ in 0..50 {
+            net.set(true);
+        }
+        assert_eq!(probe.0.borrow().len(), 1, "one lookup in flight");
+        let scheduler = runtime.folders().values().next().unwrap().scheduler();
+        scheduler.request(Trigger::RemotePush);
+
+        // The first answer is older than the last change: ask once more.
+        let first = probe.0.borrow_mut().remove(0);
+        first(Some("HomeNet".to_owned()));
+        assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
+        assert_eq!(probe.0.borrow().len(), 1, "one repeat");
+
+        let last = probe.0.borrow_mut().remove(0);
+        last(Some("HomeNet".to_owned()));
+        assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
+        assert!(probe.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_stopped_account_drops_the_pending_lookup() {
+        let probe = SlowSsidProbe::default();
+        let mut runtime = runtime_with_folders(1, &CountingEnvProbe::default());
+        runtime.targets.borrow_mut().network_probe = Some(Rc::new(probe.clone()));
+        runtime.set_environment(true, vec!["HomeNet".to_owned()], None);
+        runtime.set_environment(true, vec!["HomeNet".to_owned()], None);
+        runtime.stop();
+        let pending: Vec<_> = probe.0.borrow_mut().drain(..).collect();
+        for reply in pending {
+            reply(Some("HomeNet".to_owned()));
+        }
+        assert!(probe.0.borrow().is_empty(), "looked up again after stop");
+    }
+
+    #[test]
+    fn metering_is_reread_when_the_network_changes_but_stays_available() {
+        let net = FakeNetProbe::default();
+        net.inner.borrow_mut().available = true;
+        let env = CountingEnvProbe::default();
+        let mut runtime = runtime_with_folders(1, &env);
+        runtime.mount_test(
+            NetworkWatcher::new(Box::new(net.clone())),
+            PowerWatcher::new(Box::new(FakePowerProbe::default())),
+            SuspendWatcher::new(Box::new(FakeSuspendProbe::default())),
+            None,
+        );
+        let before = env.metered_reads.get();
+        env.metered.set(true);
+        net.set(true);
+        assert!(env.metered_reads.get() > before, "metering not read again");
+    }
+
+    fn write_battery_status(root: &std::path::Path, status: &str) {
+        let battery = root.join("BAT0");
+        std::fs::create_dir_all(&battery).unwrap();
+        std::fs::write(battery.join("type"), "Battery\n").unwrap();
+        std::fs::write(battery.join("status"), format!("{status}\n")).unwrap();
+    }
+
+    /// A runtime that pauses on battery over a fake sysfs tree, started while
+    /// discharging.
+    fn runtime_on_battery(
+        root: &std::path::Path,
+        source: Rc<RefCell<FakeTimeoutSource>>,
+        suspend: &FakeSuspendProbe,
+    ) -> AccountRuntime {
+        write_battery_status(root, "Discharging");
+        let mut runtime = AccountRuntime::new(
+            sample_account(true),
+            NetworkConfig::default(),
+            source,
+            None,
+            true,
+        );
+        runtime.start_without_watchers();
+        runtime.mount_test(
+            online_network_watcher(),
+            PowerWatcher::new(Box::new(crate::core::power::SysfsPowerProbe::with_path(
+                root,
+            ))),
+            SuspendWatcher::new(Box::new(suspend.clone())),
+            None,
+        );
+        assert_eq!(runtime.state().snapshot().state, AppState::PausedBattery);
+        runtime
+    }
+
+    #[test]
+    fn plugging_in_is_noticed_without_a_power_signal() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = fake_source();
+        let mut runtime =
+            runtime_on_battery(dir.path(), source.clone(), &FakeSuspendProbe::default());
+        write_battery_status(dir.path(), "Charging");
+        let ids = source.borrow().ids();
+        for id in ids {
+            if source.borrow().has(id) {
+                crate::core::debounce::fire_timer(&source, id);
+            }
+        }
+        assert_ne!(runtime.state().snapshot().state, AppState::PausedBattery);
+        runtime.stop();
+        assert_eq!(source.borrow().pending(), 0, "the poll is cancelled");
+    }
+
+    #[test]
+    fn the_power_supply_is_reread_on_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let suspend = FakeSuspendProbe::default();
+        let runtime = runtime_on_battery(dir.path(), fake_source(), &suspend);
+        write_battery_status(dir.path(), "Charging");
+        suspend.fire_resume();
+        assert_ne!(runtime.state().snapshot().state, AppState::PausedBattery);
     }
 
     // ---- suspend watcher wiring -------------------------------------------

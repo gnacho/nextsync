@@ -1350,6 +1350,12 @@ impl MainWindow {
         }
     }
 
+    /// Hand the saved Wi-Fi allow list and quiet hours to the schedulers.
+    fn apply_saved_environment(&mut self) {
+        self.config = self.config_store.load().unwrap_or_default();
+        self.account_manager.apply_environment(&self.config);
+    }
+
     /// The user re-entered credentials for the active account (issue #72):
     /// refresh the runtime (the login name may have changed), lift the
     /// credential-rejection gate and reconcile immediately.
@@ -1717,6 +1723,14 @@ impl MainWindow {
                 Some(Rc::new(move || {
                     if let Some(main) = weak.upgrade() {
                         main.borrow_mut().reconfigure_active_account();
+                    }
+                }))
+            },
+            on_environment_changed: {
+                let weak = weak.clone();
+                Some(Rc::new(move || {
+                    if let Some(main) = weak.upgrade() {
+                        main.borrow_mut().apply_saved_environment();
                     }
                 }))
             },

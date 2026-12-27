@@ -81,6 +81,8 @@ pub struct SettingsCallbacks {
     /// Invoked after trigger/logging settings change (hot-reconfigures the
     /// account runtimes).
     pub on_reconfigure: Option<SettingsCallback>,
+    /// The Wi-Fi allow list or the quiet hours were saved.
+    pub on_environment_changed: Option<SettingsCallback>,
     /// Invoked after the user re-enters credentials ("Sign in again",
     /// issue #72): lifts the credential-rejection gate and reconciles.
     pub on_credentials_renewed: Option<SettingsCallback>,
@@ -156,7 +158,7 @@ impl SettingsView {
             &callbacks,
             host,
         );
-        let general = build_general_page(&config_store, &config.general);
+        let general = build_general_page(&config_store, &config.general, &callbacks);
         let (sync_groups, sync_advanced_groups) =
             sync_option_groups(&config_store, &account_id, &account, &callbacks, host);
         let synchronization = build_sync_page(sync_groups);
@@ -167,7 +169,7 @@ impl SettingsView {
             &account,
             &callbacks,
         );
-        let network = build_network_page(&config_store, &config.network);
+        let network = build_network_page(&config_store, &config.network, &callbacks);
         let advanced = build_advanced_page(&config_store, &config.logging, &callbacks);
 
         let stack = libadwaita::ViewStack::new();
@@ -378,7 +380,11 @@ fn account_connection_group(
 }
 
 /// General page: Startup and Notifications switches.
-fn build_general_page(store: &ConfigStore, general: &GeneralConfig) -> libadwaita::PreferencesPage {
+fn build_general_page(
+    store: &ConfigStore,
+    general: &GeneralConfig,
+    callbacks: &SettingsCallbacks,
+) -> libadwaita::PreferencesPage {
     let page = libadwaita::PreferencesPage::builder()
         .title(t("General"))
         .icon_name("preferences-system-symbolic")
@@ -563,6 +569,15 @@ fn build_general_page(store: &ConfigStore, general: &GeneralConfig) -> libadwait
 
     quiet_start.set_show_apply_button(true);
     quiet_end.set_show_apply_button(true);
+    // Connected after the handlers that save, so the file is already written.
+    quiet.connect_active_notify({
+        let changed = callbacks.on_environment_changed.clone();
+        move |_| invoke(&changed)
+    });
+    for row in [&quiet_start, &quiet_end] {
+        let changed = callbacks.on_environment_changed.clone();
+        row.connect_apply(move |_| invoke(&changed));
+    }
     let quiet_group = libadwaita::PreferencesGroup::builder()
         .title(t("Quiet Hours"))
         .build();
@@ -881,6 +896,7 @@ pub(crate) fn size_confirmation_group(store: &ConfigStore) -> libadwaita::Prefer
 fn build_network_page(
     store: &ConfigStore,
     network: &crate::storage::config::NetworkConfig,
+    callbacks: &SettingsCallbacks,
 ) -> libadwaita::PreferencesPage {
     let page = libadwaita::PreferencesPage::builder()
         .title(t("Network"))
@@ -919,6 +935,10 @@ fn build_network_page(
             save_network(&store, &impact_guard, &ssids_guard);
         });
     }
+    ssids.connect_apply({
+        let changed = callbacks.on_environment_changed.clone();
+        move |_| invoke(&changed)
+    });
 
     let wifi = libadwaita::PreferencesGroup::builder()
         .title(t("Wi-Fi"))
@@ -3101,6 +3121,82 @@ mod tests {
         let mut child = widget.first_child();
         while let Some(widget) = child {
             if let Some(row) = find_switch(&widget, title) {
+                return Some(row);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
+    #[test]
+    fn quiet_hours_are_announced_once_saved() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let announced = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let callbacks = SettingsCallbacks {
+                on_environment_changed: Some(std::rc::Rc::new({
+                    let announced = announced.clone();
+                    let store = store.clone();
+                    move || {
+                        let saved = store.load().unwrap().general.quiet_hours;
+                        announced.borrow_mut().push(saved.is_some());
+                    }
+                })),
+                ..SettingsCallbacks::default()
+            };
+            let general = GeneralConfig {
+                quiet_hours: Some(("22:00".to_owned(), "07:00".to_owned())),
+                ..GeneralConfig::default()
+            };
+            let page = build_general_page(&store, &general, &callbacks);
+            let row = find_switch(page.upcast_ref(), "Quiet hours")
+                .expect("the General page exposes the quiet-hours switch");
+            row.set_active(false);
+            assert_eq!(*announced.borrow(), vec![false]);
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn the_wifi_list_is_announced_once_saved() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let announced = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let callbacks = SettingsCallbacks {
+                on_environment_changed: Some(std::rc::Rc::new({
+                    let announced = announced.clone();
+                    let store = store.clone();
+                    move || {
+                        let saved = store.load().unwrap().network.allowed_ssids;
+                        announced.borrow_mut().push(saved);
+                    }
+                })),
+                ..SettingsCallbacks::default()
+            };
+            let network = crate::storage::config::NetworkConfig::default();
+            let page = build_network_page(&store, &network, &callbacks);
+            let row = find_entry(page.upcast_ref(), "Only sync on these Wi-Fi networks")
+                .expect("the Network page exposes the allow list");
+            row.set_text("HomeNet");
+            row.emit_by_name::<()>("apply", &[]);
+            assert_eq!(*announced.borrow(), vec![Some("HomeNet".to_owned())]);
+            reset_locale();
+        });
+    }
+
+    fn find_entry(widget: &gtk4::Widget, title: &str) -> Option<libadwaita::EntryRow> {
+        if let Some(row) = widget.downcast_ref::<libadwaita::EntryRow>() {
+            if row.title() == title {
+                return Some(row.clone());
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if let Some(row) = find_entry(&widget, title) {
                 return Some(row);
             }
             child = widget.next_sibling();
