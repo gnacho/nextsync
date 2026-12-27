@@ -15,7 +15,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 #[cfg(test)]
-#[allow(dead_code)]
 #[path = "../../crates/native-engine/tests/support/mod.rs"]
 mod fake_server;
 
