@@ -27,9 +27,43 @@ pub struct HttpOptions {
     pub timeout: Duration,
 }
 
+/// How long the server may take to answer once it has a whole upload: it still
+/// has to check it and store it.
+const UPLOAD_ANSWER: Duration = Duration::from_secs(5 * 60);
+/// A `MOVE` can be the assembly of a large chunked upload.
+const ASSEMBLY: Duration = Duration::from_secs(10 * 60);
+
 pub struct HttpClient {
     agent: ureq::Agent,
     auth: String,
+    timeout: Duration,
+}
+
+/// The body of a `GET`, with what is needed to trust it.
+pub struct Fetched {
+    pub reader: Box<dyn Read + Send>,
+    /// 206 when the server honoured the range, 200 when it sent the whole file.
+    pub status: u16,
+    etag: Option<String>,
+}
+
+impl Fetched {
+    /// Whether the server says these bytes belong to another version than
+    /// `expected`. Unknown on either side is not a difference.
+    pub fn is_other_version(&self, expected: Option<&str>) -> bool {
+        match (self.etag.as_deref(), expected) {
+            (Some(actual), Some(expected)) => bare_etag(actual) != bare_etag(expected),
+            _ => false,
+        }
+    }
+}
+
+/// The same version is written in several ways: quoted, marked as weak, or
+/// with the suffix Apache adds to a compressed answer.
+fn bare_etag(etag: &str) -> &str {
+    let etag = etag.trim();
+    let etag = etag.strip_prefix("W/").unwrap_or(etag).trim_matches('"');
+    etag.strip_suffix("-gzip").unwrap_or(etag)
 }
 
 impl HttpClient {
@@ -65,12 +99,48 @@ impl HttpClient {
             let p = ureq::Proxy::new(proxy).map_err(|e| Error::Config(format!("proxy: {e}")))?;
             cfg = cfg.proxy(Some(p));
         }
-        let agent = cfg.build().new_agent();
+        use ureq::unversioned::{resolver::DefaultResolver, transport::Connector};
+        let agent = ureq::Agent::with_parts(
+            cfg.build(),
+            ureq::unversioned::transport::DefaultConnector::new()
+                .chain(crate::idle::IdleLimit(opts.timeout)),
+            DefaultResolver::default(),
+        );
         let auth = format!(
             "Basic {}",
             base64_encode(format!("{}:{}", opts.username, opts.password).as_bytes())
         );
-        Ok(Self { agent, auth })
+        Ok(Self {
+            agent,
+            auth,
+            timeout: opts.timeout,
+        })
+    }
+
+    /// Listings and other short requests keep the limit on their total time. A
+    /// transfer takes as long as it needs while data keeps moving (#419).
+    fn send<S: ureq::AsSendBody>(
+        &self,
+        req: ureq::http::Request<S>,
+    ) -> Result<ureq::http::Response<ureq::Body>> {
+        let method = req.method().as_str().to_string();
+        let config = self.agent.configure_request(req);
+        let req = match method.as_str() {
+            "GET" => config
+                .timeout_global(None)
+                .timeout_connect(Some(self.timeout))
+                .build(),
+            "PUT" | "PATCH" => config
+                .timeout_global(None)
+                .timeout_connect(Some(self.timeout))
+                .timeout_recv_response(Some(UPLOAD_ANSWER.max(self.timeout)))
+                .build(),
+            "MOVE" => config
+                .timeout_global(Some(ASSEMBLY.max(self.timeout)))
+                .build(),
+            _ => config.build(),
+        };
+        self.agent.run(req).map_err(Error::from)
     }
 
     fn request(
@@ -92,7 +162,7 @@ impl HttpClient {
         let req = b
             .body(body.unwrap_or(&[]))
             .map_err(|e| Error::Config(format!("request: {e}")))?;
-        self.agent.run(req).map_err(Error::from)
+        self.send(req)
     }
 
     fn check(&self, resp: &ureq::http::Response<ureq::Body>, url: &str) -> Result<u16> {
@@ -149,27 +219,31 @@ impl HttpClient {
         Ok(Box::new(resp.into_body().into_reader()))
     }
 
-    /// GET that may resume: sends `Range: bytes=<offset>-` when `offset > 0`.
-    /// Returns the reader plus the status so the caller can tell 206 (resumed)
-    /// from 200 (server ignored the range and restarted).
     /// GET one byte range (`Range: bytes=start-end`). The status is returned
     /// untouched: 206 means the server honoured the range, 200 means it sent
     /// the whole file and the caller must fall back to a single stream
     /// (issue #272).
-    pub fn get_range(
-        &self,
-        url: &str,
-        start: u64,
-        end: u64,
-    ) -> Result<(Box<dyn Read + Send>, u16)> {
-        let range = format!("bytes={start}-{end}");
-        let resp = self.request("GET", url, &[("Range", range.as_str())], None)?;
-        let status = resp.status().as_u16();
-        self.check(&resp, url)?;
-        Ok((Box::new(resp.into_body().into_reader()), status))
+    pub fn get_range(&self, url: &str, start: u64, end: u64) -> Result<Fetched> {
+        self.fetch(url, &[("Range", &format!("bytes={start}-{end}"))])
     }
 
-    pub fn get_reader_from(&self, url: &str, offset: u64) -> Result<(Box<dyn Read + Send>, u16)> {
+    fn fetch(&self, url: &str, headers: &[(&str, &str)]) -> Result<Fetched> {
+        let resp = self.request("GET", url, headers, None)?;
+        let status = self.check(&resp, url)?;
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        Ok(Fetched {
+            reader: Box::new(resp.into_body().into_reader()),
+            status,
+            etag,
+        })
+    }
+
+    /// GET that may resume: sends `Range: bytes=<offset>-` when `offset > 0`.
+    pub fn get_reader_from(&self, url: &str, offset: u64) -> Result<Fetched> {
         let range;
         let headers: &[(&str, &str)] = if offset > 0 {
             range = format!("bytes={offset}-");
@@ -177,10 +251,7 @@ impl HttpClient {
         } else {
             &[]
         };
-        let resp = self.request("GET", url, headers, None)?;
-        let status = resp.status().as_u16();
-        self.check(&resp, url)?;
-        Ok((Box::new(resp.into_body().into_reader()), status))
+        self.fetch(url, headers)
     }
 
     pub fn put_file(
@@ -215,7 +286,7 @@ impl HttpClient {
         let req = b
             .body(&file)
             .map_err(|e| Error::Config(format!("body: {e}")))?;
-        let resp = self.agent.run(req).map_err(Error::from)?;
+        let resp = self.send(req)?;
         self.check(&resp, url)
     }
 
