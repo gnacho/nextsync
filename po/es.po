@@ -844,16 +844,16 @@ msgid "Keep Local"
 msgstr "Conservar la local"
 
 #: src/nextsync/ui/conflict_resolver.py:239
-msgid "Delete the conflicted copy, keep the working file."
-msgstr "Eliminar la copia en conflicto y conservar el archivo de trabajo."
+msgid "Keep your version, from the conflicted copy. The server version goes to the trash."
+msgstr "Conservar tu versión, la de la copia en conflicto. La versión del servidor va a la papelera."
 
 #: src/nextsync/ui/conflict_resolver.py:243
 msgid "Keep Remote"
 msgstr "Conservar la remota"
 
 #: src/nextsync/ui/conflict_resolver.py:244
-msgid "Replace the working file with the conflicted copy."
-msgstr "Reemplazar el archivo de trabajo con la copia en conflicto."
+msgid "Keep the server version. The conflicted copy, with your changes, goes to the trash."
+msgstr "Conservar la versión del servidor. La copia en conflicto, con tus cambios, va a la papelera."
 
 #: src/nextsync/ui/conflict_resolver.py:249
 msgid "Open in Files"
@@ -2664,11 +2664,11 @@ msgstr "Conservar la local en todo"
 msgid "Keep Remote for All"
 msgstr "Conservar la remota en todo"
 
-msgid "Keep the local version of all {count} conflicted copy(ies)? The conflicted copies are deleted."
-msgstr "¿Conservar la versión local de las {count} copias en conflicto? Las copias en conflicto se eliminan."
+msgid "Keep the local version of all {count} conflicted copy(ies)? The server versions go to the trash. If a file has several copies, only the newest one is kept."
+msgstr "¿Conservar la versión local de las {count} copias en conflicto? Las versiones del servidor van a la papelera. Si un archivo tiene varias copias, solo se conserva la más reciente."
 
-msgid "Keep the server version of all {count} conflicted copy(ies)? The working files are replaced."
-msgstr "¿Conservar la versión del servidor de las {count} copias en conflicto? Los archivos de trabajo se reemplazan."
+msgid "Keep the server version of all {count} conflicted copy(ies)? The conflicted copies, which hold your changes, go to the trash."
+msgstr "¿Conservar la versión del servidor de las {count} copias en conflicto? Las copias en conflicto, que contienen tus cambios, van a la papelera."
 
 msgid "Kept the local version of {count} file(s)"
 msgstr "Versión local conservada en {count} archivo(s)"
@@ -2829,3 +2829,9 @@ msgstr "Mantener las dos copias"
 #: src/ui/settings.rs
 msgid "Keep the newest"
 msgstr "Quedarse con la más reciente"
+
+msgid "Some conflicts could not be resolved. No file was permanently deleted."
+msgstr "No se han podido resolver algunos conflictos. No se ha borrado ningún archivo de forma permanente."
+
+msgid "Some files could not be moved to the trash. Nothing was deleted."
+msgstr "No se han podido mover algunos archivos a la papelera. No se ha borrado nada."
