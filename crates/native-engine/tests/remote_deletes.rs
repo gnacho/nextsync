@@ -196,106 +196,250 @@ struct ReadOnly(std::path::PathBuf);
 
 impl ReadOnly {
     fn new(path: std::path::PathBuf) -> Self {
-        set_mode(&path, 0o555);
+        set_mode(&path, 0o555).unwrap();
         Self(path)
     }
 }
 
 impl Drop for ReadOnly {
     fn drop(&mut self) {
-        set_mode(&self.0, 0o755);
+        let _ = set_mode(&self.0, 0o755);
     }
 }
 
-fn set_mode(path: &Path, mode: u32) {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+/// Something that gets in the way of a run. It is put there from inside the
+/// run, after the scan, and unlike permission bits it also stops root.
+enum Obstacle {
+    /// A file where a directory was: nothing below it can be reached.
+    FileForDirectory,
+    /// A directory with content where a file has to go.
+    DirectoryForFile,
+}
+
+struct Obstruct {
+    root: std::path::PathBuf,
+    at: &'static str,
+    obstacle: Obstacle,
+    /// Deleting this entry takes the obstacle away again, before the run ends.
+    until: Option<&'static str>,
+    placed: std::sync::atomic::AtomicBool,
+}
+
+impl Obstruct {
+    fn new(root: &Path, at: &'static str, obstacle: Obstacle) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            at,
+            obstacle,
+            until: None,
+            placed: Default::default(),
+        }
+    }
+
+    fn lift(&self) {
+        if !self.placed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let at = self.root.join(self.at);
+        match self.obstacle {
+            Obstacle::FileForDirectory => {
+                std::fs::remove_file(&at).unwrap();
+                std::fs::rename(self.root.join(".aside"), at).unwrap();
+            }
+            Obstacle::DirectoryForFile => std::fs::remove_dir_all(at).unwrap(),
+        }
+    }
+}
+
+impl ProgressSink for Obstruct {
+    fn event(&self, p: Progress) {
+        let placed = self.placed.load(std::sync::atomic::Ordering::SeqCst);
+        if p.action == "mkdir" && !placed {
+            let at = self.root.join(self.at);
+            match self.obstacle {
+                Obstacle::FileForDirectory => {
+                    std::fs::rename(&at, self.root.join(".aside")).unwrap();
+                    std::fs::write(at, "").unwrap();
+                }
+                Obstacle::DirectoryForFile => std::fs::create_dir_all(at.join("x")).unwrap(),
+            }
+            self.placed.store(true, std::sync::atomic::Ordering::SeqCst);
+        } else if p.action == "delete" && Some(p.path.as_str()) == self.until {
+            self.lift();
+        }
+    }
+}
+
+/// A run with `obstruct` in the way. The server gets a new folder first, whose
+/// creation here is what tells the obstacle to step in.
+fn obstructed(server: &Server, obstruct: &std::sync::Arc<Obstruct>) -> SyncSummary {
+    static FOLDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = FOLDERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    server.mkdir(&format!("fresh{n}"));
+    let summary = Engine::new(config(server, &obstruct.root))
+        .run(obstruct.as_ref(), &CancelToken::new())
+        .unwrap();
+    assert!(
+        obstruct.root.join(format!("fresh{n}")).exists(),
+        "the run did not reach the obstacle"
+    );
+    obstruct.lift();
+    summary
+}
+
+/// Makes the journal and the disk hold `rel` as synchronized, so that the next
+/// run deletes it.
+fn seed(root: &Path, rel: &str) {
+    write_local(root, rel, "seeded");
+    let meta = std::fs::metadata(root.join(rel)).unwrap();
+    let mtime = meta.modified().unwrap();
+    native_engine::StateDb::open(&root.join(".nextsync/state.db"))
+        .unwrap()
+        .upsert(&native_engine::DbEntry {
+            path: rel.to_string(),
+            is_dir: false,
+            size: meta.len(),
+            mtime: mtime
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64,
+            etag: "seeded".to_string(),
+            fileid: None,
+            inode: 0,
+        })
+        .unwrap();
 }
 
 #[test]
 fn a_local_deletion_that_fails_is_retried_and_not_uploaded_back() {
     let (server, root) = synced_docs(&["docs/a.txt", "docs/b.txt"]);
     let root = root.path();
-    let locked = ReadOnly::new(root.join("docs"));
+    let blocked = std::sync::Arc::new(Obstruct::new(root, "docs", Obstacle::FileForDirectory));
     server.remove("docs/a.txt");
 
     for _ in 0..3 {
-        let summary = sync(&server, root);
+        let summary = obstructed(&server, &blocked);
         assert_eq!(counts(&summary), (0, 0, 0, 1));
         assert!(!server.exists("docs/a.txt"));
     }
 
-    drop(locked);
     assert_eq!(counts(&sync(&server, root)), (0, 1, 0, 0));
     assert!(!root.join("docs/a.txt").exists());
 }
 
+/// `docs/locked.txt` is deleted right after the content of `docs/locked` and
+/// before the folders, so that is when the obstacle steps out.
+fn blocked_folder(root: &Path) -> std::sync::Arc<Obstruct> {
+    let mut blocked = Obstruct::new(root, "docs/locked", Obstacle::FileForDirectory);
+    blocked.until = Some("docs/locked.txt");
+    std::sync::Arc::new(blocked)
+}
+
 #[test]
 fn a_failed_deletion_inside_a_deleted_folder_does_not_bring_the_folder_back() {
-    let (server, root) = synced_docs(&["docs/locked/a.txt", "docs/b.txt"]);
+    let (server, root) = synced_docs(&["docs/locked/a.txt", "docs/locked.txt", "docs/b.txt"]);
     let root = root.path();
-    let locked = ReadOnly::new(root.join("docs/locked"));
+    let blocked = blocked_folder(root);
     server.remove("docs");
 
-    for _ in 0..3 {
-        let summary = sync(&server, root);
+    for run in 0..3 {
+        if run > 0 {
+            seed(root, "docs/locked.txt");
+        }
+        let summary = obstructed(&server, &blocked);
         assert_eq!(summary.errors, 1);
         assert_eq!(summary.uploaded, 0);
         assert!(!server.exists("docs"));
     }
 
-    // A new file next to the stuck one still reaches the server.
-    write_local(root, "docs/new.txt", "new");
     sync(&server, root);
-    sync(&server, root);
-    assert_eq!(server.read("docs/new.txt").as_deref(), Some("new"));
-    assert!(!server.exists("docs/locked/a.txt"));
-
-    drop(locked);
-    sync(&server, root);
-    assert!(!root.join("docs/locked").exists());
-    assert!(!server.exists("docs/locked"));
-    assert_eq!(read(root, "docs/new.txt").as_deref(), Some("new"));
+    assert!(!root.join("docs").exists());
+    assert!(!server.exists("docs"));
 }
 
-/// The file cannot be moved out of the old folder: the old folder must not
-/// come back on the server.
+#[test]
+fn a_new_file_next_to_a_failed_deletion_still_reaches_the_server() {
+    let (server, root) = synced_docs(&["docs/locked/a.txt", "docs/locked.txt"]);
+    let root = root.path();
+    let blocked = blocked_folder(root);
+    write_local(root, "docs/new.txt", "new");
+    server.remove("docs");
+    assert_eq!(obstructed(&server, &blocked).errors, 1);
+
+    seed(root, "docs/locked.txt");
+    obstructed(&server, &blocked);
+
+    assert_eq!(server.read("docs/new.txt").as_deref(), Some("new"));
+    assert!(!server.exists("docs/locked/a.txt"));
+}
+
+/// The file cannot be moved to its new place: the old folder must not come
+/// back on the server.
 #[test]
 fn a_move_that_fails_does_not_bring_the_old_folder_back() {
     let (server, root) = synced_tree(&["docs/a"]);
     let root = root.path();
+    let blocked = std::sync::Arc::new(Obstruct::new(root, "papers/a", Obstacle::DirectoryForFile));
     server.rename("docs", "papers");
-    let mode = |m| {
-        std::fs::set_permissions(root.join("docs"), std::fs::Permissions::from_mode(m)).unwrap()
-    };
-    mode(0o555);
-    let first = sync(&server, root);
-    let second = sync(&server, root);
+
+    let first = obstructed(&server, &blocked);
+    let second = obstructed(&server, &blocked);
     let back = server.exists("docs");
-    mode(0o755);
     sync(&server, root);
     sync(&server, root);
+
     assert_eq!((first.errors, second.errors), (1, 1));
     assert_eq!(server.read("papers/a").as_deref(), Some("synced"));
     assert_eq!(read(root, "papers/a").as_deref(), Some("synced"));
     assert!(!back, "the old folder was created on the server again");
 }
 
-/// Same, when it is the destination that cannot be written.
+/// Same, when it is the destination folder that cannot be used.
 #[test]
 fn a_move_blocked_at_the_destination_does_not_bring_the_old_folder_back() {
     let (server, root) = synced_tree(&["docs/a", "dst/k"]);
     let root = root.path();
+    let blocked = std::sync::Arc::new(Obstruct::new(root, "dst", Obstacle::FileForDirectory));
     server.rename("docs/a", "dst/a");
     server.remove("docs");
-    let mode =
-        |m| std::fs::set_permissions(root.join("dst"), std::fs::Permissions::from_mode(m)).unwrap();
-    mode(0o555);
-    sync(&server, root);
+
+    let first = obstructed(&server, &blocked);
     sync(&server, root);
     let back = server.exists("docs");
-    mode(0o755);
-    sync(&server, root);
+
+    assert_eq!(first.errors, 1);
     assert!(!back, "the old folder was created on the server again");
+}
+
+/// Permission bits are the only way to have the removal itself refused, and
+/// root ignores them.
+#[test]
+fn a_removal_refused_by_the_system_is_retried() {
+    let (server, root) = synced_docs(&["docs/a.txt"]);
+    let root = root.path();
+    let locked = ReadOnly::new(root.join("docs"));
+    if std::fs::write(root.join("docs/probe"), "").is_ok() {
+        use std::io::Write;
+        // Not `eprintln!`, which the test harness hides.
+        let _ = writeln!(
+            std::io::stderr(),
+            "skipped a_removal_refused_by_the_system_is_retried: permissions are not enforced"
+        );
+        return;
+    }
+    server.remove("docs/a.txt");
+
+    for _ in 0..2 {
+        assert_eq!(counts(&sync(&server, root)), (0, 0, 0, 1));
+        assert!(!server.exists("docs/a.txt"));
+    }
+
+    drop(locked);
+    assert_eq!(counts(&sync(&server, root)), (0, 1, 0, 0));
 }
 
 struct Events(std::sync::Mutex<Vec<String>>);
@@ -620,18 +764,18 @@ fn symlinks_are_kept_and_not_followed() {
 
 #[test]
 fn a_stuck_deletion_is_retried_and_always_reported() {
-    let (server, root) = synced_tree(&["docs/a", "docs/b"]);
+    let (server, root) = synced_tree(&["docs/sub/a", "docs/sub/b"]);
     let root = root.path();
-    std::fs::set_permissions(root.join("docs/a"), std::fs::Permissions::from_mode(0o444)).unwrap();
-    std::fs::set_permissions(root.join("docs"), std::fs::Permissions::from_mode(0o555)).unwrap();
-    server.remove("docs");
-    let runs: Vec<_> = (0..6).map(|_| sync(&server, root)).collect();
-    std::fs::set_permissions(root.join("docs"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    for s in &runs {
-        assert_eq!(s.exit, native_engine::ExitState::Failed);
-        assert_eq!(counts(s), (0, 0, 0, 2));
+    let blocked = std::sync::Arc::new(Obstruct::new(root, "docs/sub", Obstacle::FileForDirectory));
+    server.remove("docs/sub/a");
+    server.remove("docs/sub/b");
+
+    for _ in 0..6 {
+        let summary = obstructed(&server, &blocked);
+        assert_eq!(summary.exit, native_engine::ExitState::Failed);
+        assert_eq!(counts(&summary), (0, 0, 0, 2));
     }
-    assert!(!server.exists("docs"));
-    // Read-only file in a writable folder: deleted.
-    assert_eq!(counts(&sync(&server, root)), (0, 3, 0, 0));
+
+    assert!(!server.exists("docs/sub/a") && !server.exists("docs/sub/b"));
+    assert_eq!(counts(&sync(&server, root)), (0, 2, 0, 0));
 }
