@@ -357,6 +357,38 @@ pub fn reconcile(
     actions
 }
 
+/// Local deletions of `plan` that lose nothing: the server still lists the same
+/// file under another name and the local copy has no edit. Directories never
+/// qualify, because deleting one takes whatever it holds.
+pub(crate) fn deletes_of_renamed_files<'a>(
+    plan: &'a [Action],
+    local: &[LocalEntry],
+    remote: &[RemoteEntry],
+    db: &[DbEntry],
+) -> HashSet<&'a str> {
+    let loc: HashMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
+    let jr: HashMap<&str, &DbEntry> = db.iter().map(|e| (e.path.as_str(), e)).collect();
+    let mut listed: HashSet<&str> = remote
+        .iter()
+        .filter(|r| !r.is_dir && !in_state_folder(&r.path))
+        .filter_map(|r| r.fileid.as_deref())
+        .collect();
+    plan.iter()
+        .filter_map(|action| match action {
+            Action::DeleteLocal { rel } => Some(rel.as_str()),
+            _ => None,
+        })
+        .filter(|rel| {
+            let (Some(l), Some(j)) = (loc.get(rel), jr.get(rel)) else {
+                return false;
+            };
+            let untouched = !l.is_dir && !j.is_dir && l.size == j.size && l.mtime == j.mtime;
+            // Each listed file accounts for one deletion only.
+            untouched && j.fileid.as_deref().is_some_and(|id| listed.remove(id))
+        })
+        .collect()
+}
+
 /// Resolve a both-changed path under the configured policy.
 ///
 /// `None` means "the caller writes a conflicted copy" (the default and the
@@ -666,6 +698,48 @@ mod tests {
                 Action::DeleteLocal { rel: "old".into() },
             ]
         );
+    }
+
+    #[test]
+    fn only_untouched_files_still_on_the_server_count_as_renamed() {
+        let plan: Vec<Action> = [
+            "moved", "edited", "gone", "unknown", "twin", "dir", "hidden",
+        ]
+        .map(|rel| Action::DeleteLocal { rel: rel.into() })
+        .into();
+        let mut dir_row = db("dir", 0, 0, "e", Some("6"));
+        dir_row.is_dir = true;
+        let mut dir_new = rdir("dir2");
+        dir_new.fileid = Some("6".into());
+        let found = deletes_of_renamed_files(
+            &plan,
+            &[
+                loc("moved", 1, 1, 1),
+                loc("edited", 1, 2, 2),
+                loc("gone", 1, 1, 3),
+                loc("unknown", 1, 1, 4),
+                loc("twin", 1, 1, 5),
+                ldir("dir"),
+                loc("hidden", 1, 1, 7),
+            ],
+            &[
+                rem("moved2", "e", Some("1")),
+                rem("edited2", "e", Some("2")),
+                rem("unknown2", "e", None),
+                dir_new,
+                rem(".nextsync/hidden", "e", Some("7")),
+            ],
+            &[
+                db("moved", 1, 1, "e", Some("1")),
+                db("edited", 1, 1, "e", Some("2")),
+                db("gone", 1, 1, "e", Some("3")),
+                db("unknown", 1, 1, "e", None),
+                db("twin", 1, 1, "e", Some("1")),
+                dir_row,
+                db("hidden", 1, 1, "e", Some("7")),
+            ],
+        );
+        assert_eq!(found, HashSet::from(["moved"]));
     }
 
     #[test]

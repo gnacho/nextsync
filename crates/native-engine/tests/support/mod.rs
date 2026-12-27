@@ -17,7 +17,6 @@ pub const MODIFIED_EPOCH: i64 = 784_111_777;
 struct Node {
     content: Option<Vec<u8>>,
     etag: u64,
-    /// Survives edits and renames, like `oc:fileid`.
     id: u64,
 }
 
@@ -38,7 +37,6 @@ struct Hook {
 struct State {
     nodes: BTreeMap<String, Node>,
     clock: u64,
-    ids: u64,
     failures: Vec<Failure>,
     hooks: Vec<Hook>,
     log: Vec<String>,
@@ -65,17 +63,19 @@ impl State {
     }
 
     fn put(&mut self, path: &str, content: Option<Vec<u8>>) {
-        let id = self.nodes.get(path).map(|node| node.id).unwrap_or_else(|| {
-            self.ids += 1;
-            self.ids
-        });
-        let node = Node {
-            content,
-            etag: 0,
-            id,
-        };
-        self.nodes.insert(path.to_string(), node);
+        self.clock += 1;
+        let id = self.nodes.get(path).map_or(self.clock, |node| node.id);
+        let etag = 0;
+        self.nodes
+            .insert(path.to_string(), Node { content, etag, id });
         self.touch(path);
+    }
+
+    fn remove(&mut self, path: &str) {
+        let below = format!("{path}/");
+        self.nodes
+            .retain(|name, _| name != path && !name.starts_with(&below));
+        self.touch(&parent(path));
     }
 }
 
@@ -128,30 +128,39 @@ impl Server {
             .put(path, Some(content.as_bytes().to_vec()));
     }
 
-    pub fn read(&self, path: &str) -> Option<String> {
-        let state = self.state.lock().unwrap();
-        let content = state.nodes.get(path)?.content.clone()?;
-        Some(String::from_utf8(content).unwrap())
+    /// Delete a file or a whole collection, as another client would.
+    pub fn remove(&self, path: &str) {
+        self.state.lock().unwrap().remove(path);
     }
 
-    /// Rename a file or a whole directory, keeping ids and ETags.
+    /// Rename a file or a whole collection, keeping the file ids.
     pub fn rename(&self, from: &str, to: &str) {
         let mut state = self.state.lock().unwrap();
         let below = format!("{from}/");
-        let names: Vec<String> = state
+        let old: Vec<String> = state
             .nodes
             .keys()
             .filter(|name| *name == from || name.starts_with(&below))
             .cloned()
             .collect();
-        for name in names {
+        for name in old {
             let node = state.nodes.remove(&name).unwrap();
             state
                 .nodes
                 .insert(format!("{to}{}", &name[from.len()..]), node);
         }
         state.touch(&parent(from));
-        state.touch(&parent(to));
+        state.touch(to);
+    }
+
+    pub fn exists(&self, path: &str) -> bool {
+        self.state.lock().unwrap().nodes.contains_key(path)
+    }
+
+    pub fn read(&self, path: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let content = state.nodes.get(path)?.content.clone()?;
+        Some(String::from_utf8(content).unwrap())
     }
 
     pub fn etag(&self, path: &str) -> String {
@@ -292,10 +301,7 @@ fn respond(
                 return (404, Vec::new());
             }
             let deep = headers.get("depth").map(String::as_str) == Some("1");
-            let mut xml = String::from(
-                "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" \
-                 xmlns:oc=\"http://owncloud.org/ns\">",
-            );
+            let mut xml = String::from("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">");
             for (name, node) in &state.nodes {
                 let child = deep && !name.is_empty() && parent(name) == path;
                 if name != path && !child {
@@ -358,11 +364,7 @@ fn respond(
             (201, Vec::new())
         }
         "DELETE" => {
-            let below = format!("{path}/");
-            state
-                .nodes
-                .retain(|name, _| name != path && !name.starts_with(&below));
-            state.touch(&parent(path));
+            state.remove(path);
             (204, Vec::new())
         }
         _ => (405, Vec::new()),

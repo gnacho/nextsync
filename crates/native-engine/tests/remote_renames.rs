@@ -3,11 +3,18 @@
 
 mod support;
 
-use native_engine::{CancelToken, Engine, EngineConfig, NullSink, Provider, SyncSummary};
+use native_engine::{
+    CancelToken, Engine, EngineConfig, Error, NullSink, ProgressSink, Provider, SyncSummary,
+};
 use std::path::Path;
 use support::Server;
 
-fn sync(server: &Server, root: &Path) -> SyncSummary {
+/// The deletion guard stays on, as in the application.
+fn try_sync(
+    server: &Server,
+    root: &Path,
+    sink: &dyn ProgressSink,
+) -> native_engine::Result<SyncSummary> {
     let mut cfg = EngineConfig::new(
         Provider::Nextcloud,
         server.url.clone(),
@@ -17,10 +24,13 @@ fn sync(server: &Server, root: &Path) -> SyncSummary {
         "",
     );
     cfg.max_retries = 0;
-    cfg.delete_guard.enabled = false;
-    Engine::new(cfg)
-        .run(&NullSink, &CancelToken::new())
-        .unwrap()
+    Engine::new(cfg).run(sink, &CancelToken::new())
+}
+
+fn sync(server: &Server, root: &Path) -> SyncSummary {
+    let result = try_sync(server, root, &NullSink);
+    assert!(result.is_ok(), "the run was refused: {result:?}");
+    result.unwrap()
 }
 
 fn read(root: &Path, rel: &str) -> Option<String> {
@@ -48,6 +58,10 @@ fn copies(dir: &Path) -> Vec<(String, String)> {
 /// Upload what the last run left behind, then expect nothing else to do.
 fn assert_settles(server: &Server, root: &Path) {
     sync(server, root);
+    assert_idle(server, root);
+}
+
+fn assert_idle(server: &Server, root: &Path) {
     let last = sync(server, root);
     assert_eq!(
         (
@@ -194,4 +208,114 @@ fn a_remote_rename_keeps_a_file_created_during_the_run() {
     assert_eq!(read(root.path(), "draft.txt"), None);
     assert_settles(&server, root.path());
     assert_eq!(server.read(&kept[0].0).as_deref(), Some("just written"));
+}
+
+/// `dir` with ten files on the server, each with its own content.
+fn write_folder(server: &Server, dir: &str) {
+    server.mkdir(dir);
+    for n in 0..10 {
+        server.write(&format!("{dir}/f{n}.txt"), &format!("{dir} {n}"));
+    }
+}
+
+#[test]
+fn replacing_a_synchronized_folder_with_another_one_does_not_stop_the_sync() {
+    let server = Server::start();
+    write_folder(&server, "live");
+    write_folder(&server, "next");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    server.remove("live");
+    server.rename("next", "live");
+    let summary = sync(&server, root.path());
+
+    assert_eq!((summary.conflicts, summary.errors), (0, 0));
+    for n in 0..10 {
+        assert_eq!(
+            read(root.path(), &format!("live/f{n}.txt")),
+            Some(format!("next {n}"))
+        );
+    }
+    assert!(!root.path().join("next").exists());
+    assert_idle(&server, root.path());
+}
+
+#[test]
+fn a_large_folder_collision_does_not_stop_the_sync() {
+    let server = Server::start();
+    write_folder(&server, "old");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    for n in 0..10 {
+        write_local(root.path(), &format!("new/f{n}.txt"), &format!("mine {n}"));
+    }
+    server.rename("old", "new");
+    let summary = sync(&server, root.path());
+
+    assert_eq!((summary.conflicts, summary.errors), (10, 0));
+    let mut kept: Vec<String> = copies(&root.path().join("new"))
+        .into_iter()
+        .map(|(_, content)| content)
+        .collect();
+    kept.sort();
+    let mine: Vec<String> = (0..10).map(|n| format!("mine {n}")).collect();
+    assert_eq!(kept, mine);
+    for n in 0..10 {
+        assert_eq!(
+            read(root.path(), &format!("new/f{n}.txt")),
+            Some(format!("old {n}"))
+        );
+    }
+    assert_settles(&server, root.path());
+}
+
+#[test]
+fn a_mass_deletion_next_to_a_replaced_folder_is_still_refused() {
+    let server = Server::start();
+    for dir in ["live", "next", "gone"] {
+        write_folder(&server, dir);
+    }
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    server.remove("live");
+    server.rename("next", "live");
+    server.remove("gone");
+    let result = try_sync(&server, root.path(), &NullSink);
+
+    assert!(matches!(result, Err(Error::Safety(_))), "{result:?}");
+    for n in 0..10 {
+        for dir in ["live", "next", "gone"] {
+            assert_eq!(
+                read(root.path(), &format!("{dir}/f{n}.txt")),
+                Some(format!("{dir} {n}"))
+            );
+        }
+    }
+}
+
+#[test]
+fn local_edits_in_a_large_folder_collision_are_uploaded_not_deleted() {
+    let server = Server::start();
+    write_folder(&server, "old");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    for n in 0..10 {
+        write_local(root.path(), &format!("old/f{n}.txt"), &format!("edit {n}"));
+        write_local(root.path(), &format!("new/f{n}.txt"), &format!("mine {n}"));
+    }
+    server.rename("old", "new");
+    let summary = sync(&server, root.path());
+
+    assert_eq!((summary.deleted_local, summary.errors), (0, 0));
+    for n in 0..10 {
+        let edited = format!("old/f{n}.txt");
+        assert_eq!(read(root.path(), &edited), Some(format!("edit {n}")));
+        assert_eq!(server.read(&edited), Some(format!("edit {n}")));
+    }
+    assert_eq!(copies(&root.path().join("new")).len(), 10);
+    assert_settles(&server, root.path());
 }

@@ -3,7 +3,7 @@
 use crate::db::{DbEntry, StateDb};
 use crate::http::{percent_encode_path, HttpClient, HttpOptions, RemoteEntry};
 use crate::local::{scan_local, LocalEntry};
-use crate::reconcile::{reconcile, Action};
+use crate::reconcile::{deletes_of_renamed_files, reconcile, Action};
 use crate::{
     CancelToken, EngineConfig, Error, ExitState, Progress, ProgressSink, Provider, Result,
 };
@@ -402,7 +402,7 @@ impl Engine {
         }
 
         let total_actions = plan.iter().filter(|a| a.is_write()).count();
-        self.guard_deletes(&plan, &local, &db)?;
+        self.guard_deletes(&plan, &local, &remote, &db_entries, &db)?;
 
         let mut summary = SyncSummary {
             actions: plan.len(),
@@ -692,8 +692,24 @@ impl Engine {
         Ok(summary)
     }
 
-    fn guard_deletes(&self, plan: &[Action], local: &[LocalEntry], db: &StateDb) -> Result<()> {
-        check_delete_guard(&self.cfg.delete_guard, plan, local.len(), db.count()?)
+    /// The old name of a file that the server only renamed is not a loss, so it
+    /// does not count. Otherwise replacing a synchronized folder with another
+    /// one would be refused on every run.
+    fn guard_deletes(
+        &self,
+        plan: &[Action],
+        local: &[LocalEntry],
+        remote: &[RemoteEntry],
+        db_entries: &[DbEntry],
+        db: &StateDb,
+    ) -> Result<()> {
+        let renamed = deletes_of_renamed_files(plan, local, remote, db_entries);
+        let counted: Vec<Action> = plan
+            .iter()
+            .filter(|a| !(a.is_delete() && renamed.contains(a.rel())))
+            .cloned()
+            .collect();
+        check_delete_guard(&self.cfg.delete_guard, &counted, local.len(), db.count()?)
     }
 
     fn run_download(
