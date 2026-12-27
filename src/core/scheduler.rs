@@ -3204,6 +3204,35 @@ mod tests {
         assert_eq!(third.state().snapshot().state, AppState::IdleOk);
     }
 
+    /// Issue #371: not a credential problem, and over as soon as the other
+    /// folder leaves the configuration.
+    #[test]
+    fn a_folder_configured_twice_shows_an_error_and_retries_when_the_settings_change() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.configuration_changed();
+        assert_eq!(source.borrow().pending(), 0, "nothing to retry");
+        scheduler.request(Trigger::Startup);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::NetworkError);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::ConfiguredTwice);
+
+        let snapshot = scheduler.state().snapshot();
+        assert_eq!(snapshot.state, AppState::Error);
+        assert_eq!(
+            snapshot.message,
+            t("This local folder is configured twice. Remove one of them.")
+        );
+        assert!(!scheduler.auth_required());
+        assert!(!scheduler.keyring_locked());
+
+        scheduler.configuration_changed();
+        run_idle(&source);
+        assert_eq!(runner.0.borrow().start_calls, 3);
+        finish(&runner, SyncOutcome::Success);
+        assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
+    }
+
     fn drain(source: &Rc<RefCell<FakeTimeoutSource>>) {
         let ids = source.borrow().ids();
         for id in ids {
@@ -3452,35 +3481,6 @@ mod tests {
         );
     }
 
-    /// Issue #371: not a credential problem, and over as soon as the other
-    /// folder leaves the configuration.
-    #[test]
-    fn a_folder_configured_twice_shows_an_error_and_retries_when_the_settings_change() {
-        let (scheduler, source, runner) = make_scheduler(None);
-        scheduler.configuration_changed();
-        assert_eq!(source.borrow().pending(), 0, "nothing to retry");
-        scheduler.request(Trigger::Startup);
-        run_idle(&source);
-        finish(&runner, SyncOutcome::NetworkError);
-        run_idle(&source);
-        finish(&runner, SyncOutcome::ConfiguredTwice);
-
-        let snapshot = scheduler.state().snapshot();
-        assert_eq!(snapshot.state, AppState::Error);
-        assert_eq!(
-            snapshot.message,
-            t("This local folder is configured twice. Remove one of them.")
-        );
-        assert!(!scheduler.auth_required());
-        assert!(!scheduler.keyring_locked());
-
-        scheduler.configuration_changed();
-        run_idle(&source);
-        assert_eq!(runner.0.borrow().start_calls, 3);
-        finish(&runner, SyncOutcome::Success);
-        assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
-    }
-
     /// What happens to a scheduler while its engine runs or while it waits.
     #[derive(Clone, Copy, PartialEq)]
     enum Fate {
@@ -3583,5 +3583,141 @@ mod tests {
     #[test]
     fn dropped_waiter_passes_the_turn_to_the_next_folder() {
         assert_a_removed_waiter_passes_the_turn(Fate::Dropped);
+    }
+
+    /// A waiter whose Wi-Fi or quiet hours gate closed gives its turn to the
+    /// next folder, and still runs once the gate opens (#372 with #377).
+    fn assert_a_gated_waiter_passes_the_turn(
+        close: impl Fn(&Scheduler),
+        open: impl Fn(&Scheduler),
+    ) {
+        let permit = SyncPermit::try_new(1).unwrap();
+        let (busy, source_busy, runner_busy) = make_scheduler(Some(permit.clone()));
+        let (gated, source_gated, runner_gated) = make_scheduler(Some(permit.clone()));
+        let (third, source_third, runner_third) = make_scheduler(Some(permit.clone()));
+        busy.request(Trigger::Manual);
+        run_idle(&source_busy);
+        gated.request(Trigger::RemotePush);
+        drain_live(&source_gated);
+        third.request(Trigger::RemotePush);
+        drain_live(&source_third);
+        assert_eq!(permit.waiter_count(), 2);
+
+        close(&gated);
+        finish(&runner_busy, SyncOutcome::Success);
+        drain_live(&source_gated);
+        assert_eq!(runner_gated.0.borrow().start_calls, 0);
+        assert_eq!(gated.state().snapshot().state, AppState::Offline);
+        drain_live(&source_third);
+        assert_eq!(runner_third.0.borrow().start_calls, 1, "the turn was lost");
+
+        open(&gated);
+        drain_live(&source_gated);
+        assert_eq!(runner_gated.0.borrow().start_calls, 0, "one at a time");
+        finish(&runner_third, SyncOutcome::Success);
+        drain_live(&source_gated);
+        assert_eq!(runner_gated.0.borrow().start_calls, 1);
+        finish(&runner_gated, SyncOutcome::Success);
+        assert!(permit.available());
+        assert_eq!(permit.waiter_count(), 0);
+    }
+
+    #[test]
+    fn a_waiter_held_by_the_wifi_list_passes_the_turn() {
+        assert_a_gated_waiter_passes_the_turn(
+            |s| s.set_allowed_ssids(vec!["HomeNet".to_owned()]),
+            |s| s.set_active_ssid(Some("HomeNet".to_owned())),
+        );
+    }
+
+    #[test]
+    fn a_waiter_held_by_quiet_hours_passes_the_turn() {
+        assert_a_gated_waiter_passes_the_turn(
+            |s| s.set_quiet_hours(around_now()),
+            |s| s.set_quiet_hours(None),
+        );
+    }
+
+    /// A run leaves work for another one while the gate closes: that work
+    /// waits for the gate, and is done once it opens (#411 with #377).
+    fn assert_work_left_by_a_run_survives_the_gate(
+        close: impl Fn(&Scheduler),
+        open: impl Fn(&Scheduler),
+    ) {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_remote_push_ready(true);
+        scheduler.request(Trigger::RemotePush);
+        drain_live(&source);
+        assert_eq!(runner.0.borrow().start_calls, 1);
+
+        close(&scheduler);
+        runner.0.borrow_mut().another_sync_needed = true;
+        finish(&runner, SyncOutcome::Success);
+        drain_live(&source); // cooldown
+        drain_live(&source); // start, if anything armed it
+        assert_eq!(runner.0.borrow().start_calls, 1, "the gate is closed");
+        assert!(scheduler.queue_contains(Trigger::Retry));
+
+        open(&scheduler);
+        drain_live(&source); // end of the window, or start
+        drain_live(&source);
+        assert_eq!(runner.0.borrow().start_calls, 2);
+        assert!(runner.0.borrow().reasons[1].contains(&Trigger::Retry));
+        finish(&runner, SyncOutcome::Success);
+        drain_live(&source); // cooldown
+        assert_eq!(source.borrow().pending(), 0);
+        assert_eq!(runner.0.borrow().start_calls, 2);
+    }
+
+    #[test]
+    fn work_left_by_a_run_waits_for_an_allowed_wifi() {
+        assert_work_left_by_a_run_survives_the_gate(
+            |s| s.set_allowed_ssids(vec!["HomeNet".to_owned()]),
+            |s| s.set_active_ssid(Some("HomeNet".to_owned())),
+        );
+    }
+
+    #[test]
+    fn work_left_by_a_run_waits_for_the_end_of_quiet_hours() {
+        assert_work_left_by_a_run_survives_the_gate(
+            |s| s.set_quiet_hours(around_now()),
+            // The window is over by the time the timer fires.
+            |s| s.inner.borrow_mut().quiet_hours = None,
+        );
+    }
+
+    /// A folder with a file the server refuses fails on every run (#416). It
+    /// still passes the turn on (#372) and waits for its Wi-Fi (#377).
+    #[test]
+    fn a_folder_that_fails_every_time_passes_the_turn_and_waits_for_the_gate() {
+        let permit = SyncPermit::try_new(1).unwrap();
+        let (failing, source_failing, runner_failing) = make_scheduler(Some(permit.clone()));
+        let (other, source_other, runner_other) = make_scheduler(Some(permit.clone()));
+        for n in 1..=8 {
+            failing.request(Trigger::RemotePush);
+            drain_live(&source_failing);
+            assert_eq!(runner_failing.0.borrow().start_calls, n);
+            other.request(Trigger::RemotePush);
+            drain_live(&source_other);
+            assert_eq!(permit.waiter_count(), 1);
+
+            finish(&runner_failing, SyncOutcome::Failed);
+            assert_eq!(failing.state().snapshot().state, AppState::Error);
+            drain_live(&source_failing); // cooldown
+            assert_eq!(source_failing.borrow().pending(), 0, "no retry of its own");
+            drain_live(&source_other);
+            assert_eq!(runner_other.0.borrow().start_calls, n);
+            finish(&runner_other, SyncOutcome::Success);
+            drain_live(&source_other); // cooldown
+        }
+
+        failing.set_allowed_ssids(vec!["HomeNet".to_owned()]);
+        failing.request(Trigger::RemotePush);
+        drain_live(&source_failing);
+        assert_eq!(runner_failing.0.borrow().start_calls, 8);
+        assert_eq!(failing.state().snapshot().state, AppState::Offline);
+        failing.set_active_ssid(Some("HomeNet".to_owned()));
+        drain_live(&source_failing);
+        assert_eq!(runner_failing.0.borrow().start_calls, 9);
     }
 }

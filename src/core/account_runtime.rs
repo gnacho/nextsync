@@ -2355,6 +2355,49 @@ mod tests {
         assert_ne!(runtime.state().snapshot().state, AppState::PausedBattery);
     }
 
+    /// Resuming on the charger does both: the battery pause ends with a sync
+    /// queued, and push reconnects (#376 with #377).
+    #[test]
+    fn resuming_on_the_charger_syncs_and_reconnects_push() {
+        use std::time::Instant;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let sockets = RefCell::new(Vec::new());
+        let next_attempt = || {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(15) {
+                if let Ok((socket, _)) = listener.accept() {
+                    sockets.borrow_mut().push(socket);
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
+        };
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let dir = tempfile::tempdir().unwrap();
+                let suspend = FakeSuspendProbe::default();
+                let mut runtime = runtime_on_battery(dir.path(), fake_source(), &suspend);
+                runtime.account.provider = Provider::Nextcloud;
+                let client = runtime.default_push_for_test().expect("push client");
+                runtime.targets.borrow_mut().push = Some(client.clone());
+                client.configure(&url, "alice", "secret", true);
+                assert!(next_attempt(), "first attempt");
+
+                write_battery_status(dir.path(), "Charging");
+                suspend.fire_resume();
+
+                assert!(next_attempt(), "push must reconnect after resume");
+                let scheduler = runtime.folders().values().next().unwrap().scheduler();
+                assert!(!scheduler.battery_paused());
+                assert!(scheduler.queue_contains(Trigger::Resume));
+                client.disconnect(false);
+            })
+            .expect("test context");
+    }
+
     // ---- suspend watcher wiring -------------------------------------------
 
     #[test]

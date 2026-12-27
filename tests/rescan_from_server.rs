@@ -1126,3 +1126,129 @@ fn a_missing_folder_keeps_the_folder_blocked() {
         |root| std::fs::remove_dir_all(root).unwrap(),
     );
 }
+
+/// A folder the server deleted and that stays for its ignored files is not
+/// created again by a rescan (#370 with #411), whether it is still on disk or
+/// went missing with the rest.
+fn a_kept_folder_after_a_rescan(gone: bool) {
+    with_context(|context| {
+        let folder = Fixture::new(context, Provider::Nextcloud);
+        let marks = || {
+            native_engine::StateDb::open(&folder.path(".nextsync/state.db"))
+                .unwrap()
+                .kept_dirs()
+                .unwrap()
+        };
+        folder.server.mkdir("docs/extra");
+        folder.server.write("docs/extra/a.txt", "a");
+        folder.sync();
+        std::fs::write(folder.path("extra/.notes"), "hidden").unwrap();
+        folder.server.remove("docs/extra");
+        folder.sync();
+        assert!(!folder.path("extra/a.txt").exists());
+        assert_eq!(marks().len(), 1);
+        folder.server.take_log();
+
+        folder.lose(12);
+        if gone {
+            std::fs::remove_dir_all(folder.path("extra")).unwrap();
+        }
+        folder.alert();
+        folder.rescan();
+        folder.sync();
+
+        assert_eq!(folder.deletes(), 0);
+        assert_eq!(
+            (folder.present_locally(), folder.present_remotely()),
+            (FILES, FILES)
+        );
+        assert!(!folder.server.exists("docs/extra"));
+        assert_eq!(folder.path("extra/.notes").exists(), !gone);
+        assert_eq!(marks().len(), usize::from(!gone), "stale mark");
+
+        // The mark does not get in the way when the folder comes back.
+        folder.server.mkdir("docs/extra");
+        folder.server.write("docs/extra/b.txt", "b");
+        folder.sync();
+        assert_eq!(
+            std::fs::read_to_string(folder.path("extra/b.txt")).unwrap(),
+            "b"
+        );
+        assert!(marks().is_empty());
+    });
+}
+
+#[test]
+fn a_rescan_does_not_create_a_kept_folder_again() {
+    a_kept_folder_after_a_rescan(false);
+}
+
+#[test]
+fn a_rescan_after_losing_a_kept_folder_leaves_no_mark() {
+    a_kept_folder_after_a_rescan(true);
+}
+
+/// While no run ends well after a rescan the journal is the baseline. A folder
+/// the server deletes meanwhile is not a loss, and what it keeps still gets its
+/// extra run (#370 with #411).
+#[test]
+fn a_folder_deleted_on_the_server_is_not_a_loss_after_a_rescan() {
+    with_context(|context| {
+        let folder = after_a_failed_rescan(context, 13);
+        folder.server.mkdir("docs/extra");
+        for n in 0..15 {
+            folder
+                .server
+                .write(&format!("docs/extra/x{n}.txt"), &format!("extra {n}"));
+        }
+        for _ in 0..3 {
+            folder.sync();
+        }
+        std::fs::write(folder.path("extra/x0.txt"), "edited here").unwrap();
+        folder.server.remove("docs/extra");
+        folder.server.take_log();
+        let before = folder.runs.get();
+
+        assert_eq!(folder.answer(), (false, 0));
+        assert!(!folder.path("extra/x1.txt").exists());
+        folder.pump("the extra run", || {
+            folder.scheduler.delete_alert().is_some() || folder.runs.get() > before + 1
+        });
+
+        assert!(folder.scheduler.delete_alert().is_none());
+        assert_eq!(
+            folder.on_server("extra/x0.txt").as_deref(),
+            Some("edited here")
+        );
+        assert_eq!(folder.answer(), (false, 0));
+        folder.remove(50..62);
+        assert_eq!(folder.answer(), (true, 0), "real losses are still asked");
+    });
+}
+
+/// The same for files the server renames to names that are taken here (#370
+/// with #417).
+#[test]
+fn renames_to_taken_names_are_not_losses_after_a_rescan() {
+    with_context(|context| {
+        let folder = after_a_failed_rescan(context, 13);
+        let taken = |n| format!("taken{n}.txt");
+        for n in 50..62 {
+            std::fs::write(folder.path(&taken(n)), format!("mine {n}")).unwrap();
+            folder
+                .server
+                .rename(&format!("docs/{}", name(n)), &format!("docs/{}", taken(n)));
+        }
+
+        assert_eq!(folder.answer(), (false, 0));
+        assert_eq!(folder.conflicts(), 12);
+        for n in 50..62 {
+            assert!(!folder.path(&name(n)).exists());
+            let content = std::fs::read_to_string(folder.path(&taken(n))).unwrap();
+            assert_eq!(content, format!("data {n}"));
+        }
+        assert_eq!(folder.answer(), (false, 0));
+        (50..62).for_each(|n| std::fs::remove_file(folder.path(&taken(n))).unwrap());
+        assert_eq!(folder.answer(), (true, 0), "real losses are still asked");
+    });
+}
