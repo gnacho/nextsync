@@ -13,7 +13,9 @@
 //! [`Trigger::NetworkRestored`]: crate::core::triggers::Trigger::NetworkRestored
 
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gio::prelude::*;
 
@@ -66,23 +68,43 @@ fn unescape_terse(value: &str) -> String {
     plain
 }
 
-/// Ask NetworkManager for the active Wi-Fi network, from the list it already
-/// has: a rescan can take seconds.
-fn query_active_ssid() -> Option<String> {
-    let output = std::process::Command::new("nmcli")
-        .args([
-            "-t",
-            "-f",
-            "IN-USE,SSID",
-            "dev",
-            "wifi",
-            "list",
-            "--rescan",
-            "no",
-        ])
-        .output()
-        .ok()?;
-    parse_active_ssid(&String::from_utf8_lossy(&output.stdout))
+/// The list NetworkManager already has: a rescan can take seconds.
+const SSID_COMMAND: [&str; 9] = [
+    "nmcli",
+    "-t",
+    "-f",
+    "IN-USE,SSID",
+    "dev",
+    "wifi",
+    "list",
+    "--rescan",
+    "no",
+];
+
+/// Longest wait for `nmcli`, which normally answers well within a second.
+const SSID_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn spawn_lookup(command: &[&str]) -> Option<gio::Subprocess> {
+    let argv: Vec<&OsStr> = command.iter().map(OsStr::new).collect();
+    let flags = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE;
+    gio::Subprocess::newv(&argv, flags).ok()
+}
+
+/// Read the network name from a running lookup, killing it after `timeout`.
+async fn read_ssid(process: gio::Subprocess, timeout: Duration) -> Option<String> {
+    match glib::future_with_timeout(timeout, process.communicate_future(None)).await {
+        Ok(output) => parse_active_ssid(&String::from_utf8_lossy(&output.ok()?.0?)),
+        Err(_) => {
+            // GLib reaps the child by itself, so this leaves no zombie.
+            process.force_exit();
+            None
+        }
+    }
+}
+
+/// Ask NetworkManager for the active Wi-Fi network without blocking a thread.
+async fn query_active_ssid() -> Option<String> {
+    read_ssid(spawn_lookup(&SSID_COMMAND)?, SSID_LOOKUP_TIMEOUT).await
 }
 
 /// Parse the raw `network.allowed_ssids` config value (comma separated).
@@ -131,13 +153,12 @@ impl NetworkProbe for GioNetworkProbe {
     fn wifi_ssid(&self) -> Option<String> {
         // GLib exposes availability and metering but not the network name;
         // NetworkManager is the source of truth on Linux desktops.
-        query_active_ssid()
+        glib::MainContext::new().block_on(query_active_ssid())
     }
 
     fn request_wifi_ssid(&self, reply: Box<dyn FnOnce(Option<String>)>) {
-        let lookup = gio::spawn_blocking(query_active_ssid);
         glib::spawn_future_local(async move {
-            reply(lookup.await.ok().flatten());
+            reply(query_active_ssid().await);
         });
     }
 
@@ -405,5 +426,25 @@ mod tests {
         );
         assert!(parse_allowed_ssids("").is_empty());
         assert!(parse_allowed_ssids(" , ").is_empty());
+    }
+
+    fn read(command: &[&str], timeout: Duration) -> (gio::Subprocess, Option<String>) {
+        let process = spawn_lookup(command).unwrap();
+        let ssid = glib::MainContext::new().block_on(read_ssid(process.clone(), timeout));
+        process.wait(gio::Cancellable::NONE).unwrap();
+        (process, ssid)
+    }
+
+    #[test]
+    fn a_lookup_reads_the_name_from_the_command_output() {
+        let (_, ssid) = read(&["printf", " :Other\n*:HomeNet\n"], Duration::from_secs(60));
+        assert_eq!(ssid.as_deref(), Some("HomeNet"));
+    }
+
+    #[test]
+    fn a_lookup_that_hangs_is_killed_and_has_no_name() {
+        let (process, ssid) = read(&["sleep", "20"], Duration::from_millis(50));
+        assert_eq!(ssid, None);
+        assert!(process.has_signaled(), "the command was left running");
     }
 }
