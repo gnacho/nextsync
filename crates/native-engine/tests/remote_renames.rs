@@ -8,7 +8,7 @@ use native_engine::{
     Provider, SyncSummary,
 };
 use std::path::Path;
-use support::Server;
+use support::{Pace, Server};
 
 /// The deletion guard stays on, as in the application.
 fn try_sync(
@@ -25,6 +25,10 @@ fn try_sync_until(
     sink: &dyn ProgressSink,
     cancel: &CancelToken,
 ) -> native_engine::Result<SyncSummary> {
+    Engine::new(config(server, root)).run(sink, cancel)
+}
+
+fn config(server: &Server, root: &Path) -> EngineConfig {
     let mut cfg = EngineConfig::new(
         Provider::Nextcloud,
         server.url.clone(),
@@ -34,7 +38,7 @@ fn try_sync_until(
         "",
     );
     cfg.max_retries = 0;
-    Engine::new(cfg).run(sink, cancel)
+    cfg
 }
 
 fn sync(server: &Server, root: &Path) -> SyncSummary {
@@ -566,4 +570,78 @@ fn files_moved_into_a_deleted_folder_do_not_excuse_the_old_ones() {
     assert!(matches!(result, Err(Error::Safety(_))), "{result:?}");
     assert_eq!(read(root.path(), "a/f0.txt").as_deref(), Some("a 0"));
     assert_eq!(server.read("b/f0.txt").as_deref(), Some("a 0"));
+}
+
+/// After repeated refusals the download is skipped for a while (#416). The
+/// local file stays in its copy, and the new name arrives after the wait.
+#[test]
+fn a_skipped_download_of_the_new_name_arrives_after_the_wait() {
+    let server = Server::start();
+    server.write("draft.txt", "draft");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    write_local(root.path(), "final.txt", "my own text");
+    server.rename("draft.txt", "final.txt");
+    // The first failure belongs to the conflict and does not count.
+    server.fail("GET", "final.txt", 400, 4);
+    for _ in 0..4 {
+        assert_eq!(sync(&server, root.path()).errors, 1);
+    }
+    server.take_log();
+    assert_eq!(sync(&server, root.path()).errors, 1);
+    let log = server.take_log();
+    assert!(!log.iter().any(|line| line.starts_with("GET")), "{log:?}");
+    assert_eq!(server.read("final.txt").as_deref(), Some("draft"));
+    assert_eq!(copies(root.path())[0].1, "my own text");
+
+    rusqlite::Connection::open(root.path().join(".nextsync/state.db"))
+        .unwrap()
+        .execute("UPDATE failures SET at = at - 3601", [])
+        .unwrap();
+    assert_eq!(sync(&server, root.path()).downloaded, 1);
+    assert_eq!(read(root.path(), "final.txt").as_deref(), Some("draft"));
+    let kept = copies(root.path());
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].1, "my own text");
+    assert_settles(&server, root.path());
+}
+
+/// A download cut halfway leaves a part (#419). Going on with it must not take
+/// a file created at the new name in between.
+#[test]
+fn a_resumed_download_keeps_a_file_created_at_the_new_name() {
+    let server = Server::start();
+    server.write("draft.txt", "0123456789");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    write_local(root.path(), "final.txt", "first");
+    server.rename("draft.txt", "final.txt");
+    server.pace(Some(Pace {
+        piece: 4,
+        gap: std::time::Duration::ZERO,
+        silent_after: Some(4),
+    }));
+    let mut cfg = config(&server, root.path());
+    cfg.timeout = std::time::Duration::from_secs(1);
+    let cut = Engine::new(cfg)
+        .run(&NullSink, &CancelToken::new())
+        .unwrap();
+    assert_eq!(cut.errors, 1);
+    assert_eq!(read(root.path(), "final.txt.part").as_deref(), Some("0123"));
+
+    write_local(root.path(), "final.txt", "second");
+    server.pace(None);
+    assert_eq!(sync(&server, root.path()).conflicts, 1);
+
+    assert_eq!(
+        read(root.path(), "final.txt").as_deref(),
+        Some("0123456789")
+    );
+    let mut kept: Vec<String> = copies(root.path()).into_iter().map(|c| c.1).collect();
+    kept.sort();
+    assert_eq!(kept, ["first", "second"]);
+    assert!(!root.path().join("final.txt.part").exists());
+    assert_settles(&server, root.path());
 }
