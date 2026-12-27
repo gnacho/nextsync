@@ -12,6 +12,7 @@ use std::time::Duration;
 pub mod db;
 pub mod engine;
 pub mod http;
+mod idle;
 pub mod local;
 pub mod reconcile;
 pub mod transfer;
@@ -97,6 +98,8 @@ pub struct EngineConfig {
     /// How both-changed paths are resolved.
     pub conflict_policy: ConflictPolicy,
     pub dry_run: bool,
+    /// How long a listing or another short request may take in total, and how
+    /// long a file transfer may go without receiving or sending anything.
     pub timeout: Duration,
     /// Files at or above this size use chunked upload (Nextcloud chunked v2,
     /// OpenCloud TUS).
