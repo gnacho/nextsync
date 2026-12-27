@@ -11,10 +11,34 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-/// Consecutive failed runs after which a path is skipped until its signature
-/// changes. The official engine uses three (nc-desktop
+/// Consecutive failed runs after which a path is skipped for a while, or until
+/// its signature changes. The official engine uses three (nc-desktop
 /// `src/libsync/syncengine.cpp`, `checkErrorBlacklisting`).
 pub const BLACKLIST_AFTER: u32 = 3;
+
+/// Seconds a path is left alone after `attempts` failed runs: an hour at
+/// first, twice as long after each new failure, a day at most (#416).
+pub fn blacklist_seconds(attempts: u32) -> i64 {
+    match attempts.checked_sub(BLACKLIST_AFTER) {
+        None => 0,
+        Some(extra) => (3600i64 << extra.min(5)).min(24 * 3600),
+    }
+}
+
+/// The signature to journal a failure with. Empty, so that it does not count,
+/// when the server or the connection may simply work again next time (#416).
+fn failure_signature(
+    error: &Error,
+    action: &Action,
+    local: &BTreeMap<&str, &LocalEntry>,
+    remote: &BTreeMap<&str, &RemoteEntry>,
+) -> String {
+    if crate::transfer::retryable(error) {
+        String::new()
+    } else {
+        signature_for(action, local, remote)
+    }
+}
 
 /// Only files may be moved aside for a conflict. A directory carries a whole
 /// tree: renaming it makes the next pass delete the remote collection.
@@ -94,7 +118,8 @@ pub fn check_delete_guard(
 }
 
 /// Drops transfers that already failed [`BLACKLIST_AFTER`] runs in a row with
-/// the same signature. Returns the filtered plan and how many entries went.
+/// the same signature, until [`blacklist_seconds`] have gone by. Returns the
+/// filtered plan and how many entries went.
 pub fn filter_blacklisted(
     plan: Vec<Action>,
     local: &BTreeMap<&str, &LocalEntry>,
@@ -102,6 +127,7 @@ pub fn filter_blacklisted(
     db: &StateDb,
 ) -> (Vec<Action>, usize) {
     let mut skipped = 0usize;
+    let now = crate::http::now_epoch();
     let kept = plan
         .into_iter()
         .filter(|action| {
@@ -109,8 +135,9 @@ pub fn filter_blacklisted(
             if signature.is_empty() {
                 return true;
             }
-            match db.failure_attempts(action.rel(), &signature) {
-                Ok(attempts) if attempts >= BLACKLIST_AFTER => {
+            match db.failure(action.rel(), &signature) {
+                // A clock set back must not extend the wait, hence `abs`.
+                Ok(Some((attempts, at))) if (now - at).abs() < blacklist_seconds(attempts) => {
                     log::debug!("{}: blacklisted after {attempts} failures", action.rel());
                     skipped += 1;
                     false
@@ -431,12 +458,12 @@ impl Engine {
             eprintln!("{held_back} uploads held back until their directory can be listed");
         }
         // A transfer that already failed three runs in a row with the same
-        // signature is left alone until the file changes. Without this, one
-        // unreadable file burns a slot and a retry budget on every single run
+        // signature is left alone for a while. Without this, one unreadable
+        // file burns a slot and a retry budget on every single run
         // (nc-desktop src/libsync/syncengine.cpp, checkErrorBlacklisting).
         let (plan, blacklisted) = filter_blacklisted(plan, &loc, &rem, &db);
         if blacklisted > 0 {
-            log::warn!("{blacklisted} entries skipped: blacklisted after repeated failures");
+            eprintln!("{blacklisted} files skipped for now after repeated failures");
         }
 
         let total_actions = plan.iter().filter(|a| a.is_write()).count();
@@ -444,7 +471,8 @@ impl Engine {
 
         let mut summary = SyncSummary {
             actions: plan.len(),
-            errors: unlisted.len() as u32,
+            // A run that leaves files behind must not look clean.
+            errors: (unlisted.len() + blacklisted) as u32,
             ..Default::default()
         };
 
@@ -586,7 +614,7 @@ impl Engine {
                                 if let Ok(mut paths) = failed_paths.lock() {
                                     paths.push((
                                         action.rel().to_string(),
-                                        signature_for(action, &loc, &rem),
+                                        failure_signature(&e, action, &loc, &rem),
                                         e.to_string(),
                                     ));
                                 }
@@ -670,7 +698,7 @@ impl Engine {
                                 if let Ok(mut paths) = failed_paths.lock() {
                                     paths.push((
                                         action.rel().to_string(),
-                                        signature_for(action, &loc, &rem),
+                                        failure_signature(&e, action, &loc, &rem),
                                         e.to_string(),
                                     ));
                                 }

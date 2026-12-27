@@ -82,15 +82,13 @@ pub fn download(
     let tmp = temp_path(dest);
     let mut reporter = ProgressReporter::new(sink, "download", path, total);
     let mut last_err = None;
+    let mut in_ranges = multipart_streams > 1 && total >= multipart_threshold;
     for attempt in 0..=max_retries {
         if cancel.is_cancelled() {
             discard_part(&tmp);
             return Err(Error::Cancelled);
         }
-        let outcome = if multipart_streams > 1
-            && total >= multipart_threshold
-            && ranges_supported(client, url)
-        {
+        let outcome = if in_ranges && ranges_supported(client, url) {
             try_download_ranges(
                 client,
                 url,
@@ -129,8 +127,18 @@ pub fn download(
                 return Ok(());
             }
             Err(e) => {
-                discard_part(&tmp);
-                let retry = retryable(&e);
+                // The bytes that arrived are good: the next attempt, in this
+                // run or in a later one, goes on from there (#419). After any
+                // other error they are useless.
+                let mut retry = retryable(&e);
+                if !retry {
+                    discard_part(&tmp);
+                }
+                if matches!(e, Error::Http { status: 412, .. }) {
+                    // Ranges of two versions: only one stream gets just one.
+                    in_ranges = false;
+                    retry = true;
+                }
                 last_err = Some(e);
                 if !retry || attempt == max_retries {
                     break;
@@ -144,7 +152,7 @@ pub fn download(
 
 /// Whether the server honours byte ranges (issue #272).
 fn ranges_supported(client: &HttpClient, url: &str) -> bool {
-    matches!(client.get_range(url, 0, 0), Ok((_, 206)))
+    matches!(client.get_range(url, 0, 0), Ok(probe) if probe.status == 206)
 }
 
 /// Download `url` as parallel byte ranges into `tmp`, skipping the ranges a
@@ -193,7 +201,7 @@ fn try_download_ranges(
                 if failure.lock().map(|slot| slot.is_some()).unwrap_or(true) {
                     return;
                 }
-                if let Err(error) = fetch_range(client, url, tmp, file, start, end) {
+                if let Err(error) = fetch_range(client, url, tmp, file, expected_etag, start, end) {
                     if let Ok(mut slot) = failure.lock() {
                         if slot.is_none() {
                             *slot = Some(error);
@@ -217,13 +225,21 @@ fn fetch_range(
     url: &str,
     tmp: &Path,
     file: &std::fs::File,
+    expected_etag: Option<&str>,
     start: u64,
     end: u64,
 ) -> Result<()> {
     use std::os::unix::fs::FileExt;
 
-    let (mut reader, status) = client.get_range(url, start, end)?;
-    if status != 206 {
+    let mut fetched = client.get_range(url, start, end)?;
+    if fetched.is_other_version(expected_etag) {
+        return Err(Error::Http {
+            status: 412,
+            url: url.to_string(),
+            body: "changed on the server since it was listed".into(),
+        });
+    }
+    if fetched.status != 206 {
         return Err(Error::Transport(format!(
             "server ignored the byte range {start}-{end}"
         )));
@@ -231,7 +247,7 @@ fn fetch_range(
     let mut buffer = vec![0u8; 64 * 1024];
     let mut offset = start;
     loop {
-        let read = reader.read(&mut buffer)?;
+        let read = fetched.reader.read(&mut buffer).map_err(interrupted)?;
         if read == 0 {
             break;
         }
@@ -266,9 +282,16 @@ fn try_download(
     }
     remember_version(tmp, expected_etag)?;
     // Resume a partial download when a previous attempt left bytes behind.
-    let offset = std::fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
-    let (mut reader, status) = client.get_reader_from(url, offset)?;
-    let mut out = if offset > 0 && status == 206 {
+    let mut offset = std::fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
+    let mut fetched = client.get_reader_from(url, offset)?;
+    if offset > 0 && fetched.is_other_version(expected_etag) {
+        // It changed since it was listed. Joining both would make a file that
+        // never existed.
+        offset = 0;
+        reporter.resume_from(0);
+        fetched = client.get_reader_from(url, 0)?;
+    }
+    let mut out = if offset > 0 && fetched.status == 206 {
         reporter.resume_from(offset);
         std::fs::OpenOptions::new().append(true).open(tmp)?
     } else {
@@ -279,7 +302,7 @@ fn try_download(
     };
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let n = reader.read(&mut buf)?;
+        let n = fetched.reader.read(&mut buf).map_err(interrupted)?;
         if n == 0 {
             break;
         }
@@ -400,11 +423,17 @@ fn exists(client: &HttpClient, url: &str) -> Result<bool> {
     }
 }
 
-fn retryable(e: &Error) -> bool {
+/// Reading the body failed: that is the connection, not the local disk.
+fn interrupted(e: std::io::Error) -> Error {
+    Error::Transport(e.to_string())
+}
+
+/// Whether the same transfer may work later without the file changing.
+pub(crate) fn retryable(e: &Error) -> bool {
     match e {
         Error::Http { status, .. } => {
-            // 423 is a temporary lock, 507 a transient quota/quota-refresh signal.
-            *status >= 500 || matches!(*status, 408 | 423 | 429 | 507)
+            // 423 is a temporary lock; 5xx includes 507, a full quota.
+            *status >= 500 || matches!(*status, 408 | 423 | 425 | 429)
         }
         Error::Transport(_) => true,
         _ => false,
