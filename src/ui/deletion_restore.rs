@@ -35,10 +35,8 @@ fn restore_keeping_copy(conflict: &ConflictFile) -> bool {
     let restored = std::fs::copy(&conflict.path, &aside)
         .and_then(|_| {
             let modified = std::fs::metadata(&conflict.path)?.modified()?;
-            std::fs::File::options()
-                .write(true)
-                .open(&aside)?
-                .set_modified(modified)
+            // Not for writing: the copy may be read-only, and so is this one.
+            std::fs::File::open(&aside)?.set_modified(modified)
         })
         .and_then(|()| std::fs::rename(&aside, &conflict.original_path));
     if restored.is_err() {

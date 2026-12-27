@@ -20,6 +20,7 @@ use nextsync::ui::deletion_restore::{promotion, restore_copies};
 use nextsync::util::i18n::t;
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Sender};
@@ -526,6 +527,24 @@ fn keep_newest_does_not_lose_the_restored_copy() {
         );
         assert_eq!(folder.kept(), COPIED.map(copy));
         assert_eq!(folder.deletes(), 0);
+    });
+}
+
+#[test]
+fn keep_newest_restores_a_read_only_copy() {
+    with_context(|context| {
+        let folder = with_copies_and_policy(context, ConflictPolicy::KeepNewest, |folder| {
+            for n in COPIED {
+                let read_only = std::fs::Permissions::from_mode(0o444);
+                std::fs::set_permissions(folder.copy_of(n), read_only).unwrap();
+            }
+        });
+
+        folder.restore_copies();
+
+        assert_eq!(COPIED.map(|n| folder.local(n)), COPIED.map(copy));
+        assert_eq!(COPIED.map(|n| folder.remote(n)), COPIED.map(copy));
+        assert_eq!(folder.kept(), COPIED.map(copy));
     });
 }
 
