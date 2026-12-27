@@ -2,7 +2,8 @@
 
 use crate::{Error, Result};
 use rusqlite::{params, Connection, ErrorCode, OpenFlags};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -212,6 +213,56 @@ impl StateDb {
         Ok(())
     }
 
+    /// Forget every entry that is no longer on disk below `root`, so the next
+    /// run downloads it instead of deleting it from the server. Returns how
+    /// many went. The rest of the journal stays: without it, a local edit that
+    /// was not uploaded yet would come back as a conflict.
+    ///
+    /// Directories lose their ETags too. While those match, the engine takes
+    /// the server's tree from the journal and would never see what is missing.
+    ///
+    /// The failures go as well, all of them: a file that never arrived has no
+    /// entry, and the next run would still skip it.
+    ///
+    /// Fails without changing anything when a symbolic link took the place of
+    /// an entry: symbolic links are not synchronized.
+    pub fn forget_missing(&self, root: &Path) -> Result<usize> {
+        let mut directories = HashMap::new();
+        let mut missing = Vec::new();
+        for entry in self.load_all()? {
+            if !on_disk(root, &entry.path, &mut directories)? {
+                missing.push(entry.path);
+            }
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        self.forget_rows(&missing)?;
+        tx.execute("DELETE FROM failures", [])?;
+        tx.commit()?;
+        Ok(missing.len())
+    }
+
+    /// Forget `paths`, all of them or none, so the next run takes whatever it
+    /// finds there as new. Directories lose their ETags, as in
+    /// [`Self::forget_missing`].
+    pub fn forget(&self, paths: &[String]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.forget_rows(paths)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn forget_rows(&self, paths: &[String]) -> Result<()> {
+        for path in paths {
+            self.remove(path)?;
+            self.clear_failure(path)?;
+        }
+        self.conn
+            .execute("UPDATE entries SET etag = '' WHERE is_dir = 1", [])?;
+        self.conn
+            .execute("DELETE FROM meta WHERE key = 'root_etag'", [])?;
+        Ok(())
+    }
+
     pub fn count(&self) -> Result<usize> {
         let n: i64 = self
             .conn
@@ -384,6 +435,33 @@ pub fn set_aside_unidentified(path: &Path) -> Result<bool> {
     set_aside(path)
 }
 
+/// Whether `rel` exists below `root`, looking at each directory on the way only
+/// once. Only a definite "not there" counts as missing.
+fn on_disk(root: &Path, rel: &str, directories: &mut HashMap<String, bool>) -> Result<bool> {
+    if let Some((parent, _)) = rel.rsplit_once('/') {
+        let known = directories.get(parent).copied();
+        let exists = match known {
+            Some(exists) => exists,
+            None => {
+                let exists = on_disk(root, parent, directories)?;
+                directories.insert(parent.to_string(), exists);
+                exists
+            }
+        };
+        if !exists {
+            return Ok(false);
+        }
+    }
+    match std::fs::symlink_metadata(root.join(rel)) {
+        Ok(meta) if meta.is_symlink() => Err(Error::Safety(format!(
+            "/{rel} is a symbolic link now, the rescan cannot restore it"
+        ))),
+        Ok(_) => Ok(true),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,6 +593,77 @@ mod tests {
         std::fs::write(&path, "not a database").unwrap();
         assert!(set_aside_unidentified(&path).unwrap());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn forgetting_missing_entries_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/kept"), "abc").unwrap();
+        let db = StateDb::open(&dir.path().join("s.db")).unwrap();
+        for path in ["sub", "gone"] {
+            let mut folder = entry(path);
+            folder.is_dir = true;
+            db.upsert(&folder).unwrap();
+        }
+        for path in ["sub/kept", "sub/lost", "gone/a", "gone/deeper/b"] {
+            db.upsert(&entry(path)).unwrap();
+        }
+        db.set_meta("root_etag", "r").unwrap();
+        db.record_failure("sub/lost", "s", "boom").unwrap();
+
+        assert_eq!(db.forget_missing(&root).unwrap(), 4);
+
+        let left: Vec<_> = db
+            .load_all()
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.path, e.etag))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                ("sub".to_string(), String::new()),
+                ("sub/kept".to_string(), "\"e\"".to_string())
+            ]
+        );
+        assert_eq!(db.get_meta("root_etag").unwrap(), None);
+        assert_eq!(db.failure("sub/lost", "s").unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_the_way_leaves_the_journal_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        std::os::unix::fs::symlink(root.join("other"), root.join("sub")).unwrap();
+        let db = StateDb::open(&dir.path().join("s.db")).unwrap();
+        db.upsert(&entry("lost")).unwrap();
+        db.upsert(&entry("sub/file")).unwrap();
+        db.set_meta("root_etag", "r").unwrap();
+
+        assert!(matches!(db.forget_missing(&root), Err(Error::Safety(_))));
+
+        assert_eq!(db.count().unwrap(), 2);
+        assert_eq!(db.get_meta("root_etag").unwrap().as_deref(), Some("r"));
+    }
+
+    #[test]
+    fn forget_drops_the_failures_and_the_root_etag_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = StateDb::open(&dir.path().join("state.db")).unwrap();
+        db.record_failure("a", "sig", "boom").unwrap();
+        db.record_failure("b", "sig", "boom").unwrap();
+        db.set_meta("root_etag", "e1").unwrap();
+
+        db.forget(&["a".to_string()]).unwrap();
+
+        assert_eq!(db.failure("a", "sig").unwrap(), None);
+        let kept = db.failure("b", "sig").unwrap();
+        assert_eq!(kept.map(|(attempts, _)| attempts), Some(1));
+        assert_eq!(db.get_meta("root_etag").unwrap(), None);
     }
 
     #[test]

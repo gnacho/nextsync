@@ -144,6 +144,22 @@ pub struct DeleteAlert {
     pub can_approve_once: bool,
 }
 
+/// Keeps the deletion alert unanswerable, and so any run from starting, while
+/// copies are being restored. Released on drop, however the restore ends.
+pub struct RestoreHold(Scheduler);
+
+impl Drop for RestoreHold {
+    fn drop(&mut self) {
+        let mut inner = self.0.inner.borrow_mut();
+        inner.restoring = false;
+        if std::mem::take(&mut inner.clear_requested) {
+            inner.clear_delete_alert();
+        } else {
+            inner.show_delete_alert();
+        }
+    }
+}
+
 /// Coalescing scheduler for one account runtime.
 ///
 /// Clone to get another handle on the same scheduler.
@@ -204,6 +220,10 @@ struct SchedulerInner {
     /// for accounts whose push is ready).
     remote_push_ready: bool,
     delete_alert: Option<DeleteAlert>,
+    /// A [`RestoreHold`] is alive.
+    restoring: bool,
+    /// The alert was cleared meanwhile, which waits for the hold to end.
+    clear_requested: bool,
     delete_bypass_once: bool,
     /// Whether a synchronization has ever completed successfully. Drives the
     /// not-yet-synchronized idle state (issue #59): "Synchronized" is only
@@ -278,6 +298,8 @@ impl Scheduler {
             keyring_locked: false,
             keyring_retry_count: 0,
             delete_alert: None,
+            restoring: false,
+            clear_requested: false,
             delete_bypass_once: false,
             ever_synced: false,
             local_root: None,
@@ -421,6 +443,28 @@ impl Scheduler {
     /// Clear the deletion alert and restore the folder from the server.
     pub fn restore_from_server(&self) {
         self.inner.borrow_mut().restore_from_server();
+    }
+
+    /// Make the engine forget `paths` before something is restored there, so
+    /// no run takes the restored files for ones the server deleted. `None`
+    /// when it is not safe to restore: the alert is gone, another restore is
+    /// in progress or the journal could not be cleaned.
+    ///
+    /// Nothing runs until the hold is dropped: a download already under way
+    /// would overwrite a copy put back in its place.
+    pub fn forget_before_restoring(&self, paths: &[std::path::PathBuf]) -> Option<RestoreHold> {
+        let mut inner = self.inner.borrow_mut();
+        if inner.restoring || !inner.forget_before_restoring(paths) {
+            return None;
+        }
+        inner.restoring = true;
+        inner.show_delete_alert();
+        Some(RestoreHold(self.clone()))
+    }
+
+    /// Whether copies are being restored right now.
+    pub fn is_restoring(&self) -> bool {
+        self.inner.borrow().restoring
     }
 
     /// Clear the deletion alert and unblock the folder without touching the
@@ -569,12 +613,7 @@ impl SchedulerInner {
         }
         if self.delete_alert.is_some() && !self.delete_bypass_once {
             self.queue.add(trigger);
-            let message = self
-                .delete_alert
-                .as_ref()
-                .map(|alert| alert.message.clone())
-                .unwrap_or_default();
-            self.state.set(AppState::DeleteReview, message);
+            self.show_delete_alert();
             return;
         }
         if self.running || self.preparing {
@@ -825,13 +864,10 @@ impl SchedulerInner {
             );
             return StartAttempt::Aborted;
         }
-        if let Some(alert) = &self.delete_alert {
-            if !self.delete_bypass_once {
-                self.queue.extend(reasons.iter().copied());
-                self.state
-                    .set(AppState::DeleteReview, alert.message.clone());
-                return StartAttempt::Aborted;
-            }
+        if self.delete_alert.is_some() && !self.delete_bypass_once {
+            self.queue.extend(reasons.iter().copied());
+            self.show_delete_alert();
+            return StartAttempt::Aborted;
         }
         // Fase 3: the deletion guard runs before every reconciliation. When it
         // finds a mass deletion the run is blocked and the app must review it.
@@ -1049,11 +1085,14 @@ impl SchedulerInner {
         // leaves a stale baseline, so the next run reports a mass local
         // deletion that never happened. Those deletions are already applied,
         // so the baseline may move even when the run failed.
-        if (matches!(outcome, SyncOutcome::Success | SyncOutcome::Conflict) || deleted_local > 0)
-            && self.delete_alert.is_none()
-        {
+        let reconciled = matches!(outcome, SyncOutcome::Success | SyncOutcome::Conflict);
+        if self.delete_alert.is_none() {
             if let Some(guard) = &mut self.guard {
-                let _ = guard.record_current();
+                if reconciled {
+                    let _ = guard.record_current();
+                } else if deleted_local > 0 {
+                    let _ = guard.record_deletions();
+                }
             }
         }
         if let Some(callback) = &self.on_completed {
@@ -1252,9 +1291,8 @@ impl SchedulerInner {
     }
 
     fn set_idle_state(&mut self) {
-        if let Some(alert) = &self.delete_alert {
-            self.state
-                .set(AppState::DeleteReview, alert.message.clone());
+        if self.delete_alert.is_some() {
+            self.show_delete_alert();
         } else if self.user_paused {
             self.state
                 .set(AppState::PausedUser, t("Synchronization is paused"));
@@ -1295,7 +1333,25 @@ impl SchedulerInner {
         self.notify_delete_review(true, Some(&alert));
     }
 
+    fn show_delete_alert(&self) {
+        let Some(alert) = &self.delete_alert else {
+            return;
+        };
+        if self.restoring {
+            self.state.set(
+                AppState::SyncQueued,
+                t("Restoring files from their local copies…"),
+            );
+        } else {
+            self.state
+                .set(AppState::DeleteReview, alert.message.clone());
+        }
+    }
+
     fn approve_delete_once(&mut self) {
+        if self.restoring {
+            return;
+        }
         let Some(alert) = &self.delete_alert else {
             return;
         };
@@ -1319,15 +1375,17 @@ impl SchedulerInner {
     }
 
     fn restore_from_server(&mut self) {
-        if self.delete_alert.is_none() {
+        if self.restoring || self.delete_alert.is_none() {
             return;
         }
-        // Fase 3: remove the local sync journals and record a fresh deletion
-        // guard baseline so the guard stops blocking. With the journal gone
-        // the next run treats the server as authoritative and re-downloads
-        // the folder (delete_guard.rs).
+        // The engine has to forget the missing files before anything runs, or
+        // the next run deletes them on the server instead of downloading them.
+        // If it could not, the folder stays blocked (#370).
         if let Some(guard) = &mut self.guard {
-            let _ = guard.restore_from_server();
+            if let Err(error) = guard.restore_from_server() {
+                self.restore_failed(error);
+                return;
+            }
         }
         self.delete_alert = None;
         self.delete_bypass_once = false;
@@ -1335,7 +1393,35 @@ impl SchedulerInner {
         self.request(Trigger::Manual);
     }
 
+    fn forget_before_restoring(&mut self, paths: &[std::path::PathBuf]) -> bool {
+        if self.delete_alert.is_none() {
+            return false;
+        }
+        if let Some(guard) = &mut self.guard {
+            if let Err(error) = guard.forget(paths) {
+                self.restore_failed(error);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn restore_failed(&self, error: native_engine::Error) {
+        eprintln!("rescan from the server: {error}");
+        let message = match error {
+            native_engine::Error::NotFound(_) => t(
+                "The local folder does not exist. Check that its disk is mounted and try again.",
+            ),
+            _ => t("The missing files could not be restored. Nothing was changed."),
+        };
+        self.state.set(AppState::DeleteReview, message);
+    }
+
     fn clear_delete_alert(&mut self) {
+        if self.restoring {
+            self.clear_requested = true;
+            return;
+        }
         if self.delete_alert.is_none() {
             return;
         }
@@ -2601,6 +2687,7 @@ mod tests {
         check_calls: usize,
         record_calls: usize,
         restore_calls: usize,
+        restore_fails: bool,
     }
 
     impl GuardCheck for FakeGuard {
@@ -2614,9 +2701,16 @@ mod tests {
             true
         }
 
-        fn restore_from_server(&mut self) -> usize {
+        fn restore_from_server(&mut self) -> native_engine::Result<usize> {
             self.0.borrow_mut().restore_calls += 1;
-            2
+            if self.0.borrow().restore_fails {
+                return Err(native_engine::Error::Safety("test".into()));
+            }
+            Ok(2)
+        }
+
+        fn forget(&mut self, _paths: &[std::path::PathBuf]) -> native_engine::Result<()> {
+            Ok(())
         }
     }
 
@@ -2687,6 +2781,27 @@ mod tests {
         assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
         run_idle(&source);
         assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn a_failed_restore_keeps_the_alert_and_does_not_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        let guard = FakeGuard::default();
+        guard.0.borrow_mut().restore_fails = true;
+        scheduler.set_guard(Some(Box::new(guard.clone())));
+        scheduler.set_delete_alert(DeleteAlert {
+            reason: "mass_local_deletion".to_string(),
+            can_approve_once: true,
+            ..DeleteAlert::default()
+        });
+
+        scheduler.restore_from_server();
+
+        assert_eq!(guard.0.borrow().restore_calls, 1);
+        assert!(scheduler.delete_alert().is_some());
+        assert_eq!(scheduler.state().snapshot().state, AppState::DeleteReview);
+        assert_eq!(source.borrow().pending(), 0);
+        assert_eq!(runner.0.borrow().start_calls, 0);
     }
 
     #[test]

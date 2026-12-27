@@ -2553,6 +2553,14 @@ msgid "Paused on battery"
 msgstr "En pausa por batería"
 
 #: src/core/scheduler.rs
+msgid "The local folder does not exist. Check that its disk is mounted and try again."
+msgstr "La carpeta local no existe. Comprueba que su disco está montado y vuelve a intentarlo."
+
+#: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed."
+msgstr "No se han podido recuperar los ficheros que faltan. No se ha cambiado nada."
+
+#: src/core/scheduler.rs
 msgid "Synchronization is paused"
 msgstr "La sincronización está en pausa"
 
@@ -2778,17 +2786,20 @@ msgstr "Restaurar 1 archivo desde su copia local en conflicto"
 msgid "Restore {count} files from local conflicted copies"
 msgstr "Restaurar {count} archivos desde copias locales en conflicto"
 
+msgid "Restoring files from their local copies…"
+msgstr "Restaurando archivos desde sus copias locales…"
+
 msgid "Restored local copies"
 msgstr "Copias locales restauradas"
 
 msgid "No file could be restored from its local conflicted copy."
 msgstr "No se pudo restaurar ningún archivo desde su copia local en conflicto."
 
-msgid "1 file was restored from a local conflicted copy and will be uploaded on the next sync."
-msgstr "Se restauró 1 archivo desde su copia local en conflicto y se subirá en la próxima sincronización."
+msgid "1 file was restored from a local conflicted copy. If the server has another version, the restored one may end up as a conflicted copy again."
+msgstr "Se restauró 1 archivo desde su copia local en conflicto. Si el servidor tiene otra versión, el restaurado puede volver a quedar como copia en conflicto."
 
-msgid "{count} files were restored from local conflicted copies and will be uploaded on the next sync."
-msgstr "Se restauraron {count} archivos desde copias locales en conflicto y se subirán en la próxima sincronización."
+msgid "{count} files were restored from local conflicted copies. If the server has other versions, the restored ones may end up as conflicted copies again."
+msgstr "Se restauraron {count} archivos desde copias locales en conflicto. Si el servidor tiene otras versiones, los restaurados pueden volver a quedar como copias en conflicto."
 
 msgid "1 copy could not be restored."
 msgstr "1 copia no se pudo restaurar."

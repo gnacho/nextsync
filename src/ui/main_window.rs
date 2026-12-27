@@ -1664,11 +1664,13 @@ impl MainWindow {
         let restore_copies = scheduler;
         let account_for_trash = account.clone();
         let window = self.window.clone();
+        let policy = account.sync.conflict_policy;
         dialog.connect_response(None, move |_dialog, response| match response {
             "approve" => approve.approve_delete_once(),
             "restore" => restore.restore_from_server(),
             "copies" => crate::ui::deletion_restore::present_restore_copies(
                 restorable.clone(),
+                policy,
                 restore_copies.clone(),
                 &window,
             ),
