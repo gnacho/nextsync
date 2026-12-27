@@ -9,7 +9,8 @@ use native_engine::{
 };
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use support::Server;
+use std::time::Duration;
+use support::{Pace, Server};
 
 fn config(server: &Server, root: &Path) -> EngineConfig {
     let mut cfg = EngineConfig::new(
@@ -848,4 +849,37 @@ fn a_kept_file_the_server_keeps_refusing_stays_on_disk() {
         assert_eq!(counts(&sync(&server, root)), (0, 0, 0, 1));
         assert_eq!(read(root, "docs/a.txt").as_deref(), Some("edited here"));
     }
+}
+
+/// What a cut download leaves behind belongs to the engine (#419), so it does
+/// not keep a folder the server deleted. A file of the user named alike does.
+#[test]
+fn a_cut_download_does_not_keep_a_deleted_folder() {
+    let (server, root) = synced_docs(&["docs/b.txt", "other/b.txt"]);
+    let root = root.path();
+    write_local(root, "other/mine.part", "mine");
+    server.mkdir("docs/sub");
+    server.write("docs/sub/big", "0123456789");
+    server.write("docs/big", "0123456789");
+    server.pace(Some(Pace {
+        piece: 4,
+        gap: Duration::ZERO,
+        silent_after: Some(4),
+    }));
+    let mut cfg = config(&server, root);
+    cfg.timeout = Duration::from_secs(1);
+    assert_eq!(run(cfg).errors, 2);
+    assert!(root.join("docs/big.part").exists() && root.join("docs/sub/big.part").exists());
+
+    server.pace(None);
+    server.remove("docs");
+    server.remove("other");
+    sync(&server, root);
+
+    assert!(
+        !root.join("docs").exists(),
+        "the folder stayed for a leftover"
+    );
+    assert_eq!(read(root, "other/mine.part").as_deref(), Some("mine"));
+    assert!(!server.exists("docs") && !server.exists("other"));
 }

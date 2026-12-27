@@ -1087,8 +1087,8 @@ impl Engine {
         };
         let removed = if known.is_dir && meta.is_dir() {
             // Never recursive: what is inside was either deleted before this
-            // or has to stay.
-            std::fs::remove_dir(&path)
+            // or has to stay. Unfinished downloads are of no use any more.
+            crate::transfer::discard_leftovers(&path).and_then(|()| std::fs::remove_dir(&path))
         } else if !known.is_dir
             && meta.is_file()
             && meta.len() == known.size
