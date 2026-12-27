@@ -6,15 +6,19 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 /// Move `src` to `dst`. A file that appeared at `dst` since the scan is kept as
-/// a conflicted copy.
-pub(crate) fn move_file(src: &Path, dst: &Path) -> Result<()> {
+/// a conflicted copy, whose path is returned.
+pub(crate) fn move_file(src: &Path, dst: &Path) -> Result<Option<PathBuf>> {
     match rename_noreplace(src, dst) {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-        other => return Ok(other?),
+        other => {
+            other?;
+            return Ok(None);
+        }
     }
     if same_file(src, dst)? {
         // Only the case changes, on a filesystem that ignores it.
-        return Ok(std::fs::rename(src, dst)?);
+        std::fs::rename(src, dst)?;
+        return Ok(None);
     }
     if std::fs::symlink_metadata(dst)?.is_dir() {
         return Err(Error::Io(io::Error::new(
@@ -24,7 +28,8 @@ pub(crate) fn move_file(src: &Path, dst: &Path) -> Result<()> {
     }
     let copy = set_aside(dst)?;
     log::warn!("{} was taken, kept as {}", dst.display(), copy.display());
-    Ok(rename_noreplace(src, dst)?)
+    rename_noreplace(src, dst)?;
+    Ok(Some(copy))
 }
 
 fn set_aside(path: &Path) -> Result<PathBuf> {
@@ -130,7 +135,8 @@ mod tests {
         for (moved, taken) in [("1", "first"), ("2", "second")] {
             std::fs::write(&a, moved).unwrap();
             std::fs::write(&b, taken).unwrap();
-            move_file(&a, &b).unwrap();
+            let copy = move_file(&a, &b).unwrap().unwrap();
+            assert_eq!(read(&copy), taken);
             assert_eq!(read(&b), moved);
             assert!(!a.exists());
         }
@@ -167,7 +173,7 @@ mod tests {
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
         std::fs::write(&a, "a").unwrap();
         std::fs::hard_link(&a, &b).unwrap();
-        move_file(&a, &b).unwrap();
+        assert_eq!(move_file(&a, &b).unwrap(), None);
         assert_eq!(read(&b), "a");
         assert!(std::fs::read_dir(dir.path()).unwrap().all(|entry| !entry
             .unwrap()

@@ -474,6 +474,7 @@ impl Engine {
                 action,
                 &loc,
                 &rem,
+                &mut summary.conflicts,
                 &db,
                 sink,
                 processed,
@@ -810,6 +811,7 @@ impl Engine {
         action: &Action,
         loc: &BTreeMap<&str, &LocalEntry>,
         rem: &BTreeMap<&str, &RemoteEntry>,
+        conflicts: &mut u32,
         db: &StateDb,
         sink: &dyn ProgressSink,
         processed: u32,
@@ -923,8 +925,9 @@ impl Engine {
                 if let Some(parent) = dst.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                if src.exists() {
-                    crate::rename::move_file(&src, &dst)?;
+                if src.exists() && crate::rename::move_file(&src, &dst)?.is_some() {
+                    progress("conflict", to);
+                    *conflicts += 1;
                 }
                 db.rename(from, to)?;
                 Ok(())
@@ -1922,6 +1925,7 @@ mod tests {
                 &action,
                 &loc,
                 &rem,
+                &mut 0,
                 &db,
                 &crate::NullSink,
                 0,

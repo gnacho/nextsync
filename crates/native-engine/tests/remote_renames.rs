@@ -4,7 +4,8 @@
 mod support;
 
 use native_engine::{
-    CancelToken, Engine, EngineConfig, Error, NullSink, ProgressSink, Provider, SyncSummary,
+    CancelToken, Engine, EngineConfig, Error, ExitState, NullSink, Progress, ProgressSink,
+    Provider, SyncSummary,
 };
 use std::path::Path;
 use support::Server;
@@ -31,6 +32,17 @@ fn sync(server: &Server, root: &Path) -> SyncSummary {
     let result = try_sync(server, root, &NullSink);
     assert!(result.is_ok(), "the run was refused: {result:?}");
     result.unwrap()
+}
+
+/// `action path` of every progress event.
+#[derive(Default)]
+struct Events(std::sync::Mutex<Vec<String>>);
+
+impl ProgressSink for Events {
+    fn event(&self, p: Progress) {
+        let line = format!("{} {}", p.action, p.path);
+        self.0.lock().unwrap().push(line);
+    }
 }
 
 fn read(root: &Path, rel: &str) -> Option<String> {
@@ -198,12 +210,19 @@ fn a_remote_rename_keeps_a_file_created_during_the_run() {
     server.on("MKCOL", "notes", move || {
         write_local(&late, "final.txt", "just written");
     });
-    let summary = sync(&server, root.path());
+    let events = Events::default();
+    let summary = try_sync(&server, root.path(), &events).unwrap();
 
     let kept = copies(root.path());
     assert_eq!(kept.len(), 1, "one conflicted copy: {kept:?}");
     assert_eq!(kept[0].1, "just written");
-    assert_eq!(summary.errors, 0);
+    assert_eq!((summary.conflicts, summary.errors), (1, 0));
+    assert_eq!(summary.exit, ExitState::Conflict);
+    let events = events.0.into_inner().unwrap();
+    assert!(
+        events.contains(&"conflict final.txt".to_string()),
+        "{events:?}"
+    );
     assert_eq!(read(root.path(), "final.txt").as_deref(), Some("draft"));
     assert_eq!(read(root.path(), "draft.txt"), None);
     assert_settles(&server, root.path());
