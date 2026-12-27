@@ -212,3 +212,42 @@ fn an_empty_journal_does_not_replace_the_one_set_aside() {
     let previous = StateDb::open(&root.join(".nextsync/state.db.previous")).unwrap();
     assert_eq!(previous.count().unwrap(), 12);
 }
+
+/// The bytes of an interrupted download stay on disk when the journal is set
+/// aside. A file of the same name in the new remote folder does not go on from
+/// them (#371 with #419).
+#[test]
+fn a_part_of_another_remote_is_not_continued() {
+    for ranges in [false, true] {
+        let server = Server::start();
+        server.mkdir("old");
+        server.write("old/f.txt", "0123456789");
+        server.mkdir("new");
+        server.write("new/f.txt", "ABCDEFGHIJ");
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let run = |remote: &str| {
+            let mut cfg = config(&server, root, remote);
+            cfg.timeout = std::time::Duration::from_secs(1);
+            cfg.multipart_streams = 4;
+            cfg.multipart_threshold = if ranges { 1 } else { u64::MAX };
+            Engine::new(cfg)
+                .run(&NullSink, &CancelToken::new())
+                .unwrap()
+        };
+        server.pace(Some(support::Pace {
+            piece: 2,
+            gap: std::time::Duration::ZERO,
+            silent_after: Some(2),
+        }));
+        assert_eq!(run("old").errors, 1);
+        assert!(root.join("f.txt.part").exists());
+        server.pace(None);
+
+        let summary = run("new");
+
+        assert_eq!((summary.downloaded, summary.errors), (1, 0));
+        assert_eq!(read(root, "f.txt").as_deref(), Some("ABCDEFGHIJ"));
+        assert!(!root.join("f.txt.part").exists());
+    }
+}

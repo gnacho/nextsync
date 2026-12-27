@@ -819,6 +819,54 @@ fn a_stuck_deletion_is_retried_and_always_reported() {
     assert_eq!(counts(&sync(&server, root)), (0, 2, 0, 0));
 }
 
+/// Has the server refuse `up.txt` until the engine leaves it alone. From then
+/// on every run ends with one error (#416).
+fn refuse_a_file(server: &Server, root: &Path) {
+    write_local(root, "up.txt", "refused");
+    server.fail("PUT", "up.txt", 400, 3);
+    for _ in 0..3 {
+        assert_eq!(counts(&sync(server, root)), (0, 0, 0, 1));
+    }
+    server.take_log();
+    assert_eq!(counts(&sync(server, root)), (0, 0, 0, 1));
+    assert!(!server.take_log().contains(&"PUT up.txt".to_string()));
+}
+
+/// Deletions are never skipped, however often they fail, and the error of a
+/// skipped file is not taken for theirs (#411 with #416).
+#[test]
+fn a_failed_deletion_next_to_a_skipped_file_is_retried_until_it_works() {
+    let (server, root) = synced_tree(&["docs/sub/a"]);
+    let root = root.path();
+    refuse_a_file(&server, root);
+    let blocked = std::sync::Arc::new(Obstruct::new(root, "docs/sub", Obstacle::FileForDirectory));
+    server.remove("docs/sub/a");
+
+    for _ in 0..5 {
+        assert_eq!(counts(&obstructed(&server, &blocked)), (0, 0, 0, 2));
+    }
+
+    assert_eq!(counts(&sync(&server, root)), (0, 1, 0, 1));
+    assert_eq!(counts(&sync(&server, root)), (0, 0, 0, 1));
+    assert!(!server.exists("docs/sub/a") && !root.join("docs/sub/a").exists());
+}
+
+#[test]
+fn a_skipped_file_does_not_hold_back_what_a_deleted_folder_keeps() {
+    let (server, root) = synced_docs(&["docs/a"]);
+    let root = root.path();
+    refuse_a_file(&server, root);
+    write_local(root, "docs/new", "new");
+    server.remove("docs");
+
+    let summary = sync(&server, root);
+    assert_eq!(counts(&summary), (0, 1, 0, 1));
+    assert!(summary.another_sync_needed);
+
+    assert_eq!(counts(&sync(&server, root)), (1, 0, 0, 1));
+    assert_eq!(server.read("docs/new").as_deref(), Some("new"));
+}
+
 /// Deletions never enter the list of skipped paths (#416).
 #[test]
 fn a_deletion_the_server_refuses_many_times_is_never_skipped() {

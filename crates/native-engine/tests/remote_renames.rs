@@ -645,3 +645,34 @@ fn a_resumed_download_keeps_a_file_created_at_the_new_name() {
     assert!(!root.path().join("final.txt.part").exists());
     assert_settles(&server, root.path());
 }
+
+/// A folder renamed on the server whose new name is partly taken here. What was
+/// never uploaded keeps the old folder and goes up in the next run (#411 with
+/// #417).
+#[test]
+fn an_unsent_file_survives_a_partial_folder_collision() {
+    let server = Server::start();
+    server.mkdir("old");
+    server.write("old/a.txt", "server a");
+    server.write("old/b.txt", "server b");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    write_local(root.path(), "old/unsent.txt", "only here");
+    write_local(root.path(), "new/a.txt", "my a");
+    server.rename("old", "new");
+    let summary = sync(&server, root.path());
+
+    assert_eq!((summary.conflicts, summary.errors), (1, 0));
+    assert!(summary.another_sync_needed);
+    assert_eq!(
+        read(root.path(), "old/unsent.txt").as_deref(),
+        Some("only here")
+    );
+    assert!(!root.path().join("old/a.txt").exists());
+    assert_settles(&server, root.path());
+    assert_eq!(server.read("old/unsent.txt").as_deref(), Some("only here"));
+    assert_eq!(read(root.path(), "new/a.txt").as_deref(), Some("server a"));
+    assert_eq!(read(root.path(), "new/b.txt").as_deref(), Some("server b"));
+    assert_eq!(copies(&root.path().join("new"))[0].1, "my a");
+}
