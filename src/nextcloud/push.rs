@@ -393,10 +393,10 @@ impl NotifyPushClient {
             // The interval is for a server that keeps closing. A connection
             // we drop ourselves catches up as soon as it is back.
             inner.last_catch_up = None;
-            if !keep_enabled {
-                if let Some(pending) = inner.pending_catch_up.take() {
-                    pending.abort();
-                }
+            // Nor does one held back from before: coming due before the next
+            // connect, it would start the interval again.
+            if let Some(pending) = inner.pending_catch_up.take() {
+                pending.abort();
             }
             connection.is_some()
         };
@@ -2612,7 +2612,9 @@ mod tests {
                 pump_client(&client, &server.server_url(), || {
                     connected_count(&states) >= 2
                 });
-                client.set_online(false);
+                // Later closes wait for hours. One already handled is cancelled.
+                client.set_backoff_scale(10_000.0);
+                client.cancel_reconnect();
                 let context = glib::MainContext::ref_thread_default();
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while notifications.get() < 2 && Instant::now() < deadline {
@@ -2649,6 +2651,47 @@ mod tests {
                     "{} notices for {connected} connections",
                     notifications.get()
                 );
+            })
+            .expect("the test main context is available");
+    }
+
+    fn pump_until(done: impl Fn() -> bool) -> bool {
+        let context = glib::MainContext::ref_thread_default();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done() && Instant::now() < deadline {
+            let _ = context.iteration(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    }
+
+    /// A request held back from before the drop comes due while the network
+    /// is away. The connect after it must still ask at once.
+    #[test]
+    fn a_request_due_while_offline_does_not_hold_back_the_next_connect() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let server = FakeSseServer::start(SseBehaviour::Quiet);
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let (client, states, notifications) = test_client(Provider::OpenCloud);
+                client.set_catch_up_interval(Duration::from_secs(3));
+                pump_client(&client, &server.server_url(), || {
+                    connected_count(&states) >= 2
+                });
+                assert_eq!(notifications.get(), 1, "the second one is held back");
+                client.set_online(false);
+                // Long enough for the held back one to come due, if it is kept.
+                let until = Instant::now() + Duration::from_millis(3500);
+                pump_until(|| Instant::now() >= until);
+                let before = notifications.get();
+                client.set_catch_up_interval(Duration::from_secs(300));
+                let connects = connected_count(&states);
+                client.set_online(true);
+                assert!(pump_until(|| connected_count(&states) > connects));
+                client.disconnect(false);
+                assert_eq!(notifications.get(), before + 1);
             })
             .expect("the test main context is available");
     }
