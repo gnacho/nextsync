@@ -17,6 +17,8 @@ pub const MODIFIED_EPOCH: i64 = 784_111_777;
 struct Node {
     content: Option<Vec<u8>>,
     etag: u64,
+    /// Survives edits and renames, like `oc:fileid`.
+    id: u64,
 }
 
 struct Failure {
@@ -26,11 +28,19 @@ struct Failure {
     left: usize,
 }
 
+struct Hook {
+    method: &'static str,
+    path: String,
+    run: Box<dyn FnOnce() + Send>,
+}
+
 #[derive(Default)]
 struct State {
     nodes: BTreeMap<String, Node>,
     clock: u64,
+    ids: u64,
     failures: Vec<Failure>,
+    hooks: Vec<Hook>,
     log: Vec<String>,
     /// How long each PROPFIND takes, and how many overlapped at most.
     delay: std::time::Duration,
@@ -55,8 +65,16 @@ impl State {
     }
 
     fn put(&mut self, path: &str, content: Option<Vec<u8>>) {
-        self.nodes
-            .insert(path.to_string(), Node { content, etag: 0 });
+        let id = self.nodes.get(path).map(|node| node.id).unwrap_or_else(|| {
+            self.ids += 1;
+            self.ids
+        });
+        let node = Node {
+            content,
+            etag: 0,
+            id,
+        };
+        self.nodes.insert(path.to_string(), node);
         self.touch(path);
     }
 }
@@ -116,6 +134,26 @@ impl Server {
         Some(String::from_utf8(content).unwrap())
     }
 
+    /// Rename a file or a whole directory, keeping ids and ETags.
+    pub fn rename(&self, from: &str, to: &str) {
+        let mut state = self.state.lock().unwrap();
+        let below = format!("{from}/");
+        let names: Vec<String> = state
+            .nodes
+            .keys()
+            .filter(|name| *name == from || name.starts_with(&below))
+            .cloned()
+            .collect();
+        for name in names {
+            let node = state.nodes.remove(&name).unwrap();
+            state
+                .nodes
+                .insert(format!("{to}{}", &name[from.len()..]), node);
+        }
+        state.touch(&parent(from));
+        state.touch(&parent(to));
+    }
+
     pub fn etag(&self, path: &str) -> String {
         format!("e{}", self.state.lock().unwrap().nodes[path].etag)
     }
@@ -127,6 +165,15 @@ impl Server {
             path: path.to_string(),
             status,
             left: times,
+        });
+    }
+
+    /// Call `run` once, when the next `method` on `path` arrives.
+    pub fn on(&self, method: &'static str, path: &str, run: impl FnOnce() + Send + 'static) {
+        self.state.lock().unwrap().hooks.push(Hook {
+            method,
+            path: path.to_string(),
+            run: Box::new(run),
         });
     }
 
@@ -224,6 +271,13 @@ fn respond(
     body: Vec<u8>,
 ) -> (u16, Vec<u8>) {
     state.log.push(format!("{method} {path}"));
+    if let Some(index) = state
+        .hooks
+        .iter()
+        .position(|hook| hook.method == method && hook.path == path)
+    {
+        (state.hooks.remove(index).run)();
+    }
     if let Some(failure) = state
         .failures
         .iter_mut()
@@ -238,7 +292,10 @@ fn respond(
                 return (404, Vec::new());
             }
             let deep = headers.get("depth").map(String::as_str) == Some("1");
-            let mut xml = String::from("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">");
+            let mut xml = String::from(
+                "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" \
+                 xmlns:oc=\"http://owncloud.org/ns\">",
+            );
             for (name, node) in &state.nodes {
                 let child = deep && !name.is_empty() && parent(name) == path;
                 if name != path && !child {
@@ -259,8 +316,8 @@ fn respond(
                 xml.push_str(&format!(
                     "<d:response><d:href>{PREFIX}/{name}{slash}</d:href><d:propstat><d:prop>\
                      <d:getetag>\"e{}\"</d:getetag><d:getlastmodified>{MODIFIED}</d:getlastmodified>\
-                     {kind}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
-                    node.etag
+                     <oc:fileid>{}</oc:fileid>{kind}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+                    node.etag, node.id
                 ));
             }
             xml.push_str("</d:multistatus>");
@@ -286,6 +343,9 @@ fn respond(
                 && state.nodes.contains_key(path)
             {
                 return (412, Vec::new());
+            }
+            if !state.nodes.contains_key(&parent(path)) {
+                return (409, Vec::new());
             }
             state.put(path, Some(body));
             (201, Vec::new())

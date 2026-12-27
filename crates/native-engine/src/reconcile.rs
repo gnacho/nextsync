@@ -3,7 +3,7 @@
 use crate::db::DbEntry;
 use crate::http::RemoteEntry;
 use crate::local::LocalEntry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -74,6 +74,11 @@ impl Action {
 
 const MTIME_TOLERANCE: i64 = 2;
 
+/// The engine's own folder inside the synced one. It never takes part in a plan.
+fn in_state_folder(key: &str) -> bool {
+    key == ".nextsync" || key.starts_with(".nextsync/")
+}
+
 /// True when some ancestor of `key` exists locally as a file. The remote side
 /// then describes a subtree that the local side holds as one file, which is a
 /// type mismatch, never a deletion (#271).
@@ -117,6 +122,9 @@ pub fn reconcile(
 
     let mut actions: Vec<Action> = Vec::new();
     let mut moved_remote_old: Vec<String> = Vec::new();
+    // Local edits whose name is gone from the server and that cannot follow
+    // the rename, with their parent directories: they are created again.
+    let mut recreate: HashSet<&str> = HashSet::new();
 
     if remote_scan_complete {
         let mut by_fileid: HashMap<&str, &DbEntry> = HashMap::new();
@@ -138,7 +146,24 @@ pub fn reconcile(
             if old.path == r.path {
                 continue;
             }
-            if rem.contains_key(old.path.as_str()) || !loc.contains_key(old.path.as_str()) {
+            if rem.contains_key(old.path.as_str()) {
+                continue;
+            }
+            let Some(l) = loc.get(old.path.as_str()) else {
+                continue;
+            };
+            // The new name is already taken here, so it is resolved like any
+            // other path. The old one is then a plain deletion, which must not
+            // take an edit that exists nowhere else.
+            if loc.contains_key(r.path.as_str()) || in_state_folder(&r.path) {
+                if l.is_dir || l.size != old.size || l.mtime != old.mtime {
+                    let mut path = old.path.as_str();
+                    recreate.insert(path);
+                    while let Some((dir, _)) = path.rsplit_once('/') {
+                        recreate.insert(dir);
+                        path = dir;
+                    }
+                }
                 continue;
             }
             actions.push(Action::MoveLocal {
@@ -166,7 +191,7 @@ pub fn reconcile(
         // The journal lives inside the synced folder. It must never take part
         // in reconciliation: an earlier run could have uploaded it, and with a
         // complete remote listing the engine would then delete the local copy.
-        if key == ".nextsync" || key.starts_with(".nextsync/") {
+        if in_state_folder(key) {
             continue;
         }
         // A local file where the server has a collection shadows every child:
@@ -252,9 +277,13 @@ pub fn reconcile(
                 if !remote_scan_complete || moved_remote_old.iter().any(|o| o == key) {
                     continue;
                 }
-                let _ = l;
-                actions.push(Action::DeleteLocal {
-                    rel: key.to_string(),
+                let rel = key.to_string();
+                actions.push(if !recreate.contains(key) {
+                    Action::DeleteLocal { rel }
+                } else if l.is_dir {
+                    Action::MkdirRemote { rel }
+                } else {
+                    Action::Upload { rel }
                 });
             }
             (None, Some(_r), Some(_)) => {
@@ -619,6 +648,38 @@ mod tests {
             }]
         );
         assert!(!acts.iter().any(|a| matches!(a, Action::DeleteLocal { .. })));
+    }
+
+    #[test]
+    fn remote_rename_onto_a_local_file_is_a_conflict() {
+        let acts = reconcile(
+            &[loc("old", 10, 100, 1), loc("new", 5, 300, 2)],
+            &[rem("new", "e1", Some("77"))],
+            &[db("old", 10, 100, "e1", Some("77"))],
+            true,
+            crate::ConflictPolicy::KeepBoth,
+        );
+        assert_eq!(
+            acts,
+            vec![
+                Action::Conflict { rel: "new".into() },
+                Action::DeleteLocal { rel: "old".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn remote_rename_into_the_state_folder_is_not_planned() {
+        for to in [".nextsync", ".nextsync/new"] {
+            let acts = reconcile(
+                &[loc("old", 10, 100, 1)],
+                &[rem(to, "e1", Some("77"))],
+                &[db("old", 10, 100, "e1", Some("77"))],
+                true,
+                crate::ConflictPolicy::KeepBoth,
+            );
+            assert!(acts.iter().all(|a| a.rel() == "old"), "{acts:?}");
+        }
     }
 
     #[test]

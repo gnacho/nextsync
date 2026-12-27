@@ -375,6 +375,13 @@ impl Engine {
         let loc: BTreeMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
         let rem: BTreeMap<&str, &RemoteEntry> =
             remote.iter().map(|e| (e.path.as_str(), e)).collect();
+        // Paths created again on the server although the journal still has them.
+        let recreated: BTreeSet<String> = plan
+            .iter()
+            .filter(|a| matches!(a, Action::Upload { .. } | Action::MkdirRemote { .. }))
+            .map(|a| a.rel().to_string())
+            .filter(|rel| !rem.contains_key(rel.as_str()))
+            .collect();
         // "Not on the server" is only true where the server was listed. Under a
         // directory that could not be read, a local file with no journal row
         // may well exist remotely, in a newer version (#357).
@@ -420,10 +427,13 @@ impl Engine {
         // A row that is gone on both sides must not outlive this run: the next
         // one may rebuild an unchanged subtree from the journal, and a stale
         // row would come back as a remote file the user "deleted" (#355).
+        // Nor may the row of a path that has to be created again: if that
+        // fails, the next run would read it as deleted on the server.
         if complete {
             for entry in &db_entries {
                 let path = entry.path.as_str();
-                if !loc.contains_key(path) && !rem.contains_key(path) {
+                if !rem.contains_key(path) && (!loc.contains_key(path) || recreated.contains(path))
+                {
                     db.remove(path)?;
                 }
             }
@@ -898,7 +908,7 @@ impl Engine {
                     std::fs::create_dir_all(parent)?;
                 }
                 if src.exists() {
-                    std::fs::rename(&src, &dst)?;
+                    crate::rename::move_file(&src, &dst)?;
                 }
                 db.rename(from, to)?;
                 Ok(())
