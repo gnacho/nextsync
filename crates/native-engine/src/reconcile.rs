@@ -361,10 +361,12 @@ pub fn reconcile(
 }
 
 /// Local deletions of `plan` whose file the server still lists (same file id)
-/// under another name, without a local edit. Directories never qualify, because
-/// deleting one takes whatever it holds. It does not matter whether the journal
-/// already had the new name: a run that records it but does not get to delete
-/// the old one has to be finished by the next run.
+/// under another name that `plan` does not delete there, without a local edit.
+/// If the plan deletes that name too, the two deletions can take the last copy.
+/// Directories never qualify, because deleting one takes whatever it holds. It
+/// does not matter whether the journal already had the new name: a run that
+/// records it but does not get to delete the old one has to be finished by the
+/// next run.
 pub(crate) fn deletes_of_renamed_files<'a>(
     plan: &'a [Action],
     local: &[LocalEntry],
@@ -373,9 +375,19 @@ pub(crate) fn deletes_of_renamed_files<'a>(
 ) -> HashSet<&'a str> {
     let loc: HashMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
     let jr: HashMap<&str, &DbEntry> = db.iter().map(|e| (e.path.as_str(), e)).collect();
+    let leaving: HashSet<&str> = plan
+        .iter()
+        .filter(|a| matches!(a, Action::DeleteRemote { .. }))
+        .map(Action::rel)
+        .collect();
     let mut listed: HashSet<&str> = remote
         .iter()
         .filter(|r| !r.is_dir && !in_state_folder(&r.path))
+        // Deleting a folder there also takes files the plan does not name.
+        .filter(|r| {
+            let mut parents = r.path.match_indices('/').map(|(end, _)| &r.path[..end]);
+            !leaving.contains(r.path.as_str()) && !parents.any(|dir| leaving.contains(dir))
+        })
         .filter_map(|r| r.fileid.as_deref())
         .collect();
     plan.iter()
@@ -766,6 +778,91 @@ mod tests {
             );
             assert_eq!(found, HashSet::from(["old"]), "{journaled:?}");
         }
+    }
+
+    #[test]
+    fn a_folder_deleted_on_the_server_takes_files_without_their_own_action() {
+        let row_dir = DbEntry {
+            is_dir: true,
+            ..db("b", 0, 0, "e", Some("9"))
+        };
+        let listed_dir = RemoteEntry {
+            is_dir: true,
+            ..rem("b", "e2", Some("9"))
+        };
+        let local = [loc("a", 1, 1, 1)];
+        let remote = [
+            listed_dir,
+            rem("b/known", "e", Some("8")),
+            rem("b/moved", "e", Some("1")),
+        ];
+        // `c` is what an earlier name of the same file left in the journal.
+        let rows = [
+            db("a", 1, 1, "e", Some("1")),
+            row_dir,
+            db("b/known", 1, 1, "e", Some("8")),
+            db("c", 1, 1, "e", Some("1")),
+        ];
+        let plan = reconcile(
+            &local,
+            &remote,
+            &rows,
+            true,
+            crate::ConflictPolicy::KeepBoth,
+        );
+
+        for rel in ["b", "b/known"] {
+            assert!(plan.contains(&Action::DeleteRemote { rel: rel.into() }));
+        }
+        assert!(plan.contains(&Action::DeleteLocal { rel: "a".into() }));
+        assert!(plan
+            .iter()
+            .any(|a| matches!(a, Action::Download { rel, .. } if rel == "b/moved")));
+        let found = deletes_of_renamed_files(&plan, &local, &remote, &rows);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn a_new_name_that_moves_on_the_server_still_excuses_the_old_one() {
+        // `reconcile` does not plan these moves today.
+        let plan = [
+            Action::MoveRemote {
+                from: "new".into(),
+                to: "third".into(),
+            },
+            Action::DeleteLocal { rel: "old".into() },
+        ];
+        let found = deletes_of_renamed_files(
+            &plan,
+            &[loc("old", 1, 1, 1), loc("third", 1, 1, 2)],
+            &[rem("new", "e", Some("1"))],
+            &[
+                db("new", 1, 1, "e", Some("1")),
+                db("old", 1, 1, "e", Some("1")),
+            ],
+        );
+        assert_eq!(found, HashSet::from(["old"]));
+    }
+
+    #[test]
+    fn an_edit_uploaded_to_the_new_name_still_excuses_the_old_one() {
+        let local = [loc("new", 2, 9, 2), loc("old", 1, 1, 1)];
+        let remote = [rem("new", "e", Some("1"))];
+        let rows = [
+            db("new", 1, 1, "e", Some("1")),
+            db("old", 1, 1, "e", Some("1")),
+        ];
+        let plan = reconcile(
+            &local,
+            &remote,
+            &rows,
+            true,
+            crate::ConflictPolicy::KeepBoth,
+        );
+
+        assert!(plan.contains(&Action::Upload { rel: "new".into() }));
+        let found = deletes_of_renamed_files(&plan, &local, &remote, &rows);
+        assert_eq!(found, HashSet::from(["old"]));
     }
 
     #[test]

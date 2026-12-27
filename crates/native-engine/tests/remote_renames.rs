@@ -512,3 +512,58 @@ fn a_folder_renamed_while_the_server_is_listed_is_finished_later() {
     }
     assert_idle(&server, root.path());
 }
+
+/// The new names were already here and the user deleted them, while the old
+/// ones were still waiting to go. Both deletions together take the last copy.
+#[test]
+fn deleting_the_new_names_does_not_excuse_the_old_ones() {
+    let server = Server::start();
+    write_folder(&server, "a");
+    write_folder(&server, "other");
+    for dir in ["rest1", "rest2", "rest3", "rest4"] {
+        write_folder(&server, dir);
+    }
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    server.rename("a", "b");
+    server.write("other/f0.txt", "changed");
+    server.fail("PROPFIND", "other", 500, 1);
+    assert_eq!(sync(&server, root.path()).errors, 1);
+    std::fs::remove_dir_all(root.path().join("b")).unwrap();
+    let result = try_sync(&server, root.path(), &NullSink);
+
+    assert!(matches!(result, Err(Error::Safety(_))), "{result:?}");
+    assert_eq!(read(root.path(), "a/f0.txt").as_deref(), Some("a 0"));
+    assert_eq!(server.read("b/f0.txt").as_deref(), Some("a 0"));
+}
+
+/// Deleting a folder on the server also takes the files that moved into it and
+/// were never seen here, so those do not excuse the old names either.
+#[test]
+fn files_moved_into_a_deleted_folder_do_not_excuse_the_old_ones() {
+    let server = Server::start();
+    for dir in ["a", "other", "rest"] {
+        write_folder(&server, dir);
+    }
+    server.mkdir("b");
+    server.write("b/first.txt", "first");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    server.rename("a", "c");
+    server.write("other/f0.txt", "changed");
+    server.fail("PROPFIND", "other", 500, 1);
+    assert_eq!(sync(&server, root.path()).errors, 1);
+    for n in 0..10 {
+        server.rename(&format!("c/f{n}.txt"), &format!("b/f{n}.txt"));
+    }
+    server.remove("c");
+    std::fs::remove_dir_all(root.path().join("b")).unwrap();
+    std::fs::remove_dir_all(root.path().join("c")).unwrap();
+    let result = try_sync(&server, root.path(), &NullSink);
+
+    assert!(matches!(result, Err(Error::Safety(_))), "{result:?}");
+    assert_eq!(read(root.path(), "a/f0.txt").as_deref(), Some("a 0"));
+    assert_eq!(server.read("b/f0.txt").as_deref(), Some("a 0"));
+}
