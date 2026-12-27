@@ -4,7 +4,7 @@
 //! speaks WebDAV directly, keeps its own SQLite journal and reports per-file
 //! progress through a sink.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +18,7 @@ pub mod reconcile;
 pub mod transfer;
 
 pub use db::{DbEntry, StateDb};
-pub use engine::{Engine, SyncSummary};
+pub use engine::{account_identity, Engine, SyncSummary};
 pub use http::HttpClient;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +65,11 @@ pub fn is_safe_rel(rel: &str) -> bool {
     }
     rel.split('/')
         .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
+/// Where the journal of a synced folder lives.
+pub fn journal_path(local_root: &Path) -> PathBuf {
+    local_root.join(".nextsync").join("state.db")
 }
 
 /// What to do when the same path changed on both sides.
@@ -179,7 +184,7 @@ impl EngineConfig {
     pub fn db_path(&self) -> PathBuf {
         self.db_path
             .clone()
-            .unwrap_or_else(|| self.local_root.join(".nextsync").join("state.db"))
+            .unwrap_or_else(|| journal_path(&self.local_root))
     }
 }
 

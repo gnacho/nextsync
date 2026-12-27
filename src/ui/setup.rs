@@ -1183,7 +1183,15 @@ fn present_add_folder_dialog(
                 spaces.get(index as usize).map(|space| space.id.clone())
             })
             .or_else(|| ctx.state.borrow().space_id.clone());
-        match validate_add_folder(provider, &local_root, &remote_text, chosen_space.as_deref()) {
+        let folder =
+            validate_add_folder(provider, &local_root, &remote_text, chosen_space.as_deref())
+                .and_then(|folder| {
+                    ctx.config_store
+                        .check_local_root_free(&folder.local_root)
+                        .map(|()| folder)
+                        .map_err(|error| t(&error.to_string()).to_string())
+                });
+        match folder {
             Ok(folder) => {
                 if ctx
                     .state
@@ -1507,7 +1515,7 @@ fn finish_setup(ctx: &SetupContext) {
         Err(error) => {
             let dialog = libadwaita::AlertDialog::new(
                 Some(t("Could Not Add the Account")),
-                Some(&error.to_string()),
+                Some(t(&error.to_string())),
             );
             dialog.add_response("ok", t("OK"));
             dialog.present(Some(&ctx.window));

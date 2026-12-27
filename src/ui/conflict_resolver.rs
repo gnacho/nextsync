@@ -41,6 +41,7 @@
 //!   catalog does not carry fall back to English. The pure activity parsing
 //!   lives in [`crate::ui::activity`] and is imported here.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -49,7 +50,7 @@ use gio::prelude::*;
 use libadwaita::prelude::*;
 
 use crate::core::conflict_files::{
-    describe_modified, find_conflicts, keep_local, keep_remote, ConflictFile,
+    describe_modified, find_conflicts, keep, system_trash, ConflictFile, Side,
 };
 use crate::core::exclusions::ExclusionMatcher;
 use crate::ui::activity::{parse_activity_line, ActivityEntry};
@@ -432,19 +433,12 @@ fn reload_deletions(target: &DeletionTarget) {
     target.actions_clamp.set_visible(true);
 }
 
-/// Which side every conflict should be resolved to (issue #77).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BulkSide {
-    Local,
-    Remote,
-}
-
 /// Wire the two bulk buttons: confirm with the real count, then resolve
 /// every conflict in one pass and reload.
 fn wire_bulk_buttons(bulk_bar: &gtk4::Box, target: &ReloadTarget) {
     let mut side_buttons = [
-        (BulkSide::Local, t("Keep Local for All")),
-        (BulkSide::Remote, t("Keep Remote for All")),
+        (Side::Local, t("Keep Local for All")),
+        (Side::Remote, t("Keep Remote for All")),
     ];
     for (side, label) in side_buttons.iter_mut() {
         let button = gtk4::Button::builder().label(*label).build();
@@ -456,20 +450,20 @@ fn wire_bulk_buttons(bulk_bar: &gtk4::Box, target: &ReloadTarget) {
 }
 
 /// Ask for confirmation with the conflict count, then resolve them all.
-fn confirm_bulk_resolve(target: &ReloadTarget, side: BulkSide) {
+fn confirm_bulk_resolve(target: &ReloadTarget, side: Side) {
     let conflicts = find_conflicts(&target.local_root, &target.matcher);
     if conflicts.is_empty() {
         return;
     }
     let count = conflicts.len();
     let (question, action, done) = match side {
-        BulkSide::Local => (
-            t("Keep the local version of all {count} conflicted copy(ies)? The conflicted copies are deleted."),
+        Side::Local => (
+            t("Keep the local version of all {count} conflicted copy(ies)? The server versions go to the trash. If a file has several copies, only the newest one is kept."),
             t("Keep Local for All"),
             t("Kept the local version of {count} file(s)"),
         ),
-        BulkSide::Remote => (
-            t("Keep the server version of all {count} conflicted copy(ies)? The working files are replaced."),
+        Side::Remote => (
+            t("Keep the server version of all {count} conflicted copy(ies)? The conflicted copies, which hold your changes, go to the trash."),
             t("Keep Remote for All"),
             t("Kept the server version of {count} file(s)"),
         ),
@@ -487,23 +481,36 @@ fn confirm_bulk_resolve(target: &ReloadTarget, side: BulkSide) {
             return;
         }
         dialog.close();
-        let resolved = apply_bulk_resolve(&target_for_apply, side);
+        let conflicts = find_conflicts(&target_for_apply.local_root, &target_for_apply.matcher);
+        let (resolved, unresolved) = resolve(side, &conflicts, &system_trash);
         target_for_apply.toast(done.replacen("{count}", &resolved.to_string(), 1));
+        if let Some(message) = unresolved {
+            target_for_apply.toast(message);
+        }
         target_for_apply.reload();
     });
     dialog.present(Some(&target.parent));
 }
 
-/// Resolve every conflict to `side`; returns how many succeeded.
-fn apply_bulk_resolve(target: &ReloadTarget, side: BulkSide) -> usize {
-    let conflicts = find_conflicts(&target.local_root, &target.matcher);
-    conflicts
-        .iter()
-        .filter(|conflict| match side {
-            BulkSide::Local => keep_local(conflict),
-            BulkSide::Remote => keep_remote(conflict),
-        })
-        .count()
+/// Resolve `conflicts` to `side`: how many files were resolved and, when some
+/// were not, what to tell the person.
+fn resolve(
+    side: Side,
+    conflicts: &[ConflictFile],
+    trash: &dyn Fn(&Path) -> std::io::Result<()>,
+) -> (usize, Option<String>) {
+    let trash_failed = Cell::new(false);
+    let watched = |path: &Path| trash(path).inspect_err(|_| trash_failed.set(true));
+    let (resolved, failed) = keep(side, conflicts, &watched);
+    let message = (failed > 0).then(|| {
+        let message = if trash_failed.get() {
+            t("Some files could not be moved to the trash. Nothing was deleted.")
+        } else {
+            t("Some conflicts could not be resolved. No file was permanently deleted.")
+        };
+        message.to_string()
+    });
+    (resolved, message)
 }
 
 /// Rebuild the Conflicts list from a fresh scan.
@@ -595,14 +602,19 @@ fn build_conflict_row(conflict: &ConflictFile, target: &ReloadTarget) -> gtk4::L
     let target_local = target.clone();
     let keep_local_button = gtk4::Button::builder().label(t("Keep Local")).build();
     keep_local_button.set_tooltip_text(Some(t(
-        "Delete the conflicted copy, keep the working file.",
+        "Keep your version, from the conflicted copy. The server version goes to the trash.",
     )));
     keep_local_button.connect_clicked(move |_| {
-        if keep_local(&conflict_local) {
-            target_local.toast(
-                t("Kept local version of {name}").replace("{name}", &conflict_local.original_name),
-            );
-            target_local.reload();
+        let one = std::slice::from_ref(&conflict_local);
+        match resolve(Side::Local, one, &system_trash).1 {
+            None => {
+                target_local.toast(
+                    t("Kept local version of {name}")
+                        .replace("{name}", &conflict_local.original_name),
+                );
+                target_local.reload();
+            }
+            Some(message) => target_local.toast(message),
         }
     });
     actions.append(&keep_local_button);
@@ -614,15 +626,19 @@ fn build_conflict_row(conflict: &ConflictFile, target: &ReloadTarget) -> gtk4::L
         .css_classes(["suggested-action"])
         .build();
     keep_remote_button.set_tooltip_text(Some(t(
-        "Replace the working file with the conflicted copy.",
+        "Keep the server version. The conflicted copy, with your changes, goes to the trash.",
     )));
     keep_remote_button.connect_clicked(move |_| {
-        if keep_remote(&conflict_remote) {
-            target_remote.toast(
-                t("Kept remote version of {name}")
-                    .replace("{name}", &conflict_remote.original_name),
-            );
-            target_remote.reload();
+        let one = std::slice::from_ref(&conflict_remote);
+        match resolve(Side::Remote, one, &system_trash).1 {
+            None => {
+                target_remote.toast(
+                    t("Kept remote version of {name}")
+                        .replace("{name}", &conflict_remote.original_name),
+                );
+                target_remote.reload();
+            }
+            Some(message) => target_remote.toast(message),
         }
     });
     actions.append(&keep_remote_button);
@@ -704,6 +720,27 @@ fn recent_row(entry: &ActivityEntry) -> gtk4::ListBoxRow {
 mod tests {
     use super::*;
     use crate::util::i18n::{reset_locale, set_locale, Locale};
+
+    #[test]
+    fn a_failing_trash_is_named_as_the_reason() {
+        set_locale(Locale::English);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let copy = "a (Nextcloud conflicted copy 2026-08-11 09-30-00).txt";
+        std::fs::write(dir.path().join(copy), "mine").expect("write");
+        std::fs::write(dir.path().join("a.txt"), "server").expect("write");
+        let found = find_conflicts(
+            dir.path(),
+            &ExclusionMatcher::new(Vec::<String>::new(), true),
+        );
+        let broken = |_: &Path| Err(std::io::ErrorKind::Unsupported.into());
+        let (resolved, message) = resolve(Side::Local, &found, &broken);
+        assert_eq!(resolved, 0);
+        assert_eq!(
+            message.as_deref(),
+            Some("Some files could not be moved to the trash. Nothing was deleted.")
+        );
+        reset_locale();
+    }
 
     struct FakeLog(Vec<String>);
 

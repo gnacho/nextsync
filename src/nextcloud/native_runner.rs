@@ -6,7 +6,7 @@
 use crate::core::scheduler::{SyncOutcome, SyncRunner};
 use crate::nextcloud::credentials::{CredentialLookup, CredentialSource, KeyringCredentialSource};
 use crate::nextcloud::sync_progress::SyncProgress;
-use crate::storage::config::{AccountConfig, FolderConfig, NetworkConfig};
+use crate::storage::config::{AccountConfig, ConfigStore, FolderConfig, NetworkConfig};
 use native_engine::{
     CancelToken, Engine, EngineConfig, ExitState, Progress, ProgressSink, Provider,
 };
@@ -64,6 +64,7 @@ pub struct NativeEngineRunner {
     network: NetworkConfig,
     progress: async_channel::Sender<SyncProgress>,
     credentials: Option<Arc<dyn CredentialSource>>,
+    config_store: Option<ConfigStore>,
     cancel: CancelToken,
     another_sync_needed: Rc<Cell<bool>>,
 }
@@ -81,6 +82,7 @@ impl NativeEngineRunner {
             network,
             progress,
             credentials: Some(Arc::new(KeyringCredentialSource)),
+            config_store: ConfigStore::new().ok(),
             cancel: CancelToken::new(),
             another_sync_needed: Rc::default(),
         }
@@ -88,6 +90,11 @@ impl NativeEngineRunner {
 
     pub fn with_credentials(mut self, source: Arc<dyn CredentialSource>) -> Self {
         self.credentials = Some(source);
+        self
+    }
+
+    pub fn with_config_store(mut self, store: ConfigStore) -> Self {
+        self.config_store = Some(store);
         self
     }
 
@@ -137,6 +144,23 @@ impl SyncRunner for NativeEngineRunner {
         _reasons: &[crate::core::triggers::Trigger],
         on_finished: Box<dyn FnOnce(SyncOutcome, u64) + 'static>,
     ) {
+        // Two pairs on one local folder would copy the files of each remote
+        // to the other. Read on every pass, so that removing one is enough
+        // for the other to go on (issue #371).
+        if let Some(store) = &self.config_store {
+            let refused = match store.is_configured_twice(&self.folder.local_root) {
+                Ok(false) => None,
+                Ok(true) => Some(SyncOutcome::ConfiguredTwice),
+                Err(error) => {
+                    eprintln!("sync: could not check the configured folders: {error}");
+                    Some(SyncOutcome::Failed)
+                }
+            };
+            if let Some(outcome) = refused {
+                glib::spawn_future_local(async move { on_finished(outcome, 0) });
+                return;
+            }
+        }
         let Some(source) = self.credentials.clone() else {
             glib::spawn_future_local(async move { on_finished(SyncOutcome::Failed, 0) });
             return;
@@ -217,6 +241,10 @@ impl SyncRunner for NativeEngineRunner {
         self.cancel.cancel();
     }
 }
+
+#[cfg(test)]
+#[path = "../../crates/native-engine/tests/support/mod.rs"]
+mod webdav;
 
 #[cfg(test)]
 mod tests {
@@ -453,5 +481,117 @@ mod tests {
         assert!(summary.uploaded >= 1, "expected the file to be uploaded");
         let event = rx.try_recv().expect("progress event");
         assert!(!event.action.is_empty());
+    }
+
+    struct FixedCredentials(CredentialLookup);
+
+    impl CredentialSource for FixedCredentials {
+        fn lookup(&self, _account: &AccountConfig) -> CredentialLookup {
+            self.0.clone()
+        }
+    }
+
+    /// One pass of the pair, as the scheduler starts it.
+    fn pass(
+        store: &ConfigStore,
+        account: &AccountConfig,
+        folder: &FolderConfig,
+        credentials: CredentialLookup,
+    ) -> SyncOutcome {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let (tx, _rx) = async_channel::bounded(4);
+                let mut runner = NativeEngineRunner::new(
+                    account.clone(),
+                    folder.clone(),
+                    NetworkConfig::default(),
+                    tx,
+                )
+                .with_credentials(Arc::new(FixedCredentials(credentials)))
+                .with_config_store(store.clone());
+                let outcome = std::rc::Rc::new(std::cell::Cell::new(None));
+                let done = outcome.clone();
+                runner.start(&[], Box::new(move |result, _| done.set(Some(result))));
+                while outcome.get().is_none() {
+                    context.iteration(true);
+                }
+                outcome.get().unwrap()
+            })
+            .unwrap()
+    }
+
+    /// Issue #371: settings written before the check on adding a folder may
+    /// hold the same one several times, in one account or in two.
+    #[test]
+    fn a_folder_configured_twice_does_not_sync_until_one_is_removed() {
+        let server = super::webdav::Server::start();
+        for dir in ["a", "b", "c"] {
+            server.mkdir(dir);
+            server.write(&format!("{dir}/{dir}.txt"), dir);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Docs");
+        let link = dir.path().join("link");
+        let journal = native_engine::journal_path(&root);
+        let db = native_engine::StateDb::open(&journal).unwrap();
+        db.set_meta("marker", "1").unwrap();
+        drop(db);
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let before = std::fs::read(&journal).unwrap();
+        let pair = |local: &std::path::Path, remote: &str| FolderConfig {
+            id: String::new(),
+            local_root: local.to_str().unwrap().into(),
+            remote_path: remote.into(),
+            space_id: None,
+            size_confirmed: true,
+        };
+        let user = |login: &str, folders| AccountConfig {
+            server_url: server.url.clone(),
+            login_name: login.into(),
+            folders,
+            ..AccountConfig::default()
+        };
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        store
+            .save(&crate::storage::config::Config {
+                accounts: vec![
+                    user("user", vec![pair(&root, "/a"), pair(&link, "/b")]),
+                    user("other", vec![pair(&root, "/c")]),
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+        let accounts = store.load().unwrap().accounts;
+        let password = || CredentialLookup::Found("secret".into());
+
+        for account in &accounts {
+            for folder in &account.folders {
+                for credentials in [password(), CredentialLookup::Missing] {
+                    assert_eq!(
+                        pass(&store, account, folder, credentials),
+                        SyncOutcome::ConfiguredTwice
+                    );
+                }
+            }
+        }
+        assert_eq!(server.take_log(), Vec::<String>::new());
+        assert_eq!(std::fs::read(&journal).unwrap(), before);
+        assert!(!journal.with_file_name("state.db.previous").exists());
+
+        let (first, second) = (&accounts[0].folders[0], &accounts[0].folders[1]);
+        store.remove_folder(&accounts[0].id, &second.id).unwrap();
+        assert_eq!(
+            pass(&store, &accounts[0], first, password()),
+            SyncOutcome::ConfiguredTwice,
+            "the other account still has it"
+        );
+        store.remove_account(&accounts[1].id).unwrap();
+        assert_eq!(
+            pass(&store, &accounts[0], first, password()),
+            SyncOutcome::Success
+        );
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "a");
+        assert!(!root.join("b.txt").exists() && !root.join("c.txt").exists());
     }
 }

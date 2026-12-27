@@ -1709,7 +1709,11 @@ pub fn present_add_folder_dialog(
         let outcome = if !root.is_absolute() {
             Err(ConfigError::new(t("Choose an absolute local folder.")))
         } else {
-            remote_path_for(&local_root, &remote_text)
+            // Before the review: starting fresh would drop the journal of the
+            // folder that is already synchronizing (issue #371).
+            store_for_response
+                .check_local_root_free(&local_root)
+                .and_then(|()| remote_path_for(&local_root, &remote_text))
         };
         match outcome {
             Ok(remote) => {
@@ -1729,7 +1733,7 @@ pub fn present_add_folder_dialog(
                 );
             }
             Err(error) => {
-                let message = error.to_string();
+                let message = t(&error.to_string()).to_string();
                 on_error_for_response(message.clone());
                 // Re-open with the typed values and an inline error so the user
                 // can correct them without losing what was entered.
@@ -1861,7 +1865,7 @@ fn review_then_add_folder(
                 ) {
                     Ok(_) => on_folder_added(),
                     Err(error) => {
-                        let message = error.to_string();
+                        let message = t(&error.to_string()).to_string();
                         on_error(message.clone());
                         present_add_folder_dialog(
                             store.clone(),
@@ -2694,7 +2698,7 @@ fn import_configuration(
                 Some(config) => {
                     // `save` performs the same schema validation and
                     // atomic replace as every other write.
-                    if let Err(error) = store.save(&config) {
+                    if let Err(error) = store.import(&config) {
                         eprintln!("Settings: import save failed: {error}");
                         return;
                     }
