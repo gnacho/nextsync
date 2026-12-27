@@ -2783,11 +2783,11 @@ msgstr "Copias locales restauradas"
 msgid "No file could be restored from its local conflicted copy."
 msgstr "No se pudo restaurar ningún archivo desde su copia local en conflicto."
 
-msgid "1 file was restored from a local conflicted copy and will be uploaded on the next sync."
-msgstr "Se restauró 1 archivo desde su copia local en conflicto y se subirá en la próxima sincronización."
+msgid "1 file was restored from a local conflicted copy. If the server has another version, the restored one may end up as a conflicted copy again."
+msgstr "Se restauró 1 archivo desde su copia local en conflicto. Si el servidor tiene otra versión, el restaurado puede volver a quedar como copia en conflicto."
 
-msgid "{count} files were restored from local conflicted copies and will be uploaded on the next sync."
-msgstr "Se restauraron {count} archivos desde copias locales en conflicto y se subirán en la próxima sincronización."
+msgid "{count} files were restored from local conflicted copies. If the server has other versions, the restored ones may end up as conflicted copies again."
+msgstr "Se restauraron {count} archivos desde copias locales en conflicto. Si el servidor tiene otras versiones, los restaurados pueden volver a quedar como copias en conflicto."
 
 msgid "1 copy could not be restored."
 msgstr "1 copia no se pudo restaurar."

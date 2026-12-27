@@ -120,8 +120,8 @@ fn report(restored: usize, total: usize) -> String {
     } else {
         plural(
             restored as u64,
-            t("1 file was restored from a local conflicted copy and will be uploaded on the next sync."),
-            t("{count} files were restored from local conflicted copies and will be uploaded on the next sync."),
+            t("1 file was restored from a local conflicted copy. If the server has another version, the restored one may end up as a conflicted copy again."),
+            t("{count} files were restored from local conflicted copies. If the server has other versions, the restored ones may end up as conflicted copies again."),
         )
         .replacen("{count}", &restored.to_string(), 1)
     };
@@ -164,11 +164,11 @@ mod tests {
         english();
         assert_eq!(
             report(1, 1),
-            "1 file was restored from a local conflicted copy and will be uploaded on the next sync."
+            "1 file was restored from a local conflicted copy. If the server has another version, the restored one may end up as a conflicted copy again."
         );
         assert_eq!(
             report(3, 3),
-            "3 files were restored from local conflicted copies and will be uploaded on the next sync."
+            "3 files were restored from local conflicted copies. If the server has other versions, the restored ones may end up as conflicted copies again."
         );
     }
 
@@ -177,7 +177,7 @@ mod tests {
         english();
         assert_eq!(
             report(2, 3),
-            "2 files were restored from local conflicted copies and will be uploaded on the next sync. 1 copy could not be restored."
+            "2 files were restored from local conflicted copies. If the server has other versions, the restored ones may end up as conflicted copies again. 1 copy could not be restored."
         );
         assert_eq!(
             report(0, 2),

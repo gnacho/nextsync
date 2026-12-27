@@ -5,7 +5,7 @@
 pub static CATALOG: &[(&str, &str)] = &[
     ("1 already gone from the server", "1 ya no está en el servidor"),
     ("1 copy could not be restored.", "1 copia no se pudo restaurar."),
-    ("1 file was restored from a local conflicted copy and will be uploaded on the next sync.", "Se restauró 1 archivo desde su copia local en conflicto y se subirá en la próxima sincronización."),
+    ("1 file was restored from a local conflicted copy. If the server has another version, the restored one may end up as a conflicted copy again.", "Se restauró 1 archivo desde su copia local en conflicto. Si el servidor tiene otra versión, el restaurado puede volver a quedar como copia en conflicto."),
     ("1 local conflicted copy", "1 copia local en conflicto"),
     ("1 still there", "1 sigue ahí"),
     ("A lightweight Nextcloud synchronization client for Linux.", "Un cliente de sincronización de Nextcloud ligero para Linux."),
@@ -547,7 +547,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} file disappeared from the local folder.", "Desapareció {count} archivo de la carpeta local."),
     ("{count} files", "{count} archivos"),
     ("{count} files disappeared from the local folder.", "{count} archivos desaparecieron de la carpeta local."),
-    ("{count} files were restored from local conflicted copies and will be uploaded on the next sync.", "Se restauraron {count} archivos desde copias locales en conflicto y se subirán en la próxima sincronización."),
+    ("{count} files were restored from local conflicted copies. If the server has other versions, the restored ones may end up as conflicted copies again.", "Se restauraron {count} archivos desde copias locales en conflicto. Si el servidor tiene otras versiones, los restaurados pueden volver a quedar como copias en conflicto."),
     ("{count} local conflicted copies", "{count} copias locales en conflicto"),
     ("{count} more…", "{count} más…"),
     ("{count} of {total} items were restored from the server trash.", "Se restauraron {count} de {total} elementos de la papelera del servidor."),
