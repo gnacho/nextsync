@@ -762,7 +762,10 @@ impl Engine {
             db.set_meta("root_etag", "")?;
         }
 
-        summary.another_sync_needed = held_under_deletions || deletions.left_to_upload;
+        // Not after a new failure: a deletion that cannot be applied would ask
+        // for a run again and again. Skipped files do not repeat anything.
+        summary.another_sync_needed = (held_under_deletions || deletions.left_to_upload)
+            && summary.errors == blacklisted as u32;
         summary.exit = if summary.errors > 0 {
             ExitState::Failed
         } else if summary.conflicts > 0 {

@@ -369,10 +369,11 @@ fn a_new_file_next_to_a_failed_deletion_still_reaches_the_server() {
     let blocked = blocked_folder(root);
     write_local(root, "docs/new.txt", "new");
     server.remove("docs");
-    assert_eq!(obstructed(&server, &blocked).errors, 1);
+    let first = obstructed(&server, &blocked);
+    assert_eq!((first.errors, first.another_sync_needed), (1, false));
 
     seed(root, "docs/locked.txt");
-    obstructed(&server, &blocked);
+    assert!(!obstructed(&server, &blocked).another_sync_needed);
 
     assert_eq!(server.read("docs/new.txt").as_deref(), Some("new"));
     assert!(!server.exists("docs/locked/a.txt"));

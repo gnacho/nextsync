@@ -1013,10 +1013,9 @@ impl SchedulerInner {
         };
         // A run that deletes a folder leaves what it keeps for one more run.
         // Nobody else would ask for it with push ready, and watcher events are
-        // dropped while a run is in flight. A failed run does not get one: a
-        // deletion that cannot be applied would repeat it forever.
-        let another_sync_needed = self.runner.take_another_sync_needed();
-        if another_sync_needed && matches!(outcome, SyncOutcome::Success | SyncOutcome::Conflict) {
+        // dropped while a run is in flight. A run that only skipped files ends
+        // as failed and still gets one: the engine decides.
+        if self.runner.take_another_sync_needed() {
             self.queue.add(Trigger::Retry);
         }
         // Fase 3: after a successful run the guard baseline is refreshed so
@@ -1577,7 +1576,7 @@ mod tests {
     }
 
     #[test]
-    fn work_left_by_a_failed_run_does_not_start_another() {
+    fn work_left_by_a_failed_run_starts_one_more() {
         let (scheduler, source, runner) = make_scheduler(None);
         scheduler.request(Trigger::Manual);
         run_idle(&source);
@@ -1585,9 +1584,13 @@ mod tests {
         runner.0.borrow_mut().another_sync_needed = true;
         finish(&runner, SyncOutcome::Failed);
         run_idle(&source); // cooldown
+        run_idle(&source); // start
 
+        assert_eq!(runner.0.borrow().start_calls, 2);
+        finish(&runner, SyncOutcome::Failed);
+        run_idle(&source); // cooldown
         assert_eq!(source.borrow().pending(), 0);
-        assert_eq!(runner.0.borrow().start_calls, 1);
+        assert_eq!(runner.0.borrow().start_calls, 2);
     }
 
     #[test]
