@@ -428,11 +428,12 @@ fn interrupted(e: std::io::Error) -> Error {
     Error::Transport(e.to_string())
 }
 
-fn retryable(e: &Error) -> bool {
+/// Whether the same transfer may work later without the file changing.
+pub(crate) fn retryable(e: &Error) -> bool {
     match e {
         Error::Http { status, .. } => {
-            // 423 is a temporary lock, 507 a transient quota/quota-refresh signal.
-            *status >= 500 || matches!(*status, 408 | 423 | 429 | 507)
+            // 423 is a temporary lock; 5xx includes 507, a full quota.
+            *status >= 500 || matches!(*status, 408 | 423 | 425 | 429)
         }
         Error::Transport(_) => true,
         _ => false,
