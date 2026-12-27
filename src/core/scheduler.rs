@@ -1217,14 +1217,21 @@ impl SchedulerInner {
 
     /// Change an environment setting, then run the work it was holding back.
     fn update_gate(&mut self, change: impl FnOnce(&mut Self)) {
-        let was_blocked = self.environment_gate(false).is_some();
+        let before = self.environment_gate(false);
         change(self);
-        if was_blocked
-            && self.online
-            && !self.queue.is_empty()
-            && self.environment_gate(false).is_none()
-        {
-            self.request(Trigger::NetworkRestored);
+        let Some((_, shown)) = before else {
+            return;
+        };
+        match self.environment_gate(false) {
+            None if self.online && !self.queue.is_empty() => {
+                self.request(Trigger::NetworkRestored);
+            }
+            // Still held for another reason. A pause or a review on screen
+            // does not show the old one and is left alone.
+            Some((_, message)) if self.state.snapshot().message == shown => {
+                self.state.set(AppState::Offline, message);
+            }
+            _ => {}
         }
     }
 
@@ -3171,5 +3178,20 @@ mod tests {
             drain_live(&source);
         }
         assert_eq!(runner.0.borrow().start_calls, 1, "held work was forgotten");
+    }
+
+    #[test]
+    fn the_message_follows_the_remaining_cause() {
+        let (scheduler, _source, _runner) = make_scheduler(None);
+        scheduler.set_allowed_ssids(vec!["HomeNet".to_owned()]);
+        scheduler.set_quiet_hours(around_now());
+        scheduler.set_online(false);
+        scheduler.set_active_ssid(None);
+        scheduler.set_online(true);
+        scheduler.set_active_ssid(Some("HomeNet".to_owned()));
+        assert_eq!(
+            scheduler.state().snapshot().message,
+            "Quiet hours: synchronization is suspended"
+        );
     }
 }
