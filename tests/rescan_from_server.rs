@@ -585,7 +585,7 @@ fn a_restored_copy_survives_an_approved_deletion_after_a_failed_rescan() {
 
 /// Press the button and stop while the first copy is being put back. The
 /// restore goes on when the sender is dropped, and leaves its result.
-fn pause_restoring(folder: &Fixture) -> (Sender<()>, Rc<Cell<Option<Option<usize>>>>) {
+fn pause_restoring(folder: &Fixture) -> (Sender<()>, Rc<Cell<Option<usize>>>) {
     let (started, has_started) = channel();
     let (go, wait) = channel::<()>();
     let promote = promotion(folder.policy);
@@ -602,7 +602,7 @@ fn pause_restoring(folder: &Fixture) -> (Sender<()>, Rc<Cell<Option<Option<usize
     let done = result.clone();
     folder
         .context
-        .spawn_local(async move { done.set(Some(restore.await)) });
+        .spawn_local(async move { done.set(restore.await) });
     folder.pump("the first copy", || has_started.try_recv().is_ok());
     (go, result)
 }
@@ -638,7 +638,7 @@ fn the_alert_cannot_be_answered_while_copies_are_being_restored() {
         drop(go);
         folder.pump("the rescan", || folder.runs.get() > before);
 
-        assert_eq!(result.get(), Some(Some(COPIED.len())));
+        assert_eq!(result.get(), Some(COPIED.len()));
         assert_eq!(folder.kept(), COPIED.map(copy));
         assert_eq!((folder.deletes(), folder.present_locally()), (0, FILES));
     });
@@ -659,7 +659,7 @@ fn turning_the_guard_off_waits_for_the_copies() {
         nothing_runs(&folder);
         drop(go);
         folder.pump("the run", || folder.runs.get() > before);
-        assert_eq!(result.get(), Some(Some(COPIED.len())));
+        assert_eq!(result.get(), Some(COPIED.len()));
         assert!(folder.scheduler.delete_alert().is_none());
         assert_eq!(folder.kept(), COPIED.map(copy));
     });
