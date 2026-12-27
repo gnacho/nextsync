@@ -3225,4 +3225,28 @@ mod tests {
         drain_live(&source);
         assert_eq!(runner.0.borrow().start_calls, 1);
     }
+
+    #[test]
+    fn a_pause_over_an_unreachable_server_leaves_one_probe() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Startup);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::NetworkError);
+        scheduler.set_user_paused(true);
+        drain_live(&source); // the server probe fires during the pause
+        scheduler.set_user_paused(false);
+        for _ in 0..5 {
+            scheduler.request(Trigger::RemoteInterval);
+        }
+        assert_eq!(source.borrow().pending(), 1, "exactly one probe");
+        drain_live(&source);
+        assert_eq!(runner.0.borrow().start_calls, 2);
+        finish(&runner, SyncOutcome::NetworkError);
+        scheduler.stop();
+        assert_eq!(
+            source.borrow().pending(),
+            0,
+            "a removed folder keeps no timer"
+        );
+    }
 }
