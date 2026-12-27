@@ -365,7 +365,8 @@ fn same_mtime(local: i64, remote: Option<i64>) -> bool {
     }
 }
 
-/// Directories first, then the rest, deletes last.
+/// Directories first, then the rest, deletes last. Local deletions go from
+/// children to parents: a directory is only removed once it is empty.
 fn sort_plan(actions: &mut [Action]) {
     actions.sort_by_key(|a| match a {
         Action::MkdirLocal { .. } | Action::MkdirRemote { .. } => (0, a.rel().to_string()),
@@ -374,8 +375,14 @@ fn sort_plan(actions: &mut [Action]) {
             (2, a.rel().to_string())
         }
         Action::RecordOnly { .. } => (3, a.rel().to_string()),
-        Action::DeleteRemote { .. } | Action::DeleteLocal { .. } => (4, a.rel().to_string()),
+        Action::DeleteRemote { .. } => (4, a.rel().to_string()),
+        Action::DeleteLocal { .. } => (5, a.rel().to_string()),
     });
+    let local_deletes = actions
+        .iter()
+        .position(|a| matches!(a, Action::DeleteLocal { .. }))
+        .unwrap_or(actions.len());
+    actions[local_deletes..].reverse();
 }
 
 #[cfg(test)]

@@ -10,6 +10,8 @@ use crate::storage::config::{AccountConfig, ConfigStore, FolderConfig, NetworkCo
 use native_engine::{
     CancelToken, Engine, EngineConfig, ExitState, Progress, ProgressSink, Provider,
 };
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Counts the deletions the run applied locally. A failed run returns no
@@ -60,6 +62,7 @@ pub struct NativeEngineRunner {
     credentials: Option<Arc<dyn CredentialSource>>,
     config_store: Option<ConfigStore>,
     cancel: CancelToken,
+    another_sync_needed: Rc<Cell<bool>>,
 }
 
 impl NativeEngineRunner {
@@ -77,6 +80,7 @@ impl NativeEngineRunner {
             credentials: Some(Arc::new(KeyringCredentialSource)),
             config_store: ConfigStore::new().ok(),
             cancel: CancelToken::new(),
+            another_sync_needed: Rc::default(),
         }
     }
 
@@ -179,6 +183,8 @@ impl SyncRunner for NativeEngineRunner {
             deleted_local: std::sync::Arc::clone(&deleted_local),
         };
         let cancel = self.cancel.clone();
+        let another_sync_needed = Rc::clone(&self.another_sync_needed);
+        another_sync_needed.set(false);
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || engine.run(&sink, &cancel)).await;
             if let Ok(Ok(summary)) = &result {
@@ -192,6 +198,7 @@ impl SyncRunner for NativeEngineRunner {
                     summary.conflicts,
                     summary.errors
                 );
+                another_sync_needed.set(summary.another_sync_needed);
             }
             let outcome = match result {
                 Ok(Ok(summary)) => match summary.exit {
@@ -220,6 +227,10 @@ impl SyncRunner for NativeEngineRunner {
 
     fn update_sync_config(&mut self, sync: &crate::storage::config::SyncConfig) {
         self.account.sync = sync.clone();
+    }
+
+    fn take_another_sync_needed(&mut self) -> bool {
+        self.another_sync_needed.take()
     }
 
     fn cancel(&mut self) {
@@ -265,6 +276,87 @@ mod tests {
             space_id: Some("space-1".into()),
             size_confirmed: true,
         }
+    }
+
+    struct Password;
+
+    impl CredentialSource for Password {
+        fn lookup(&self, _: &AccountConfig) -> CredentialLookup {
+            CredentialLookup::Found("secret".into())
+        }
+    }
+
+    /// One run of the runner: how it ended and whether it asks for one more.
+    fn run_once(runner: &mut NativeEngineRunner) -> (SyncOutcome, bool) {
+        let context = glib::MainContext::new();
+        let outcome = context
+            .with_thread_default(|| {
+                let done = Rc::new(std::cell::RefCell::new(None));
+                let slot = Rc::clone(&done);
+                runner.start(
+                    &[],
+                    Box::new(move |outcome, _| *slot.borrow_mut() = Some(outcome)),
+                );
+                while done.borrow().is_none() {
+                    context.iteration(true);
+                }
+                done.take().unwrap()
+            })
+            .unwrap();
+        (outcome, runner.take_another_sync_needed())
+    }
+
+    /// A synchronized `docs/a.txt` that is then edited here while the server
+    /// deletes `docs`. With `rejected`, another file was already being skipped.
+    fn kept_after_folder_deletion(rejected: bool) {
+        let server = super::webdav::Server::start();
+        server.mkdir("docs");
+        server.write("docs/a.txt", "synced");
+        let root = tempfile::tempdir().unwrap();
+        let (tx, _rx) = async_channel::bounded(64);
+        let mut acc = AccountConfig {
+            server_url: server.url.clone(),
+            login_name: "user".into(),
+            provider: crate::nextcloud::provider::Provider::Nextcloud,
+            ..AccountConfig::default()
+        };
+        acc.delete_guard.enabled = false;
+        let mut local = folder(root.path().to_str().unwrap());
+        local.remote_path = String::new();
+        local.space_id = None;
+        let mut runner = NativeEngineRunner::new(acc, local, NetworkConfig::default(), tx)
+            .with_credentials(Arc::new(Password));
+        assert_eq!(run_once(&mut runner), (SyncOutcome::Success, false));
+
+        let ending = if rejected {
+            std::fs::write(root.path().join("bad.txt"), "bad").unwrap();
+            server.fail("PUT", "bad.txt", 400, usize::MAX);
+            for _ in 0..4 {
+                assert_eq!(run_once(&mut runner), (SyncOutcome::Failed, false));
+            }
+            SyncOutcome::Failed
+        } else {
+            SyncOutcome::Success
+        };
+        std::fs::write(root.path().join("docs/a.txt"), "edited here").unwrap();
+        server.remove("docs");
+
+        assert_eq!(run_once(&mut runner), (ending, true), "one more is needed");
+        assert!(!server.exists("docs/a.txt"));
+        for _ in 0..4 {
+            assert_eq!(run_once(&mut runner), (ending, false), "and only one");
+        }
+        assert_eq!(server.read("docs/a.txt").as_deref(), Some("edited here"));
+    }
+
+    #[test]
+    fn what_a_deletion_keeps_asks_for_one_more_run() {
+        kept_after_folder_deletion(false);
+    }
+
+    #[test]
+    fn a_skipped_file_does_not_take_the_extra_run_away() {
+        kept_after_folder_deletion(true);
     }
 
     #[test]

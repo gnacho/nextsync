@@ -452,6 +452,18 @@ fn discard_part(part: &Path) {
     let _ = std::fs::remove_file(version_sidecar(part));
 }
 
+/// Remove what unfinished downloads left in `dir`. The version marker tells a
+/// part file of the engine from one of the user.
+pub(crate) fn discard_leftovers(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.to_string_lossy().ends_with(".part.etag") {
+            discard_part(&path.with_extension(""));
+        }
+    }
+    Ok(())
+}
+
 fn temp_path(dest: &Path) -> PathBuf {
     let mut name = dest.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
