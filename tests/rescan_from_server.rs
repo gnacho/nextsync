@@ -388,6 +388,32 @@ fn rescan_tries_the_skipped_files_again() {
     });
 }
 
+/// One file the server refuses makes the rescan end with an error. The files
+/// that did come back are guarded all the same.
+#[test]
+fn a_rescan_that_misses_a_file_still_guards_the_others() {
+    with_context(|context| {
+        let folder = Fixture::new(context, Provider::Nextcloud);
+        let refused = format!("{}/{}", folder.base, name(FILES - 1));
+        folder.server.fail("GET", &refused, 400, usize::MAX);
+        folder.lose(FILES);
+        folder.alert();
+        folder.rescan();
+        assert_eq!(folder.present_locally(), FILES - 1);
+        assert_eq!(folder.scheduler.state().snapshot().state, AppState::Error);
+
+        folder.lose(12);
+        let before = folder.runs.get();
+        folder.scheduler.request(Trigger::Manual);
+        folder.pump("an answer", || {
+            folder.scheduler.delete_alert().is_some() || folder.runs.get() > before
+        });
+
+        assert_eq!(folder.deletes(), 0);
+        assert!(folder.scheduler.delete_alert().is_some());
+    });
+}
+
 /// What an interrupted download left behind is only continued when it belongs
 /// to the version the server has now.
 #[test]
