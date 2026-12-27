@@ -92,6 +92,8 @@ pub enum SyncOutcome {
     KeyringLocked,
     /// No credentials are stored for this account (issue #95).
     NoCredentials,
+    /// Another configured folder uses the same local folder (issue #371).
+    ConfiguredTwice,
     /// The synchronization failed (any other error).
     Failed,
     /// The account's server is unreachable (transport failure). Treated as
@@ -226,6 +228,8 @@ struct SchedulerInner {
     /// syncing); a recovery probe periodically re-checks the server and
     /// clears the gate on the first success.
     server_unreachable: bool,
+    /// The last run was refused because the local folder is configured twice.
+    configured_twice: bool,
     /// Shared flag: true while a run is in flight, false the moment it
     /// finishes. The progress forwarder reads it so stale events drained
     /// after the run's `set_progress(None)` cannot repaint the label
@@ -278,6 +282,7 @@ impl Scheduler {
             quiet_hours: None,
             auth_required: false,
             server_unreachable: false,
+            configured_twice: false,
             run_active: None,
             consecutive_failing_syncs: 0,
             remote_push_ready: false,
@@ -472,6 +477,15 @@ impl Scheduler {
     /// re-arms the gate if they are still wrong.
     pub fn credentials_renewed(&self) {
         self.inner.borrow_mut().credentials_renewed();
+    }
+
+    /// The configuration changed: a folder that was stopped for sharing its
+    /// local folder tries again, in case the other one is gone (issue #371).
+    pub fn configuration_changed(&self) {
+        let mut inner = self.inner.borrow_mut();
+        if std::mem::take(&mut inner.configured_twice) {
+            inner.request(Trigger::Retry);
+        }
     }
 
     /// Whether a reconciliation is currently running.
@@ -978,6 +992,16 @@ impl SchedulerInner {
                 self.consecutive_failing_syncs += 1;
                 self.state
                     .set(AppState::KeyringLocked, t("Password keyring is locked"));
+                (false, false)
+            }
+            SyncOutcome::ConfiguredTwice => {
+                self.configured_twice = true;
+                self.keyring_locked = false;
+                self.server_unreachable = false;
+                self.state.set(
+                    AppState::Error,
+                    t("This local folder is configured twice. Remove one of them."),
+                );
                 (false, false)
             }
             SyncOutcome::Failed => {
@@ -2902,5 +2926,34 @@ mod tests {
         assert_eq!(first.state().snapshot().state, AppState::IdleOk);
         assert_eq!(second.state().snapshot().state, AppState::IdleOk);
         assert_eq!(third.state().snapshot().state, AppState::IdleOk);
+    }
+
+    /// Issue #371: not a credential problem, and over as soon as the other
+    /// folder leaves the configuration.
+    #[test]
+    fn a_folder_configured_twice_shows_an_error_and_retries_when_the_settings_change() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.configuration_changed();
+        assert_eq!(source.borrow().pending(), 0, "nothing to retry");
+        scheduler.request(Trigger::Startup);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::NetworkError);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::ConfiguredTwice);
+
+        let snapshot = scheduler.state().snapshot();
+        assert_eq!(snapshot.state, AppState::Error);
+        assert_eq!(
+            snapshot.message,
+            t("This local folder is configured twice. Remove one of them.")
+        );
+        assert!(!scheduler.auth_required());
+        assert!(!scheduler.keyring_locked());
+
+        scheduler.configuration_changed();
+        run_idle(&source);
+        assert_eq!(runner.0.borrow().start_calls, 3);
+        finish(&runner, SyncOutcome::Success);
+        assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
     }
 }

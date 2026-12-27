@@ -121,6 +121,9 @@ pub fn failure_notification(outcome: &crate::core::scheduler::SyncOutcome) -> Op
         SyncOutcome::NoCredentials => Some(crate::util::i18n::t(
             "No credentials are saved for this account.",
         )),
+        SyncOutcome::ConfiguredTwice => Some(crate::util::i18n::t(
+            "This local folder is configured twice. Remove one of them.",
+        )),
         SyncOutcome::Failed => Some(crate::util::i18n::t("A synchronization failed.")),
         // A transport failure is a transient network condition (the server is
         // unreachable), not a problem the account needs a notification for:

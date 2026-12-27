@@ -355,7 +355,8 @@ impl Engine {
             self.ensure_remote_root(&http)?;
         }
 
-        let db = StateDb::open(&self.cfg.db_path())?;
+        let identity = journal_identity(&self.cfg, &endpoints);
+        let db = StateDb::open_for(&self.cfg.db_path(), &identity, self.cfg.dry_run)?;
         let db_entries = db.load_all()?;
 
         sink.event(Progress::new("checking", "/"));
@@ -1472,6 +1473,62 @@ fn inode_of_meta(meta: Option<&std::fs::Metadata>) -> u64 {
     }
 }
 
+/// Names the remote folder a journal describes: provider, server, user, space
+/// and path. Spellings that reach the same folder give the same name (#371).
+fn journal_identity(cfg: &EngineConfig, ep: &Endpoints) -> String {
+    let space = match cfg.provider {
+        Provider::Nextcloud => "",
+        // From the endpoint and not from the settings: a folder with no space
+        // of its own uses the one the server answered with.
+        Provider::OpenCloud => ep
+            .space_root
+            .strip_prefix(&format!("{}/dav/spaces/", cfg.base_url))
+            .unwrap_or(&ep.space_root),
+    };
+    let path: Vec<&str> = cfg
+        .remote_path
+        .trim()
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect();
+    [
+        cfg.provider.as_str(),
+        &account_identity(&cfg.base_url, &cfg.username),
+        &crate::http::percent_decode(space),
+        &format!("/{}", path.join("/")),
+    ]
+    .join("\n")
+}
+
+/// The server and user part of a journal identity. The app treats logins that
+/// only differ in case as one account.
+pub fn account_identity(server_url: &str, username: &str) -> String {
+    format!(
+        "{}\n{}",
+        normalized_server(server_url),
+        username.trim().to_lowercase()
+    )
+}
+
+/// Scheme and host in lower case, without credentials, default port or
+/// trailing slash.
+fn normalized_server(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let scheme = scheme.to_lowercase();
+    let (host, path) = match rest.find('/') {
+        Some(at) => rest.split_at(at),
+        None => (rest, ""),
+    };
+    let host = host.rsplit('@').next().unwrap_or(host).to_lowercase();
+    let host = match scheme.as_str() {
+        "https" => host.strip_suffix(":443").unwrap_or(&host),
+        "http" => host.strip_suffix(":80").unwrap_or(&host),
+        _ => &host,
+    };
+    format!("{scheme}://{host}{path}")
+}
+
 fn join_remote(base: &str, path: &str) -> String {
     let p = path.trim().trim_matches('/');
     if p.is_empty() {
@@ -1971,5 +2028,60 @@ mod tests {
         assert!(remote
             .iter()
             .all(|entry| !entry.path.starts_with("obsolete")));
+    }
+
+    fn identity(provider: Provider, url: &str, user: &str, space: &str, path: &str) -> String {
+        let cfg = EngineConfig::new(provider, url, user, "secret", "/tmp/unused", path);
+        let root = format!("{}/dav/spaces/{space}", cfg.base_url);
+        let endpoints = Endpoints {
+            remote_root: join_remote(&root, path),
+            upload_root: root.clone(),
+            space_root: root,
+        };
+        journal_identity(&cfg, &endpoints)
+    }
+
+    #[test]
+    fn spellings_of_one_remote_folder_share_the_journal_identity() {
+        let nc = Provider::Nextcloud;
+        let one = identity(nc, "https://cloud.example.com", "alice", "", "/Docs/Work");
+        for (url, user, path) in [
+            ("https://cloud.example.com/", "alice", "Docs/Work/"),
+            ("HTTPS://Cloud.Example.com:443", "Alice", "/Docs//./Work"),
+            ("https://alice:x@cloud.example.com", " alice ", "/Docs/Work"),
+        ] {
+            assert_eq!(
+                identity(nc, url, user, "", path),
+                one,
+                "{url} {user} {path}"
+            );
+        }
+        assert!(!one.contains("secret"));
+    }
+
+    #[test]
+    fn every_part_of_the_remote_changes_the_journal_identity() {
+        let oc = Provider::OpenCloud;
+        let url = "https://cloud.example.com";
+        let all = [
+            identity(oc, url, "alice", "s$1", "/Docs"),
+            identity(Provider::Nextcloud, url, "alice", "s$1", "/Docs"),
+            identity(oc, "https://other.example.com", "alice", "s$1", "/Docs"),
+            identity(
+                oc,
+                "https://cloud.example.com:8443",
+                "alice",
+                "s$1",
+                "/Docs",
+            ),
+            identity(oc, "https://cloud.example.com/sub", "alice", "s$1", "/Docs"),
+            identity(oc, url, "bob", "s$1", "/Docs"),
+            identity(oc, url, "alice", "s$2", "/Docs"),
+            identity(oc, url, "alice", "s$1", "/docs"),
+            identity(oc, url, "alice", "s$1", ""),
+        ];
+        let distinct: BTreeSet<&String> = all.iter().collect();
+        assert_eq!(distinct.len(), all.len(), "{all:#?}");
+        assert_eq!(identity(oc, url, "alice", "s%241", "/Docs"), all[0]);
     }
 }

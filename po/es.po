@@ -1655,6 +1655,18 @@ msgstr "Carpeta remota (opcional, por defecto /)"
 msgid "This local folder is already added."
 msgstr "Esta carpeta local ya está añadida."
 
+#: src/storage/config.rs
+msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
+msgstr "Esta carpeta local ya está configurada. Quítala primero para sincronizarla con otra carpeta remota."
+
+#: src/core/scheduler.rs
+msgid "This local folder is configured twice. Remove one of them."
+msgstr "Esta carpeta local está configurada dos veces. Quita una de ellas."
+
+#: src/storage/config.rs
+msgid "The previous synchronization history of this folder could not be set aside. Try again in a moment."
+msgstr "No se pudo apartar el historial de sincronización anterior de esta carpeta. Vuelve a intentarlo en un momento."
+
 #: src/nextsync/ui/setup.py:403
 msgid "No Folders"
 msgstr "Sin carpetas"
