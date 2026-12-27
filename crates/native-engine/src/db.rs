@@ -212,24 +212,19 @@ impl StateDb {
         Ok(())
     }
 
-    /// A transfer that keeps failing is retried up to `attempts` runs and then
-    /// left alone until its signature changes (`#266`-style blacklisting).
-    pub fn failure_attempts(&self, path: &str, signature: &str) -> Result<u32> {
+    /// How many runs in a row this version of `path` failed, and when it last
+    /// did. `None` when it has no failures, or only those of another version.
+    pub fn failure(&self, path: &str, signature: &str) -> Result<Option<(u32, i64)>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT attempts, signature FROM failures WHERE path = ?1")?;
-        let mut rows = stmt.query(params![path])?;
+            .prepare("SELECT attempts, at FROM failures WHERE path = ?1 AND signature = ?2")?;
+        let mut rows = stmt.query(params![path, signature])?;
         match rows.next()? {
             Some(row) => {
                 let attempts: i64 = row.get(0)?;
-                let stored: String = row.get(1)?;
-                // A different version of the file gets a fresh chance.
-                if stored != signature {
-                    return Ok(0);
-                }
-                Ok(attempts.max(0) as u32)
+                Ok(Some((attempts.max(0) as u32, row.get(1)?)))
             }
-            None => Ok(0),
+            None => Ok(None),
         }
     }
 
@@ -250,16 +245,6 @@ impl StateDb {
     pub fn clear_failure(&self, path: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM failures WHERE path = ?1", params![path])?;
-        Ok(())
-    }
-
-    /// Drop blacklist rows for a path and everything below it: a directory that
-    /// disappeared must not keep its children blacklisted forever.
-    pub fn clear_failures_under(&self, path: &str) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM failures WHERE path = ?1 OR path LIKE ?2",
-            params![path, format!("{path}/%")],
-        )?;
         Ok(())
     }
 }
@@ -365,7 +350,7 @@ mod tests {
             ]
         );
         assert_eq!(db.get_meta("root_etag").unwrap(), None);
-        assert_eq!(db.failure_attempts("sub/lost", "s").unwrap(), 0);
+        assert_eq!(db.failure("sub/lost", "s").unwrap(), None);
     }
 
     #[cfg(unix)]
@@ -396,8 +381,9 @@ mod tests {
 
         db.forget(&["a".to_string()]).unwrap();
 
-        assert_eq!(db.failure_attempts("a", "sig").unwrap(), 0);
-        assert_eq!(db.failure_attempts("b", "sig").unwrap(), 1);
+        assert_eq!(db.failure("a", "sig").unwrap(), None);
+        let kept = db.failure("b", "sig").unwrap();
+        assert_eq!(kept.map(|(attempts, _)| attempts), Some(1));
         assert_eq!(db.get_meta("root_etag").unwrap(), None);
     }
 

@@ -36,6 +36,18 @@ struct State {
     delay: std::time::Duration,
     listing: usize,
     peak: usize,
+    pace: Option<Pace>,
+    /// How long a PUT waits for its answer.
+    answer_delay: std::time::Duration,
+}
+
+/// How the body of a GET leaves the server.
+#[derive(Clone, Copy)]
+pub struct Pace {
+    pub piece: usize,
+    pub gap: std::time::Duration,
+    /// Go silent, with the connection open, after this many bytes.
+    pub silent_after: Option<usize>,
 }
 
 impl State {
@@ -130,6 +142,15 @@ impl Server {
         });
     }
 
+    /// Send every file like this from now on.
+    pub fn pace(&self, pace: Option<Pace>) {
+        self.state.lock().unwrap().pace = pace;
+    }
+
+    pub fn slow_answers(&self, delay: std::time::Duration) {
+        self.state.lock().unwrap().answer_delay = delay;
+    }
+
     /// Make every PROPFIND take this long, like a server far away.
     pub fn slow_listings(&self, delay: std::time::Duration) {
         self.state.lock().unwrap().delay = delay;
@@ -208,12 +229,39 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
         shared.lock().unwrap().listing -= 1;
     }
     let (status, body) = respond(&mut shared.lock().unwrap(), &method, &path, &headers, body);
+    let (etag, pace, answer_delay) = {
+        let state = shared.lock().unwrap();
+        let etag = state.nodes.get(&path).map(|node| node.etag);
+        (etag, state.pace, state.answer_delay)
+    };
+    if method == "PUT" {
+        std::thread::sleep(answer_delay);
+    }
+    let etag = match etag {
+        Some(etag) if method == "GET" => format!("ETag: \"e{etag}\"\r\n"),
+        _ => String::new(),
+    };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} Test\r\n{etag}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(&body);
+    let Some(pace) = pace.filter(|_| method == "GET" && status < 300) else {
+        let _ = stream.write_all(&body);
+        return;
+    };
+    let mut sent = 0;
+    for piece in body.chunks(pace.piece) {
+        if pace.silent_after.is_some_and(|limit| sent >= limit) {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            return;
+        }
+        if stream.write_all(piece).is_err() {
+            return;
+        }
+        sent += piece.len();
+        std::thread::sleep(pace.gap);
+    }
 }
 
 fn respond(
@@ -270,14 +318,15 @@ fn respond(
             let Some(content) = state.nodes.get(path).and_then(|n| n.content.clone()) else {
                 return (404, Vec::new());
             };
-            let start = headers
-                .get("range")
-                .and_then(|r| r.strip_prefix("bytes="))
-                .and_then(|r| r.split('-').next())
-                .map(|start| start.parse::<usize>().unwrap());
+            let range = headers.get("range").and_then(|r| r.strip_prefix("bytes="));
+            let range = range.and_then(|r| r.split_once('-'));
+            let start = range.map(|(start, _)| start.parse::<usize>().unwrap());
+            let end = range
+                .and_then(|(_, end)| end.parse::<usize>().ok())
+                .map_or(content.len(), |end| content.len().min(end + 1));
             match start {
                 Some(start) if start >= content.len() => (416, Vec::new()),
-                Some(start) => (206, content[start..].to_vec()),
+                Some(start) => (206, content[start..end].to_vec()),
                 None => (200, content),
             }
         }
