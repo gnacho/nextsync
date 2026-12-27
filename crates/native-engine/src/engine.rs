@@ -396,21 +396,13 @@ impl Engine {
         // signature is left alone until the file changes. Without this, one
         // unreadable file burns a slot and a retry budget on every single run
         // (nc-desktop src/libsync/syncengine.cpp, checkErrorBlacklisting).
-        let (mut plan, blacklisted) = filter_blacklisted(plan, &loc, &rem, &db);
+        let (plan, blacklisted) = filter_blacklisted(plan, &loc, &rem, &db);
         if blacklisted > 0 {
             log::warn!("{blacklisted} entries skipped: blacklisted after repeated failures");
         }
 
         let total_actions = plan.iter().filter(|a| a.is_write()).count();
-        let renamed: BTreeSet<String> =
-            deletes_of_renamed_files(&plan, &local, &remote, &db_entries)
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-        self.guard_deletes(&plan, &renamed, &local, &db)?;
-        // The old names go first. If the run stops halfway, no file is left in
-        // the journal under both names, which the guard would count next time.
-        plan.sort_by_key(|a| !(a.is_delete() && renamed.contains(a.rel())));
+        self.guard_deletes(&plan, &local, &remote, &db_entries, &db)?;
 
         let mut summary = SyncSummary {
             actions: plan.len(),
@@ -707,10 +699,12 @@ impl Engine {
     fn guard_deletes(
         &self,
         plan: &[Action],
-        renamed: &BTreeSet<String>,
         local: &[LocalEntry],
+        remote: &[RemoteEntry],
+        db_entries: &[DbEntry],
         db: &StateDb,
     ) -> Result<()> {
+        let renamed = deletes_of_renamed_files(plan, local, remote, db_entries);
         let counted: Vec<Action> = plan
             .iter()
             .filter(|a| !(a.is_delete() && renamed.contains(a.rel())))

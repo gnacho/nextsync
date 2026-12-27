@@ -360,9 +360,11 @@ pub fn reconcile(
     actions
 }
 
-/// Local deletions of `plan` that lose nothing: the server still lists the same
-/// file under another name and the local copy has no edit. Directories never
-/// qualify, because deleting one takes whatever it holds.
+/// Local deletions of `plan` whose file the server still lists (same file id)
+/// under another name, without a local edit. Directories never qualify, because
+/// deleting one takes whatever it holds. It does not matter whether the journal
+/// already had the new name: a run that records it but does not get to delete
+/// the old one has to be finished by the next run.
 pub(crate) fn deletes_of_renamed_files<'a>(
     plan: &'a [Action],
     local: &[LocalEntry],
@@ -374,12 +376,6 @@ pub(crate) fn deletes_of_renamed_files<'a>(
     let mut listed: HashSet<&str> = remote
         .iter()
         .filter(|r| !r.is_dir && !in_state_folder(&r.path))
-        // A name that already held this file is not where it was renamed to. An
-        // unknown id cannot tell, so it does not excuse a deletion either.
-        .filter(|r| {
-            jr.get(r.path.as_str())
-                .is_none_or(|j| j.fileid.is_some() && j.fileid != r.fileid)
-        })
         .filter_map(|r| r.fileid.as_deref())
         .collect();
     plan.iter()
@@ -752,12 +748,12 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_already_held_the_file_is_not_a_rename() {
-        for (journaled, renamed) in [
-            (None, true),
-            (Some(db("new", 1, 1, "e", Some("2"))), true),
-            (Some(db("new", 1, 1, "e", Some("1"))), false),
-            (Some(db("new", 1, 1, "e", None)), false),
+    fn a_renamed_file_is_recognized_whatever_the_journal_has_at_the_new_name() {
+        for journaled in [
+            None,
+            Some(db("new", 1, 1, "e", Some("2"))),
+            Some(db("new", 1, 1, "e", Some("1"))),
+            Some(db("new", 1, 1, "e", None)),
         ] {
             let mut rows = vec![db("old", 1, 1, "e", Some("1"))];
             rows.extend(journaled.clone());
@@ -768,7 +764,7 @@ mod tests {
                 &[rem("new", "e", Some("1"))],
                 &rows,
             );
-            assert_eq!(found.contains("old"), renamed, "{journaled:?}");
+            assert_eq!(found, HashSet::from(["old"]), "{journaled:?}");
         }
     }
 

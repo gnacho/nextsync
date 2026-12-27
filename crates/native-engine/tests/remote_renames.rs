@@ -396,10 +396,10 @@ fn a_folder_renamed_to_the_name_of_a_file_is_downloaded_next_to_the_copy() {
     assert!(!root.path().join("old").exists());
 }
 
-/// The server can list one file at two places. Losing one of them is not a
-/// rename, because the other name already had the file.
+/// The server can list one file at two places. When one of them goes, so does
+/// its local copy, and the other place keeps the file on both sides.
 #[test]
-fn losing_one_of_two_places_of_the_same_files_is_still_refused() {
+fn losing_one_of_two_places_of_the_same_files_keeps_the_other_complete() {
     let server = Server::start();
     write_folder(&server, "one");
     write_folder(&server, "two");
@@ -410,10 +410,23 @@ fn losing_one_of_two_places_of_the_same_files_is_still_refused() {
     sync(&server, root.path());
 
     server.remove("one");
-    let result = try_sync(&server, root.path(), &NullSink);
+    server.take_log();
+    let summary = sync(&server, root.path());
 
-    assert!(matches!(result, Err(Error::Safety(_))), "{result:?}");
-    assert_eq!(read(root.path(), "one/f0.txt").as_deref(), Some("one 0"));
+    assert_eq!((summary.conflicts, summary.errors), (0, 0));
+    let writes: Vec<String> = server
+        .take_log()
+        .into_iter()
+        .filter(|line| !line.starts_with("PROPFIND") && !line.starts_with("GET"))
+        .collect();
+    assert!(writes.is_empty(), "{writes:?}");
+    for n in 0..10 {
+        let (name, content) = (format!("two/f{n}.txt"), Some(format!("two {n}")));
+        assert_eq!(read(root.path(), &name), content);
+        assert_eq!(server.read(&name), content);
+    }
+    assert!(!root.path().join("one").exists());
+    assert_idle(&server, root.path());
 }
 
 #[test]
@@ -442,4 +455,60 @@ fn a_large_folder_collision_that_was_interrupted_can_be_finished() {
     }
     assert_eq!(copies(&root.path().join("new")).len(), 10);
     assert!(!root.path().join("old").exists());
+}
+
+/// A pass with a folder that cannot be listed downloads the new names and
+/// deletes nothing. The next one has to be able to finish the job.
+#[test]
+fn a_renamed_folder_seen_with_an_incomplete_listing_is_finished_later() {
+    let server = Server::start();
+    write_folder(&server, "old");
+    write_folder(&server, "other");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    server.rename("old", "new");
+    server.write("other/f0.txt", "changed");
+    server.fail("PROPFIND", "other", 500, 1);
+    assert_eq!(sync(&server, root.path()).errors, 1);
+
+    sync(&server, root.path());
+    assert!(!root.path().join("old").exists());
+    for n in 0..10 {
+        assert_eq!(
+            read(root.path(), &format!("new/f{n}.txt")),
+            Some(format!("old {n}"))
+        );
+    }
+    assert_settles(&server, root.path());
+}
+
+/// The server is listed folder by folder, so a rename in the middle can show
+/// the files at both names. The old ones only go in the next pass.
+#[test]
+fn a_folder_renamed_while_the_server_is_listed_is_finished_later() {
+    let server = Server::start();
+    write_folder(&server, "old");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    server.mkdir("new");
+    for n in 0..10 {
+        let name = format!("new/f{n}.txt");
+        server.write(&name, &format!("old {n}"));
+        server.share_id(&name, &format!("old/f{n}.txt"));
+    }
+    sync(&server, root.path());
+    assert!(root.path().join("old").exists());
+
+    server.remove("old");
+    sync(&server, root.path());
+    assert!(!root.path().join("old").exists());
+    for n in 0..10 {
+        assert_eq!(
+            read(root.path(), &format!("new/f{n}.txt")),
+            Some(format!("old {n}"))
+        );
+    }
+    assert_idle(&server, root.path());
 }
