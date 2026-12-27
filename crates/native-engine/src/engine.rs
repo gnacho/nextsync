@@ -3,7 +3,7 @@
 use crate::db::{DbEntry, StateDb};
 use crate::http::{percent_encode_path, HttpClient, HttpOptions, RemoteEntry};
 use crate::local::{scan_local, LocalEntry};
-use crate::reconcile::{reconcile, Action};
+use crate::reconcile::{deletes_of_renamed_files, reconcile, Action};
 use crate::{
     CancelToken, EngineConfig, Error, ExitState, Progress, ProgressSink, Provider, Result,
 };
@@ -11,10 +11,34 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-/// Consecutive failed runs after which a path is skipped until its signature
-/// changes. The official engine uses three (nc-desktop
+/// Consecutive failed runs after which a path is skipped for a while, or until
+/// its signature changes. The official engine uses three (nc-desktop
 /// `src/libsync/syncengine.cpp`, `checkErrorBlacklisting`).
 pub const BLACKLIST_AFTER: u32 = 3;
+
+/// Seconds a path is left alone after `attempts` failed runs: an hour at
+/// first, twice as long after each new failure, a day at most (#416).
+pub fn blacklist_seconds(attempts: u32) -> i64 {
+    match attempts.checked_sub(BLACKLIST_AFTER) {
+        None => 0,
+        Some(extra) => (3600i64 << extra.min(5)).min(24 * 3600),
+    }
+}
+
+/// The signature to journal a failure with. Empty, so that it does not count,
+/// when the server or the connection may simply work again next time (#416).
+fn failure_signature(
+    error: &Error,
+    action: &Action,
+    local: &BTreeMap<&str, &LocalEntry>,
+    remote: &BTreeMap<&str, &RemoteEntry>,
+) -> String {
+    if crate::transfer::retryable(error) {
+        String::new()
+    } else {
+        signature_for(action, local, remote)
+    }
+}
 
 /// Only files may be moved aside for a conflict. A directory carries a whole
 /// tree: renaming it makes the next pass delete the remote collection.
@@ -94,7 +118,8 @@ pub fn check_delete_guard(
 }
 
 /// Drops transfers that already failed [`BLACKLIST_AFTER`] runs in a row with
-/// the same signature. Returns the filtered plan and how many entries went.
+/// the same signature, until [`blacklist_seconds`] have gone by. Returns the
+/// filtered plan and how many entries went.
 pub fn filter_blacklisted(
     plan: Vec<Action>,
     local: &BTreeMap<&str, &LocalEntry>,
@@ -102,6 +127,7 @@ pub fn filter_blacklisted(
     db: &StateDb,
 ) -> (Vec<Action>, usize) {
     let mut skipped = 0usize;
+    let now = crate::http::now_epoch();
     let kept = plan
         .into_iter()
         .filter(|action| {
@@ -109,8 +135,9 @@ pub fn filter_blacklisted(
             if signature.is_empty() {
                 return true;
             }
-            match db.failure_attempts(action.rel(), &signature) {
-                Ok(attempts) if attempts >= BLACKLIST_AFTER => {
+            match db.failure(action.rel(), &signature) {
+                // A clock set back must not extend the wait, hence `abs`.
+                Ok(Some((attempts, at))) if (now - at).abs() < blacklist_seconds(attempts) => {
                     log::debug!("{}: blacklisted after {attempts} failures", action.rel());
                     skipped += 1;
                     false
@@ -263,6 +290,46 @@ fn drop_blind_creations(
     (kept, dropped)
 }
 
+/// Nothing is created below a directory that is about to be deleted here: the
+/// server no longer has it. What survives the deletion goes up in the next run.
+/// Also returns whether anything was held back.
+fn hold_back_under_deletions(plan: Vec<Action>) -> (Vec<Action>, bool) {
+    let deleted: BTreeSet<String> = plan
+        .iter()
+        .filter(|a| matches!(a, Action::DeleteLocal { .. }))
+        .map(|a| a.rel().to_string())
+        .collect();
+    let planned = plan.len();
+    let plan: Vec<Action> = plan
+        .into_iter()
+        .filter(|action| {
+            let (Action::Upload { rel } | Action::MkdirRemote { rel }) = action else {
+                return true;
+            };
+            let mut dir = parent_dir(rel);
+            while !dir.is_empty() {
+                if deleted.contains(&dir) {
+                    return false;
+                }
+                dir = parent_dir(&dir);
+            }
+            true
+        })
+        .collect();
+    let held_back = plan.len() < planned;
+    (plan, held_back)
+}
+
+/// What the local deletions of a run did.
+#[derive(Default)]
+struct LocalDeletions {
+    removed: u32,
+    /// Paths that could not be deleted and keep their journal row.
+    failed: BTreeSet<String>,
+    /// A file that changed here was kept and now counts as new.
+    left_to_upload: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncSummary {
     pub exit: ExitState,
@@ -273,6 +340,9 @@ pub struct SyncSummary {
     pub conflicts: u32,
     pub errors: u32,
     pub actions: usize,
+    /// The run left work for the next one on purpose, and nothing else may
+    /// ask for it: the caller should run again.
+    pub another_sync_needed: bool,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -328,7 +398,8 @@ impl Engine {
             self.ensure_remote_root(&http)?;
         }
 
-        let db = StateDb::open(&self.cfg.db_path())?;
+        let identity = journal_identity(&self.cfg, &endpoints);
+        let db = StateDb::open_for(&self.cfg.db_path(), &identity, self.cfg.dry_run)?;
         let db_entries = db.load_all()?;
 
         sink.event(Progress::new("checking", "/"));
@@ -375,10 +446,19 @@ impl Engine {
         let loc: BTreeMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
         let rem: BTreeMap<&str, &RemoteEntry> =
             remote.iter().map(|e| (e.path.as_str(), e)).collect();
+        // Paths created again on the server although the journal still has them.
+        let recreated: BTreeSet<String> = plan
+            .iter()
+            .filter(|a| matches!(a, Action::Upload { .. } | Action::MkdirRemote { .. }))
+            .map(|a| a.rel().to_string())
+            .filter(|rel| !rem.contains_key(rel.as_str()))
+            .collect();
         // "Not on the server" is only true where the server was listed. Under a
         // directory that could not be read, a local file with no journal row
         // may well exist remotely, in a newer version (#357).
         let (plan, held_back) = drop_blind_creations(plan, &rem, &unlisted);
+        let plan = self.skip_kept_dirs(plan, &loc, &rem, &db)?;
+        let (plan, held_under_deletions) = hold_back_under_deletions(plan);
         for dir in &unlisted {
             eprintln!("remote listing failed for /{dir}, nothing new is uploaded there");
         }
@@ -386,20 +466,21 @@ impl Engine {
             eprintln!("{held_back} uploads held back until their directory can be listed");
         }
         // A transfer that already failed three runs in a row with the same
-        // signature is left alone until the file changes. Without this, one
-        // unreadable file burns a slot and a retry budget on every single run
+        // signature is left alone for a while. Without this, one unreadable
+        // file burns a slot and a retry budget on every single run
         // (nc-desktop src/libsync/syncengine.cpp, checkErrorBlacklisting).
         let (plan, blacklisted) = filter_blacklisted(plan, &loc, &rem, &db);
         if blacklisted > 0 {
-            log::warn!("{blacklisted} entries skipped: blacklisted after repeated failures");
+            eprintln!("{blacklisted} files skipped for now after repeated failures");
         }
 
         let total_actions = plan.iter().filter(|a| a.is_write()).count();
-        self.guard_deletes(&plan, &local, &db)?;
+        self.guard_deletes(&plan, &local, &remote, &db_entries, &db)?;
 
         let mut summary = SyncSummary {
             actions: plan.len(),
-            errors: unlisted.len() as u32,
+            // A run that leaves files behind must not look clean.
+            errors: (unlisted.len() + blacklisted) as u32,
             ..Default::default()
         };
 
@@ -420,10 +501,13 @@ impl Engine {
         // A row that is gone on both sides must not outlive this run: the next
         // one may rebuild an unchanged subtree from the journal, and a stale
         // row would come back as a remote file the user "deleted" (#355).
+        // Nor may the row of a path that has to be created again: if that
+        // fails, the next run would read it as deleted on the server.
         if complete {
             for entry in &db_entries {
                 let path = entry.path.as_str();
-                if !loc.contains_key(path) && !rem.contains_key(path) {
+                if !rem.contains_key(path) && (!loc.contains_key(path) || recreated.contains(path))
+                {
                     db.remove(path)?;
                 }
             }
@@ -435,6 +519,7 @@ impl Engine {
         let mut uploaded: BTreeSet<String> = BTreeSet::new();
         let mut download_jobs: Vec<&Action> = Vec::new();
         let mut upload_jobs: Vec<&Action> = Vec::new();
+        let mut deletions = LocalDeletions::default();
 
         for action in &plan {
             if cancel.is_cancelled() {
@@ -464,11 +549,13 @@ impl Engine {
                 action,
                 &loc,
                 &rem,
+                &mut summary.conflicts,
                 &db,
                 sink,
                 processed,
                 cancel,
                 &mut refresh,
+                &mut deletions,
             ) {
                 Ok(()) => match action {
                     Action::MkdirRemote { rel } => {
@@ -476,7 +563,6 @@ impl Engine {
                     }
                     Action::Download { .. } => summary.downloaded += 1,
                     Action::Upload { .. } => summary.uploaded += 1,
-                    Action::DeleteLocal { .. } => summary.deleted_local += 1,
                     Action::DeleteRemote { .. } => summary.deleted_remote += 1,
                     Action::Conflict { .. } => summary.conflicts += 1,
                     _ => {}
@@ -486,10 +572,18 @@ impl Engine {
                 Err(e) => {
                     eprintln!("{} failed: {e}", action.rel());
                     summary.errors += 1;
+                    // The source of a failed move is still on disk too.
+                    match action {
+                        Action::DeleteLocal { rel } | Action::MoveLocal { from: rel, .. } => {
+                            deletions.failed.insert(rel.clone());
+                        }
+                        _ => {}
+                    }
                     continue;
                 }
             }
         }
+        summary.deleted_local = deletions.removed;
 
         if !download_jobs.is_empty() {
             let workers = std::env::var("NATIVE_DOWNLOAD_WORKERS")
@@ -532,7 +626,7 @@ impl Engine {
                                 if let Ok(mut paths) = failed_paths.lock() {
                                     paths.push((
                                         action.rel().to_string(),
-                                        signature_for(action, &loc, &rem),
+                                        failure_signature(&e, action, &loc, &rem),
                                         e.to_string(),
                                     ));
                                 }
@@ -616,7 +710,7 @@ impl Engine {
                                 if let Ok(mut paths) = failed_paths.lock() {
                                     paths.push((
                                         action.rel().to_string(),
-                                        signature_for(action, &loc, &rem),
+                                        failure_signature(&e, action, &loc, &rem),
                                         e.to_string(),
                                     ));
                                 }
@@ -669,7 +763,21 @@ impl Engine {
                 uploaded: &uploaded,
             },
         )?;
+        // A row whose file should be gone must not be taken for a file the
+        // server still has: the next run has to list down to it again.
+        for path in &deletions.failed {
+            let mut dir = parent_dir(path);
+            while !dir.is_empty() {
+                db.set_etag(&dir, "")?;
+                dir = parent_dir(&dir);
+            }
+            db.set_meta("root_etag", "")?;
+        }
 
+        // Not after a new failure: a deletion that cannot be applied would ask
+        // for a run again and again. Skipped files do not repeat anything.
+        summary.another_sync_needed = (held_under_deletions || deletions.left_to_upload)
+            && summary.errors == blacklisted as u32;
         summary.exit = if summary.errors > 0 {
             ExitState::Failed
         } else if summary.conflicts > 0 {
@@ -682,8 +790,24 @@ impl Engine {
         Ok(summary)
     }
 
-    fn guard_deletes(&self, plan: &[Action], local: &[LocalEntry], db: &StateDb) -> Result<()> {
-        check_delete_guard(&self.cfg.delete_guard, plan, local.len(), db.count()?)
+    /// The old name of a file that the server only renamed is not a loss, so it
+    /// does not count. Otherwise replacing a synchronized folder with another
+    /// one would be refused on every run.
+    fn guard_deletes(
+        &self,
+        plan: &[Action],
+        local: &[LocalEntry],
+        remote: &[RemoteEntry],
+        db_entries: &[DbEntry],
+        db: &StateDb,
+    ) -> Result<()> {
+        let renamed = deletes_of_renamed_files(plan, local, remote, db_entries);
+        let counted: Vec<Action> = plan
+            .iter()
+            .filter(|a| !(a.is_delete() && renamed.contains(a.rel())))
+            .cloned()
+            .collect();
+        check_delete_guard(&self.cfg.delete_guard, &counted, local.len(), db.count()?)
     }
 
     fn run_download(
@@ -784,11 +908,13 @@ impl Engine {
         action: &Action,
         loc: &BTreeMap<&str, &LocalEntry>,
         rem: &BTreeMap<&str, &RemoteEntry>,
+        conflicts: &mut u32,
         db: &StateDb,
         sink: &dyn ProgressSink,
         processed: u32,
         cancel: &CancelToken,
         refresh: &mut BTreeSet<String>,
+        deletions: &mut LocalDeletions,
     ) -> Result<()> {
         let progress = |action: &str, path: &str| {
             sink.event(Progress {
@@ -881,14 +1007,10 @@ impl Engine {
                 Ok(())
             }
             Action::DeleteLocal { rel } => {
-                progress("delete", rel);
-                let path = self.local_path(rel);
-                if path.is_dir() {
-                    let _ = std::fs::remove_dir_all(&path);
-                } else {
-                    let _ = std::fs::remove_file(&path);
+                if self.delete_local(db, rel, loc, deletions)? {
+                    progress("delete", rel);
+                    deletions.removed += 1;
                 }
-                db.remove(rel)?;
                 Ok(())
             }
             Action::MoveLocal { from, to } => {
@@ -897,8 +1019,9 @@ impl Engine {
                 if let Some(parent) = dst.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                if src.exists() {
-                    std::fs::rename(&src, &dst)?;
+                if src.exists() && crate::rename::move_file(&src, &dst)?.is_some() {
+                    progress("conflict", to);
+                    *conflicts += 1;
                 }
                 db.rename(from, to)?;
                 Ok(())
@@ -970,6 +1093,129 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Apply a deletion made on the server. Only what the journal knows and is
+    /// still as it was synchronized goes away: whatever else is there never
+    /// reached the server, so it stays and loses its journal row, which makes
+    /// the next run treat it as new. Returns whether something was deleted.
+    fn delete_local(
+        &self,
+        db: &StateDb,
+        rel: &str,
+        loc: &BTreeMap<&str, &LocalEntry>,
+        deletions: &mut LocalDeletions,
+    ) -> Result<bool> {
+        let Some(known) = db.entry(rel)? else {
+            return Ok(false);
+        };
+        let path = self.local_path(rel);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                db.remove(rel)?;
+                return Ok(false);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let removed = if known.is_dir && meta.is_dir() {
+            // Never recursive: what is inside was either deleted before this
+            // or has to stay. Unfinished downloads are of no use any more.
+            crate::transfer::discard_leftovers(&path).and_then(|()| std::fs::remove_dir(&path))
+        } else if !known.is_dir
+            && meta.is_file()
+            && meta.len() == known.size
+            && mtime_of_meta(&meta).unwrap_or(0) == known.mtime
+        {
+            std::fs::remove_file(&path)
+        } else {
+            eprintln!("{rel}: deleted on the server but changed here, keeping it");
+            // Not listed by the local scan means it is never uploaded.
+            deletions.left_to_upload |= loc.contains_key(rel);
+            db.remove(rel)?;
+            return Ok(false);
+        };
+        match removed {
+            Ok(()) => {
+                db.remove(rel)?;
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                db.remove(rel)?;
+                Ok(false)
+            }
+            Err(e) if known.is_dir && e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                // Only there because of a deletion that failed: keep the row,
+                // or the folder would be created on the server again before
+                // that deletion can be retried. Unless there is something new
+                // in it to upload.
+                let below = format!("{rel}/");
+                if deletions.failed.iter().any(|path| path.starts_with(&below))
+                    && !self.holds_new_entries(db, &below, loc)?
+                {
+                    return Ok(false);
+                }
+                eprintln!("{rel}: deleted on the server, kept for what is left inside");
+                db.keep_dir(rel)?;
+                db.remove(rel)?;
+                Ok(false)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Whether something on disk below `below` still has to be uploaded.
+    fn holds_new_entries(
+        &self,
+        db: &StateDb,
+        below: &str,
+        loc: &BTreeMap<&str, &LocalEntry>,
+    ) -> Result<bool> {
+        let kept = db.kept_dirs()?;
+        for (rel, _) in loc.range(below..).take_while(|(r, _)| r.starts_with(below)) {
+            if !kept.contains(*rel)
+                && db.entry(rel)?.is_none()
+                && std::fs::symlink_metadata(self.local_path(rel)).is_ok()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Leaves out the creation of folders the server deleted and that stayed
+    /// on disk only for what is never uploaded. A folder stops being one of
+    /// those as soon as it has something to upload, is gone, or is back on the
+    /// server.
+    fn skip_kept_dirs(
+        &self,
+        plan: Vec<Action>,
+        loc: &BTreeMap<&str, &LocalEntry>,
+        rem: &BTreeMap<&str, &RemoteEntry>,
+        db: &StateDb,
+    ) -> Result<Vec<Action>> {
+        let kept = db.kept_dirs()?;
+        let mut skipped: BTreeSet<&str> = BTreeSet::new();
+        for dir in &kept {
+            let below = format!("{dir}/");
+            let stays = loc.get(dir.as_str()).is_some_and(|e| e.is_dir)
+                && !rem.contains_key(dir.as_str())
+                && loc
+                    .range(below.as_str()..)
+                    .take_while(|(rel, _)| rel.starts_with(&below))
+                    .all(|(rel, _)| kept.contains(*rel));
+            if stays {
+                skipped.insert(dir.as_str());
+            } else if !self.cfg.dry_run {
+                db.forget_kept_dir(dir)?;
+            }
+        }
+        Ok(plan
+            .into_iter()
+            .filter(|action| {
+                !matches!(action, Action::MkdirRemote { rel } if skipped.contains(rel.as_str()))
+            })
+            .collect())
     }
 
     fn record(
@@ -1444,6 +1690,62 @@ fn inode_of_meta(meta: Option<&std::fs::Metadata>) -> u64 {
     }
 }
 
+/// Names the remote folder a journal describes: provider, server, user, space
+/// and path. Spellings that reach the same folder give the same name (#371).
+fn journal_identity(cfg: &EngineConfig, ep: &Endpoints) -> String {
+    let space = match cfg.provider {
+        Provider::Nextcloud => "",
+        // From the endpoint and not from the settings: a folder with no space
+        // of its own uses the one the server answered with.
+        Provider::OpenCloud => ep
+            .space_root
+            .strip_prefix(&format!("{}/dav/spaces/", cfg.base_url))
+            .unwrap_or(&ep.space_root),
+    };
+    let path: Vec<&str> = cfg
+        .remote_path
+        .trim()
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect();
+    [
+        cfg.provider.as_str(),
+        &account_identity(&cfg.base_url, &cfg.username),
+        &crate::http::percent_decode(space),
+        &format!("/{}", path.join("/")),
+    ]
+    .join("\n")
+}
+
+/// The server and user part of a journal identity. The app treats logins that
+/// only differ in case as one account.
+pub fn account_identity(server_url: &str, username: &str) -> String {
+    format!(
+        "{}\n{}",
+        normalized_server(server_url),
+        username.trim().to_lowercase()
+    )
+}
+
+/// Scheme and host in lower case, without credentials, default port or
+/// trailing slash.
+fn normalized_server(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let scheme = scheme.to_lowercase();
+    let (host, path) = match rest.find('/') {
+        Some(at) => rest.split_at(at),
+        None => (rest, ""),
+    };
+    let host = host.rsplit('@').next().unwrap_or(host).to_lowercase();
+    let host = match scheme.as_str() {
+        "https" => host.strip_suffix(":443").unwrap_or(&host),
+        "http" => host.strip_suffix(":80").unwrap_or(&host),
+        _ => &host,
+    };
+    format!("{scheme}://{host}{path}")
+}
+
 fn join_remote(base: &str, path: &str) -> String {
     let p = path.trim().trim_matches('/');
     if p.is_empty() {
@@ -1896,11 +2198,13 @@ mod tests {
                 &action,
                 &loc,
                 &rem,
+                &mut 0,
                 &db,
                 &crate::NullSink,
                 0,
                 &CancelToken::new(),
                 &mut refresh,
+                &mut LocalDeletions::default(),
             )
             .unwrap();
         refresh
@@ -1943,5 +2247,60 @@ mod tests {
         assert!(remote
             .iter()
             .all(|entry| !entry.path.starts_with("obsolete")));
+    }
+
+    fn identity(provider: Provider, url: &str, user: &str, space: &str, path: &str) -> String {
+        let cfg = EngineConfig::new(provider, url, user, "secret", "/tmp/unused", path);
+        let root = format!("{}/dav/spaces/{space}", cfg.base_url);
+        let endpoints = Endpoints {
+            remote_root: join_remote(&root, path),
+            upload_root: root.clone(),
+            space_root: root,
+        };
+        journal_identity(&cfg, &endpoints)
+    }
+
+    #[test]
+    fn spellings_of_one_remote_folder_share_the_journal_identity() {
+        let nc = Provider::Nextcloud;
+        let one = identity(nc, "https://cloud.example.com", "alice", "", "/Docs/Work");
+        for (url, user, path) in [
+            ("https://cloud.example.com/", "alice", "Docs/Work/"),
+            ("HTTPS://Cloud.Example.com:443", "Alice", "/Docs//./Work"),
+            ("https://alice:x@cloud.example.com", " alice ", "/Docs/Work"),
+        ] {
+            assert_eq!(
+                identity(nc, url, user, "", path),
+                one,
+                "{url} {user} {path}"
+            );
+        }
+        assert!(!one.contains("secret"));
+    }
+
+    #[test]
+    fn every_part_of_the_remote_changes_the_journal_identity() {
+        let oc = Provider::OpenCloud;
+        let url = "https://cloud.example.com";
+        let all = [
+            identity(oc, url, "alice", "s$1", "/Docs"),
+            identity(Provider::Nextcloud, url, "alice", "s$1", "/Docs"),
+            identity(oc, "https://other.example.com", "alice", "s$1", "/Docs"),
+            identity(
+                oc,
+                "https://cloud.example.com:8443",
+                "alice",
+                "s$1",
+                "/Docs",
+            ),
+            identity(oc, "https://cloud.example.com/sub", "alice", "s$1", "/Docs"),
+            identity(oc, url, "bob", "s$1", "/Docs"),
+            identity(oc, url, "alice", "s$2", "/Docs"),
+            identity(oc, url, "alice", "s$1", "/docs"),
+            identity(oc, url, "alice", "s$1", ""),
+        ];
+        let distinct: BTreeSet<&String> = all.iter().collect();
+        assert_eq!(distinct.len(), all.len(), "{all:#?}");
+        assert_eq!(identity(oc, url, "alice", "s%241", "/Docs"), all[0]);
     }
 }

@@ -15,6 +15,7 @@
 //!
 //! [`DeleteAlert`]: crate::core::scheduler::DeleteAlert
 
+use gio::prelude::*;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
@@ -63,6 +64,10 @@ pub struct DeleteGuardManifestData {
     pub local_root: String,
     /// Sorted files of the last locally verified file set.
     pub files: Vec<ManifestFile>,
+    /// No run has ended well since a rescan, so `files` lacks what came back.
+    /// Meanwhile the engine's journal is the baseline (#370).
+    #[serde(default)]
+    pub rescanned: bool,
 }
 
 /// Per-folder record of the last locally verified file set.
@@ -116,6 +121,16 @@ impl DeleteGuardManifest {
         local_root: &Path,
         files: &[ManifestFile],
     ) -> io::Result<()> {
+        self.write(fingerprint, local_root, files, false)
+    }
+
+    fn write(
+        &self,
+        fingerprint: &str,
+        local_root: &Path,
+        files: &[ManifestFile],
+        rescanned: bool,
+    ) -> io::Result<()> {
         let payload = DeleteGuardManifestData {
             format: GUARD_FORMAT,
             account_fingerprint: fingerprint.to_string(),
@@ -125,6 +140,7 @@ impl DeleteGuardManifest {
                 sorted.sort_by(|a, b| a.path.cmp(&b.path));
                 sorted
             },
+            rescanned,
         };
         let parent = self.path.parent().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "manifest path has no parent")
@@ -151,20 +167,22 @@ impl DeleteGuardManifest {
     }
 }
 
-/// Whether a file name looks like a `nextcloudcmd` journal database, matching
-/// the Python `^\.?_?sync.*\.db(?:[-.].*)?$` (case-insensitive).
+/// Whether a file name is a `nextcloudcmd` journal database: `.sync_<hex>.db`,
+/// the older `._sync_<hex>.db`, or one of their SQLite side files. Anything
+/// looser would match the user's own databases, like `sync_clients.db`.
 pub fn is_sync_database_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    let lower = lower.strip_prefix('.').unwrap_or(&lower);
-    let lower = lower.strip_prefix('_').unwrap_or(lower);
-    let Some(tail) = lower.strip_prefix("sync") else {
+    let Some(tail) = name
+        .strip_prefix(".sync_")
+        .or_else(|| name.strip_prefix("._sync_"))
+    else {
         return false;
     };
-    let Some(dot) = tail.find(".db") else {
+    let Some((id, suffix)) = tail.split_once(".db") else {
         return false;
     };
-    let rest = &tail[dot + 3..];
-    rest.is_empty() || rest.starts_with('.') || rest.starts_with('-')
+    !id.is_empty()
+        && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && matches!(suffix, "" | "-wal" | "-shm" | "-journal")
 }
 
 /// The `nextcloudcmd` journal files at the top of a sync folder, sorted by
@@ -262,10 +280,20 @@ pub trait GuardCheck {
     /// Record the current tree as the new baseline.
     fn record_current(&mut self) -> bool;
 
-    /// Remove the local sync journals and record a fresh baseline so the
-    /// guard stops blocking (the engine then re-downloads from the server).
-    /// Returns the number of journal files removed.
-    fn restore_from_server(&mut self) -> usize;
+    /// The same for a run that failed after deleting something.
+    fn record_deletions(&mut self) -> bool {
+        self.record_current()
+    }
+
+    /// Make the engine forget what is missing locally, so the next run
+    /// downloads it, and record a fresh baseline so the guard stops blocking.
+    /// Returns the number of forgotten entries. After an error nothing may
+    /// run: the engine would still delete the missing files on the server.
+    fn restore_from_server(&mut self) -> native_engine::Result<usize>;
+
+    /// Make the engine forget these absolute paths, all of them or none, so
+    /// it takes what is about to be restored there as new files.
+    fn forget(&mut self, paths: &[PathBuf]) -> native_engine::Result<()>;
 }
 
 /// Block a sync when the local tree lost too many previously known files.
@@ -347,7 +375,12 @@ impl DeleteGuard {
         }
 
         let current: Vec<ManifestFile> = scan_local_files_with_meta(&root, &self.matcher);
-        let previous: Vec<ManifestFile> = manifest.files;
+        let journaled = if manifest.rescanned {
+            self.journaled_files()
+        } else {
+            None
+        };
+        let previous: Vec<ManifestFile> = journaled.unwrap_or(manifest.files);
 
         let current_by_path: HashMap<&str, &ManifestFile> = current
             .iter()
@@ -432,24 +465,94 @@ impl DeleteGuard {
     /// Scan the current tree and store it as the new baseline. Returns whether
     /// the manifest could be written.
     pub fn record_current(&self) -> bool {
+        self.record(false)
+    }
+
+    /// After a rescan the journal already lacks what the run deleted, and
+    /// only a good run may replace it as the baseline.
+    pub fn record_deletions(&self) -> bool {
+        self.manifest.load().is_some_and(|m| m.rescanned) || self.record_current()
+    }
+
+    fn record(&self, rescanned: bool) -> bool {
         let files = scan_local_files_with_meta(&self.local_root(), &self.matcher);
         self.manifest
-            .save(&self.fingerprint, &self.local_root, &files)
+            .write(&self.fingerprint, &self.local_root, &files, rescanned)
             .is_ok()
     }
 
-    /// Remove every local sync journal so the next reconciliation re-downloads
-    /// the remote tree (with the journal gone `nextcloudcmd` treats the server
-    /// as authoritative), then reset the baseline. Returns the number of
-    /// journal files removed.
-    pub fn restore_from_server(&self) -> usize {
+    /// The files in the engine's journal. One that comes back is there once the
+    /// run has finished its downloads, and one that goes missing stays until
+    /// the server no longer has it.
+    fn journaled_files(&self) -> Option<Vec<ManifestFile>> {
+        let journal = self.local_root().join(".nextsync").join("state.db");
+        if !journal.is_file() {
+            return None;
+        }
+        let entries = native_engine::StateDb::open(&journal)
+            .and_then(|db| db.load_all())
+            .ok()?;
+        let ignored = |name: &str| is_sync_database_name(name) || self.matcher.matches_name(name);
+        Some(
+            entries
+                .into_iter()
+                .filter(|entry| !entry.is_dir && !entry.path.split('/').any(ignored))
+                .map(|entry| ManifestFile {
+                    path: entry.path,
+                    size: entry.size,
+                    mtime: entry.mtime.max(0) as u64,
+                })
+                .collect(),
+        )
+    }
+
+    /// Drop the missing files from the engine's journal so the next
+    /// reconciliation downloads them, trash the leftover `nextcloudcmd`
+    /// journals, then reset the baseline. Returns the number of entries the
+    /// engine forgot.
+    ///
+    /// A missing root is `Error::NotFound`: it may be a disk that is not
+    /// mounted, and the baseline has to survive until it is back.
+    pub fn restore_from_server(&self) -> native_engine::Result<usize> {
         let root = self.local_root();
-        let removed = find_sync_databases(&root)
-            .into_iter()
-            .filter(|database| fs::remove_file(database).is_ok())
-            .count();
-        let _ = self.record_current();
-        removed
+        if !root.is_dir() {
+            return Err(native_engine::Error::NotFound(root.display().to_string()));
+        }
+        let journal = root.join(".nextsync").join("state.db");
+        // Without a journal the next run is a first sync, which never deletes.
+        let forgotten = if journal.try_exists()? {
+            native_engine::StateDb::open(&journal)?.forget_missing(&root)?
+        } else {
+            0
+        };
+        for database in find_sync_databases(&root) {
+            let _ = gio::File::for_path(database).trash(None::<&gio::Cancellable>);
+        }
+        let _ = self.record(true);
+        Ok(forgotten)
+    }
+
+    /// Drop `paths` from the engine's journal. The baseline stays.
+    pub fn forget(&self, paths: &[PathBuf]) -> native_engine::Result<()> {
+        let root = self.local_root();
+        if !root.is_dir() {
+            return Err(native_engine::Error::NotFound(root.display().to_string()));
+        }
+        let relative = paths
+            .iter()
+            .map(|path| match path.strip_prefix(&root) {
+                Ok(relative) => Ok(relative.to_string_lossy().into_owned()),
+                Err(_) => Err(native_engine::Error::Safety(format!(
+                    "{} is outside the folder",
+                    path.display()
+                ))),
+            })
+            .collect::<native_engine::Result<Vec<_>>>()?;
+        let journal = root.join(".nextsync").join("state.db");
+        if journal.try_exists()? {
+            native_engine::StateDb::open(&journal)?.forget(&relative)?;
+        }
+        Ok(())
     }
 }
 
@@ -462,8 +565,16 @@ impl GuardCheck for DeleteGuard {
         <DeleteGuard>::record_current(self)
     }
 
-    fn restore_from_server(&mut self) -> usize {
+    fn record_deletions(&mut self) -> bool {
+        <DeleteGuard>::record_deletions(self)
+    }
+
+    fn restore_from_server(&mut self) -> native_engine::Result<usize> {
         <DeleteGuard>::restore_from_server(self)
+    }
+
+    fn forget(&mut self, paths: &[PathBuf]) -> native_engine::Result<()> {
+        <DeleteGuard>::forget(self, paths)
     }
 }
 
@@ -708,14 +819,30 @@ mod tests {
 
     #[test]
     fn sync_database_names() {
-        assert!(is_sync_database_name(".sync_foo.db"));
-        assert!(is_sync_database_name(".sync.db"));
-        assert!(is_sync_database_name(".Sync.db"));
-        assert!(is_sync_database_name("_sync.db"));
-        assert!(is_sync_database_name("sync_1.db.bak"));
-        assert!(!is_sync_database_name("report.pdf"));
-        assert!(!is_sync_database_name(".gitignore"));
-        assert!(!is_sync_database_name("syncable.txt"));
+        for name in [
+            ".sync_1.db",
+            ".sync_0a1b2c3d4e5f.db",
+            "._sync_0a1b2c3d4e5f.db",
+            ".sync_0a1b2c3d4e5f.db-wal",
+            ".sync_0a1b2c3d4e5f.db-shm",
+            ".sync_0a1b2c3d4e5f.db-journal",
+        ] {
+            assert!(is_sync_database_name(name), "{name} is a journal");
+        }
+        for name in [
+            "sync_clientes.db",
+            "sync_1.db",
+            "_sync_1.db",
+            "syncthing.db",
+            ".sync.db",
+            ".sync_.db",
+            ".sync_notes.db",
+            ".sync_1.db.bak",
+            "report.pdf",
+            ".gitignore",
+        ] {
+            assert!(!is_sync_database_name(name), "{name} is not a journal");
+        }
     }
 
     #[test]
@@ -794,6 +921,7 @@ mod tests {
             account_fingerprint: "fp".into(),
             local_root: "/tmp".into(),
             files: vec![],
+            rescanned: false,
         };
         let text = serde_json::to_string(&payload).unwrap();
         fs::write(manifest.path(), text).expect("write");
@@ -980,32 +1108,33 @@ mod tests {
     }
 
     #[test]
-    fn restore_from_server_removes_journals_and_resets_baseline() {
+    fn restore_from_server_resets_baseline() {
         let dir = root();
-        write_files(
-            dir.path(),
-            &[
-                "a.txt",
-                "b.txt",
-                ".sync_1.db",
-                ".sync_2.db",
-                "sub/.sync_3.db",
-            ],
-        );
+        write_files(dir.path(), &["a.txt", "b.txt"]);
         let (guard, _manifest_dir) = guard_for(dir.path(), guard_config(3, 60));
         assert!(guard.record_current());
         fs::remove_file(dir.path().join("a.txt")).expect("remove");
         fs::remove_file(dir.path().join("b.txt")).expect("remove");
-        fs::remove_file(dir.path().join(".sync_1.db")).expect("remove");
         assert!(guard.check().is_some());
 
-        let removed = guard.restore_from_server();
-        // Two top-level journals; the nested one is out of reach.
-        assert_eq!(removed, 1);
-        assert!(find_sync_databases(dir.path()).is_empty());
+        guard.restore_from_server().expect("restore");
         // The baseline now matches the emptied tree, so the guard is quiet.
         assert!(guard.check().is_none());
         assert!(guard.record_current());
+    }
+
+    #[test]
+    fn restore_from_server_keeps_user_databases() {
+        let dir = root();
+        write_files(dir.path(), &["a.txt", "sync_clientes.db", "syncthing.db"]);
+        let (guard, _manifest_dir) = guard_for(dir.path(), guard_config(3, 60));
+        assert!(guard.record_current());
+        fs::remove_file(dir.path().join("a.txt")).expect("remove");
+
+        guard.restore_from_server().expect("restore");
+
+        assert!(dir.path().join("sync_clientes.db").exists());
+        assert!(dir.path().join("syncthing.db").exists());
     }
 
     #[test]
@@ -1016,7 +1145,7 @@ mod tests {
         assert!(guard.record_current());
         fs::remove_file(dir.path().join("a.txt")).expect("remove");
         assert!(guard.check().is_some());
-        assert_eq!(guard.restore_from_server(), 0);
+        assert_eq!(guard.restore_from_server().expect("restore"), 0);
         assert!(guard.check().is_none());
     }
 }

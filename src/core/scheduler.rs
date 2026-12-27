@@ -92,6 +92,8 @@ pub enum SyncOutcome {
     KeyringLocked,
     /// No credentials are stored for this account (issue #95).
     NoCredentials,
+    /// Another configured folder uses the same local folder (issue #371).
+    ConfiguredTwice,
     /// The synchronization failed (any other error).
     Failed,
     /// The account's server is unreachable (transport failure). Treated as
@@ -116,6 +118,12 @@ pub trait SyncRunner {
 
     /// Cancel a running reconciliation (best effort).
     fn cancel(&mut self) {}
+
+    /// Whether the run that just finished left work for another one. Reading
+    /// it clears it.
+    fn take_another_sync_needed(&mut self) -> bool {
+        false
+    }
 }
 
 /// A deletion-guard alert that blocks synchronization until reviewed.
@@ -134,6 +142,22 @@ pub struct DeleteAlert {
     /// Whether a one-time approval is allowed (only explicit deletions;
     /// structural failures like a missing folder never are).
     pub can_approve_once: bool,
+}
+
+/// Keeps the deletion alert unanswerable, and so any run from starting, while
+/// copies are being restored. Released on drop, however the restore ends.
+pub struct RestoreHold(Scheduler);
+
+impl Drop for RestoreHold {
+    fn drop(&mut self) {
+        let mut inner = self.0.inner.borrow_mut();
+        inner.restoring = false;
+        if std::mem::take(&mut inner.clear_requested) {
+            inner.clear_delete_alert();
+        } else {
+            inner.show_delete_alert();
+        }
+    }
 }
 
 /// Coalescing scheduler for one account runtime.
@@ -196,6 +220,10 @@ struct SchedulerInner {
     /// for accounts whose push is ready).
     remote_push_ready: bool,
     delete_alert: Option<DeleteAlert>,
+    /// A [`RestoreHold`] is alive.
+    restoring: bool,
+    /// The alert was cleared meanwhile, which waits for the hold to end.
+    clear_requested: bool,
     delete_bypass_once: bool,
     /// Whether a synchronization has ever completed successfully. Drives the
     /// not-yet-synchronized idle state (issue #59): "Synchronized" is only
@@ -215,6 +243,8 @@ struct SchedulerInner {
     /// Quiet-hours window in local time; blocks new runs inside it
     /// (issue #45).
     quiet_hours: Option<(String, String)>,
+    /// Timer for the end of the quiet hours while they hold queued work.
+    quiet_source: Option<u64>,
     /// The server rejected the credentials on the last run (issue #72):
     /// automatic triggers stay queued until the user signs in again, so a
     /// revoked password cannot hammer the server into a brute-force lockout.
@@ -226,6 +256,8 @@ struct SchedulerInner {
     /// syncing); a recovery probe periodically re-checks the server and
     /// clears the gate on the first success.
     server_unreachable: bool,
+    /// The last run was refused because the local folder is configured twice.
+    configured_twice: bool,
     /// Shared flag: true while a run is in flight, false the moment it
     /// finishes. The progress forwarder reads it so stale events drained
     /// after the run's `set_progress(None)` cannot repaint the label
@@ -268,6 +300,8 @@ impl Scheduler {
             keyring_locked: false,
             keyring_retry_count: 0,
             delete_alert: None,
+            restoring: false,
+            clear_requested: false,
             delete_bypass_once: false,
             ever_synced: false,
             local_root: None,
@@ -276,8 +310,10 @@ impl Scheduler {
             allowed_ssids: Vec::new(),
             active_ssid: None,
             quiet_hours: None,
+            quiet_source: None,
             auth_required: false,
             server_unreachable: false,
+            configured_twice: false,
             run_active: None,
             consecutive_failing_syncs: 0,
             remote_push_ready: false,
@@ -330,24 +366,37 @@ impl Scheduler {
 
     /// Enable or disable skipping syncs on metered networks (issue #40).
     pub fn set_skip_metered(&self, skip: bool) {
-        self.inner.borrow_mut().skip_metered = skip;
+        self.inner
+            .borrow_mut()
+            .update_gate(|inner| inner.skip_metered = skip);
     }
 
     /// Configure the Wi-Fi SSIDs syncs are restricted to; an empty list
     /// means any network (issue #41).
     pub fn set_allowed_ssids(&self, ssids: Vec<String>) {
-        self.inner.borrow_mut().allowed_ssids = ssids;
+        self.inner
+            .borrow_mut()
+            .update_gate(|inner| inner.allowed_ssids = ssids);
     }
 
     /// Report the active Wi-Fi SSID, if known (issue #41).
     pub fn set_active_ssid(&self, ssid: Option<String>) {
-        self.inner.borrow_mut().active_ssid = ssid;
+        self.inner
+            .borrow_mut()
+            .update_gate(|inner| inner.active_ssid = ssid);
     }
 
     /// Configure the quiet-hours window (`"HH:MM"` start and end, local
     /// time); `None` disables it (issue #45).
     pub fn set_quiet_hours(&self, hours: Option<(String, String)>) {
-        self.inner.borrow_mut().quiet_hours = hours;
+        let mut inner = self.inner.borrow_mut();
+        let held = inner.quiet_source.is_some();
+        inner.update_gate(|inner| inner.quiet_hours = hours);
+        inner.arm_quiet_timer();
+        // The window can be over by the clock before the timer says so.
+        if held && inner.quiet_source.is_none() && !inner.queue.is_empty() {
+            inner.request(Trigger::Retry);
+        }
     }
 
     /// Block the scheduler with a deletion-guard alert.
@@ -412,6 +461,28 @@ impl Scheduler {
         self.inner.borrow_mut().restore_from_server();
     }
 
+    /// Make the engine forget `paths` before something is restored there, so
+    /// no run takes the restored files for ones the server deleted. `None`
+    /// when it is not safe to restore: the alert is gone, another restore is
+    /// in progress or the journal could not be cleaned.
+    ///
+    /// Nothing runs until the hold is dropped: a download already under way
+    /// would overwrite a copy put back in its place.
+    pub fn forget_before_restoring(&self, paths: &[std::path::PathBuf]) -> Option<RestoreHold> {
+        let mut inner = self.inner.borrow_mut();
+        if inner.restoring || !inner.forget_before_restoring(paths) {
+            return None;
+        }
+        inner.restoring = true;
+        inner.show_delete_alert();
+        Some(RestoreHold(self.clone()))
+    }
+
+    /// Whether copies are being restored right now.
+    pub fn is_restoring(&self) -> bool {
+        self.inner.borrow().restoring
+    }
+
     /// Clear the deletion alert and unblock the folder without touching the
     /// local files (issue #104): used when the deletion guard is disabled from
     /// Settings while a folder is already blocked.
@@ -472,6 +543,15 @@ impl Scheduler {
     /// re-arms the gate if they are still wrong.
     pub fn credentials_renewed(&self) {
         self.inner.borrow_mut().credentials_renewed();
+    }
+
+    /// The configuration changed: a folder that was stopped for sharing its
+    /// local folder tries again, in case the other one is gone (issue #371).
+    pub fn configuration_changed(&self) {
+        let mut inner = self.inner.borrow_mut();
+        if std::mem::take(&mut inner.configured_twice) {
+            inner.request(Trigger::Retry);
+        }
     }
 
     /// Whether a reconciliation is currently running.
@@ -549,12 +629,7 @@ impl SchedulerInner {
         }
         if self.delete_alert.is_some() && !self.delete_bypass_once {
             self.queue.add(trigger);
-            let message = self
-                .delete_alert
-                .as_ref()
-                .map(|alert| alert.message.clone())
-                .unwrap_or_default();
-            self.state.set(AppState::DeleteReview, message);
+            self.show_delete_alert();
             return;
         }
         if self.running || self.preparing {
@@ -568,6 +643,8 @@ impl SchedulerInner {
                 }
                 _ => self.remote_pending = true,
             }
+            // The row may still show why it was held before the pause.
+            self.set_idle_state();
             return;
         }
         // Issue #72: once the server rejects the credentials, automatic
@@ -592,6 +669,9 @@ impl SchedulerInner {
                 AppState::Offline,
                 t("Synchronization blocked: the server is unreachable"),
             );
+            // The probe is one-shot: it is gone if it fired while something
+            // else held the run.
+            self.schedule_server_probe();
             return;
         }
         if !self.online {
@@ -613,6 +693,7 @@ impl SchedulerInner {
         if let Some((_reason, message)) = self.environment_gate(trigger == Trigger::Manual) {
             self.queue.add(trigger);
             self.state.set(AppState::Offline, message);
+            self.arm_quiet_timer();
             return;
         }
         self.queue.add(trigger);
@@ -788,6 +869,7 @@ impl SchedulerInner {
         {
             self.queue.extend(reasons.iter().copied());
             self.state.set(AppState::Offline, message);
+            self.arm_quiet_timer();
             return StartAttempt::Aborted;
         }
         if self.paused() && !reasons.contains(&Trigger::Manual) {
@@ -805,13 +887,10 @@ impl SchedulerInner {
             );
             return StartAttempt::Aborted;
         }
-        if let Some(alert) = &self.delete_alert {
-            if !self.delete_bypass_once {
-                self.queue.extend(reasons.iter().copied());
-                self.state
-                    .set(AppState::DeleteReview, alert.message.clone());
-                return StartAttempt::Aborted;
-            }
+        if self.delete_alert.is_some() && !self.delete_bypass_once {
+            self.queue.extend(reasons.iter().copied());
+            self.show_delete_alert();
+            return StartAttempt::Aborted;
         }
         // Fase 3: the deletion guard runs before every reconciliation. When it
         // finds a mass deletion the run is blocked and the app must review it.
@@ -991,6 +1070,16 @@ impl SchedulerInner {
                     .set(AppState::KeyringLocked, t("Password keyring is locked"));
                 (false, false)
             }
+            SyncOutcome::ConfiguredTwice => {
+                self.configured_twice = true;
+                self.keyring_locked = false;
+                self.server_unreachable = false;
+                self.state.set(
+                    AppState::Error,
+                    t("This local folder is configured twice. Remove one of them."),
+                );
+                (false, false)
+            }
             SyncOutcome::Failed => {
                 self.keyring_locked = false;
                 self.consecutive_failing_syncs += 1;
@@ -1016,6 +1105,13 @@ impl SchedulerInner {
                 (false, false)
             }
         };
+        // A run that deletes a folder leaves what it keeps for one more run.
+        // Nobody else would ask for it with push ready, and watcher events are
+        // dropped while a run is in flight. A run that only skipped files ends
+        // as failed and still gets one: the engine decides.
+        if self.runner.take_another_sync_needed() {
+            self.queue.add(Trigger::Retry);
+        }
         // Fase 3: after a successful run the guard baseline is refreshed so
         // it reflects what the run just reconciled (Python: only for
         // `result.successful`, which covers conflicts too).
@@ -1023,11 +1119,14 @@ impl SchedulerInner {
         // leaves a stale baseline, so the next run reports a mass local
         // deletion that never happened. Those deletions are already applied,
         // so the baseline may move even when the run failed.
-        if (matches!(outcome, SyncOutcome::Success | SyncOutcome::Conflict) || deleted_local > 0)
-            && self.delete_alert.is_none()
-        {
+        let reconciled = matches!(outcome, SyncOutcome::Success | SyncOutcome::Conflict);
+        if self.delete_alert.is_none() {
             if let Some(guard) = &mut self.guard {
-                let _ = guard.record_current();
+                if reconciled {
+                    let _ = guard.record_current();
+                } else if deleted_local > 0 {
+                    let _ = guard.record_deletions();
+                }
             }
         }
         if let Some(callback) = &self.on_completed {
@@ -1142,6 +1241,8 @@ impl SchedulerInner {
             } else {
                 self.set_idle_state();
             }
+        } else if was_paused {
+            self.set_idle_state();
         }
     }
 
@@ -1155,6 +1256,65 @@ impl SchedulerInner {
             } else {
                 self.set_idle_state();
             }
+        }
+    }
+
+    /// Nothing else wakes the folder when the quiet hours end, so arm a timer
+    /// for that moment. It is computed again on every call, which covers a
+    /// changed window and the time the machine spent asleep.
+    fn arm_quiet_timer(&mut self) {
+        if let Some(id) = self.quiet_source.take() {
+            self.source.borrow_mut().cancel(id);
+        }
+        if self.stopped || self.queue.is_empty() {
+            return;
+        }
+        let Some((start, end)) = &self.quiet_hours else {
+            return;
+        };
+        let Ok(now) = glib::DateTime::now_local() else {
+            return;
+        };
+        let hhmm = format!("{:02}:{:02}", now.hour(), now.minute());
+        if !time_in_window(&hhmm, start, end) {
+            return;
+        }
+        let Some(delay) = until_hhmm(&hhmm, now.second() as u64, end) else {
+            return;
+        };
+        let weak = self.self_ref.clone();
+        let id = self.source.borrow_mut().add_timeout(
+            delay,
+            Box::new(move || {
+                if let Some(inner) = weak.upgrade() {
+                    let mut inner = inner.borrow_mut();
+                    inner.quiet_source = None;
+                    if !inner.queue.is_empty() {
+                        inner.request(Trigger::Retry);
+                    }
+                }
+            }),
+        );
+        self.quiet_source = Some(id);
+    }
+
+    /// Change an environment setting, then run the work it was holding back.
+    fn update_gate(&mut self, change: impl FnOnce(&mut Self)) {
+        let before = self.environment_gate(false);
+        change(self);
+        let Some((_, shown)) = before else {
+            return;
+        };
+        match self.environment_gate(false) {
+            None if self.online && !self.queue.is_empty() => {
+                self.request(Trigger::NetworkRestored);
+            }
+            // Still held for another reason. A pause or a review on screen
+            // does not show the old one and is left alone.
+            Some((_, message)) if self.state.snapshot().message == shown => {
+                self.state.set(AppState::Offline, message);
+            }
+            _ => {}
         }
     }
 
@@ -1220,9 +1380,8 @@ impl SchedulerInner {
     }
 
     fn set_idle_state(&mut self) {
-        if let Some(alert) = &self.delete_alert {
-            self.state
-                .set(AppState::DeleteReview, alert.message.clone());
+        if self.delete_alert.is_some() {
+            self.show_delete_alert();
         } else if self.user_paused {
             self.state
                 .set(AppState::PausedUser, t("Synchronization is paused"));
@@ -1263,7 +1422,25 @@ impl SchedulerInner {
         self.notify_delete_review(true, Some(&alert));
     }
 
+    fn show_delete_alert(&self) {
+        let Some(alert) = &self.delete_alert else {
+            return;
+        };
+        if self.restoring {
+            self.state.set(
+                AppState::SyncQueued,
+                t("Restoring files from their local copies…"),
+            );
+        } else {
+            self.state
+                .set(AppState::DeleteReview, alert.message.clone());
+        }
+    }
+
     fn approve_delete_once(&mut self) {
+        if self.restoring {
+            return;
+        }
         let Some(alert) = &self.delete_alert else {
             return;
         };
@@ -1287,15 +1464,17 @@ impl SchedulerInner {
     }
 
     fn restore_from_server(&mut self) {
-        if self.delete_alert.is_none() {
+        if self.restoring || self.delete_alert.is_none() {
             return;
         }
-        // Fase 3: remove the local sync journals and record a fresh deletion
-        // guard baseline so the guard stops blocking. With the journal gone
-        // the next run treats the server as authoritative and re-downloads
-        // the folder (delete_guard.rs).
+        // The engine has to forget the missing files before anything runs, or
+        // the next run deletes them on the server instead of downloading them.
+        // If it could not, the folder stays blocked (#370).
         if let Some(guard) = &mut self.guard {
-            let _ = guard.restore_from_server();
+            if let Err(error) = guard.restore_from_server() {
+                self.restore_failed(error);
+                return;
+            }
         }
         self.delete_alert = None;
         self.delete_bypass_once = false;
@@ -1303,7 +1482,35 @@ impl SchedulerInner {
         self.request(Trigger::Manual);
     }
 
+    fn forget_before_restoring(&mut self, paths: &[std::path::PathBuf]) -> bool {
+        if self.delete_alert.is_none() {
+            return false;
+        }
+        if let Some(guard) = &mut self.guard {
+            if let Err(error) = guard.forget(paths) {
+                self.restore_failed(error);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn restore_failed(&self, error: native_engine::Error) {
+        eprintln!("rescan from the server: {error}");
+        let message = match error {
+            native_engine::Error::NotFound(_) => t(
+                "The local folder does not exist. Check that its disk is mounted and try again.",
+            ),
+            _ => t("The missing files could not be restored. Nothing was changed."),
+        };
+        self.state.set(AppState::DeleteReview, message);
+    }
+
     fn clear_delete_alert(&mut self) {
+        if self.restoring {
+            self.clear_requested = true;
+            return;
+        }
         if self.delete_alert.is_none() {
             return;
         }
@@ -1319,6 +1526,9 @@ impl SchedulerInner {
         self.stopped = true;
         self.debounce().stop();
         if let Some(id) = self.start_source.take() {
+            self.source.borrow_mut().cancel(id);
+        }
+        if let Some(id) = self.quiet_source.take() {
             self.source.borrow_mut().cancel(id);
         }
         self.queue.clear();
@@ -1443,6 +1653,17 @@ fn time_in_window(now: &str, start: &str, end: &str) -> bool {
     }
 }
 
+/// Time left from `now` (`HH:MM` plus `second`) to the next `end`, one second
+/// late so the timer does not fire inside the window.
+fn until_hhmm(now: &str, second: u64, end: &str) -> Option<Duration> {
+    let now = u64::from(parse_hhmm(now)?);
+    let end = u64::from(parse_hhmm(end)?);
+    let minutes = (end + 24 * 60 - now) % (24 * 60);
+    Some(Duration::from_secs(
+        (minutes * 60 + 1).saturating_sub(second),
+    ))
+}
+
 /// `"HH:MM"` to minutes since midnight.
 fn parse_hhmm(value: &str) -> Option<u32> {
     let (hours, minutes) = value.trim().split_once(':')?;
@@ -1469,6 +1690,7 @@ mod tests {
         reasons: Vec<Vec<Trigger>>,
         pending: Option<Box<dyn FnOnce(SyncOutcome, u64)>>,
         cancelled: bool,
+        another_sync_needed: bool,
     }
 
     impl SyncRunner for FakeRunner {
@@ -1477,6 +1699,10 @@ mod tests {
             state.start_calls += 1;
             state.reasons.push(reasons.to_vec());
             state.pending = Some(on_finished);
+        }
+
+        fn take_another_sync_needed(&mut self) -> bool {
+            std::mem::take(&mut self.0.borrow_mut().another_sync_needed)
         }
 
         fn cancel(&mut self) {
@@ -1538,6 +1764,46 @@ mod tests {
     fn finish_after_deleting(runner: &FakeRunner, outcome: SyncOutcome, deleted_local: u64) {
         let callback = runner.0.borrow_mut().pending.take().unwrap();
         callback(outcome, deleted_local);
+    }
+
+    #[test]
+    fn work_left_by_a_run_starts_one_more_with_push_ready() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_remote_push_ready(true);
+        scheduler.request(Trigger::RemotePush);
+        run_idle(&source);
+
+        runner.0.borrow_mut().another_sync_needed = true;
+        finish(&runner, SyncOutcome::Success);
+        assert_eq!(runner.0.borrow().start_calls, 1, "waits for the cooldown");
+        run_idle(&source); // cooldown
+        run_idle(&source); // start
+
+        assert_eq!(runner.0.borrow().start_calls, 2);
+        assert_eq!(runner.0.borrow().reasons[1], vec![Trigger::Retry]);
+
+        finish(&runner, SyncOutcome::Success);
+        run_idle(&source); // cooldown
+        assert_eq!(source.borrow().pending(), 0);
+        assert_eq!(runner.0.borrow().start_calls, 2);
+    }
+
+    #[test]
+    fn work_left_by_a_failed_run_starts_one_more() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+
+        runner.0.borrow_mut().another_sync_needed = true;
+        finish(&runner, SyncOutcome::Failed);
+        run_idle(&source); // cooldown
+        run_idle(&source); // start
+
+        assert_eq!(runner.0.borrow().start_calls, 2);
+        finish(&runner, SyncOutcome::Failed);
+        run_idle(&source); // cooldown
+        assert_eq!(source.borrow().pending(), 0);
+        assert_eq!(runner.0.borrow().start_calls, 2);
     }
 
     #[test]
@@ -2524,6 +2790,7 @@ mod tests {
         check_calls: usize,
         record_calls: usize,
         restore_calls: usize,
+        restore_fails: bool,
     }
 
     impl GuardCheck for FakeGuard {
@@ -2537,9 +2804,16 @@ mod tests {
             true
         }
 
-        fn restore_from_server(&mut self) -> usize {
+        fn restore_from_server(&mut self) -> native_engine::Result<usize> {
             self.0.borrow_mut().restore_calls += 1;
-            2
+            if self.0.borrow().restore_fails {
+                return Err(native_engine::Error::Safety("test".into()));
+            }
+            Ok(2)
+        }
+
+        fn forget(&mut self, _paths: &[std::path::PathBuf]) -> native_engine::Result<()> {
+            Ok(())
         }
     }
 
@@ -2610,6 +2884,27 @@ mod tests {
         assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
         run_idle(&source);
         assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn a_failed_restore_keeps_the_alert_and_does_not_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        let guard = FakeGuard::default();
+        guard.0.borrow_mut().restore_fails = true;
+        scheduler.set_guard(Some(Box::new(guard.clone())));
+        scheduler.set_delete_alert(DeleteAlert {
+            reason: "mass_local_deletion".to_string(),
+            can_approve_once: true,
+            ..DeleteAlert::default()
+        });
+
+        scheduler.restore_from_server();
+
+        assert_eq!(guard.0.borrow().restore_calls, 1);
+        assert!(scheduler.delete_alert().is_some());
+        assert_eq!(scheduler.state().snapshot().state, AppState::DeleteReview);
+        assert_eq!(source.borrow().pending(), 0);
+        assert_eq!(runner.0.borrow().start_calls, 0);
     }
 
     #[test]
@@ -2749,7 +3044,7 @@ mod tests {
     #[test]
     fn quiet_hours_block_automatic_runs() {
         let (scheduler, _source, runner) = make_scheduler(None);
-        scheduler.set_quiet_hours(Some(("00:00".to_owned(), "23:59".to_owned())));
+        scheduler.set_quiet_hours(around_now());
         scheduler.request(Trigger::RemotePush);
         assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
         assert_eq!(
@@ -2907,6 +3202,283 @@ mod tests {
         assert_eq!(first.state().snapshot().state, AppState::IdleOk);
         assert_eq!(second.state().snapshot().state, AppState::IdleOk);
         assert_eq!(third.state().snapshot().state, AppState::IdleOk);
+    }
+
+    fn drain(source: &Rc<RefCell<FakeTimeoutSource>>) {
+        let ids = source.borrow().ids();
+        for id in ids {
+            fire_timer(source, id);
+        }
+    }
+
+    fn around_now() -> Option<(String, String)> {
+        Some(window_around(minute_of_day()))
+    }
+
+    #[test]
+    fn returning_to_an_allowed_network_starts_the_held_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_allowed_ssids(vec!["HomeNet".to_owned()]);
+        scheduler.set_online(false);
+        scheduler.set_active_ssid(None);
+        // The order the runtime uses: availability first, then the name.
+        scheduler.set_online(true);
+        scheduler.set_active_ssid(Some("HomeNet".to_owned()));
+        drain(&source);
+        assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn allowing_the_current_network_starts_the_held_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_allowed_ssids(vec!["Office".to_owned()]);
+        scheduler.set_active_ssid(Some("HomeNet".to_owned()));
+        scheduler.request(Trigger::RemotePush);
+        scheduler.set_allowed_ssids(vec!["Office".to_owned(), "HomeNet".to_owned()]);
+        drain(&source);
+        assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn removing_quiet_hours_starts_the_held_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_quiet_hours(around_now());
+        scheduler.request(Trigger::RemotePush);
+        scheduler.set_quiet_hours(None);
+        drain(&source);
+        assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn a_run_held_by_quiet_hours_starts_when_the_timer_fires() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_quiet_hours(around_now());
+        scheduler.request(Trigger::RemotePush);
+        scheduler.request(Trigger::RemotePush);
+        assert_eq!(source.borrow().pending(), 1, "one timer for the window");
+        // The window is over by the time the timer fires.
+        scheduler.inner.borrow_mut().quiet_hours = None;
+        drain(&source); // end of window -> idle armed
+        drain(&source); // idle -> start
+        assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn stopping_cancels_the_quiet_hours_timer() {
+        let (scheduler, source, _runner) = make_scheduler(None);
+        scheduler.set_quiet_hours(around_now());
+        scheduler.request(Trigger::RemotePush);
+        scheduler.stop();
+        assert_eq!(source.borrow().pending(), 0);
+    }
+
+    #[test]
+    fn the_quiet_hours_timer_reaches_the_end_of_the_window() {
+        let secs = |now, second, end| until_hhmm(now, second, end).map(|d| d.as_secs());
+        assert_eq!(secs("23:30", 0, "07:00"), Some(7 * 3600 + 30 * 60 + 1));
+        assert_eq!(secs("06:59", 59, "07:00"), Some(2));
+        assert_eq!(secs("06:59", 0, "bad"), None);
+    }
+
+    #[test]
+    fn a_paused_folder_does_not_stay_offline_when_the_network_returns() {
+        let (scheduler, _source, _runner) = make_scheduler(None);
+        scheduler.set_user_paused(true);
+        scheduler.set_online(false);
+        scheduler.set_online(true);
+        assert_eq!(scheduler.state().snapshot().state, AppState::PausedUser);
+    }
+
+    #[test]
+    fn leaving_battery_pause_shows_the_remaining_user_pause() {
+        let (scheduler, _source, _runner) = make_scheduler(None);
+        scheduler.set_user_paused(true);
+        scheduler.set_battery_paused(true);
+        scheduler.set_battery_paused(false);
+        assert_eq!(scheduler.state().snapshot().state, AppState::PausedUser);
+    }
+
+    /// Like `drain`, but skips the timers cancelled by an earlier one.
+    fn drain_live(source: &Rc<RefCell<FakeTimeoutSource>>) {
+        let ids = source.borrow().ids();
+        for id in ids {
+            if source.borrow().has(id) {
+                fire_timer(source, id);
+            }
+        }
+    }
+
+    fn hhmm(minute_of_day: i32) -> String {
+        let at = minute_of_day.rem_euclid(24 * 60);
+        format!("{:02}:{:02}", at / 60, at % 60)
+    }
+
+    fn minute_of_day() -> i32 {
+        let now = glib::DateTime::now_local().unwrap();
+        now.hour() * 60 + now.minute()
+    }
+
+    fn minutes_from_now(offset: i32) -> String {
+        hhmm(minute_of_day() + offset)
+    }
+
+    fn window_around(minute: i32) -> (String, String) {
+        (hhmm(minute - 120), hhmm(minute + 120))
+    }
+
+    fn already_over() -> Option<(String, String)> {
+        Some((minutes_from_now(-120), minutes_from_now(-60)))
+    }
+
+    /// Runs started once the gate has closed and opened again over an
+    /// unreachable server.
+    fn runs_after_gated_probe(close: impl Fn(&Scheduler), open: impl Fn(&Scheduler)) -> usize {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_active_ssid(Some("HomeNet".to_owned()));
+        scheduler.request(Trigger::Startup);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::NetworkError);
+        close(&scheduler);
+        drain_live(&source); // the server probe fires behind the gate
+        open(&scheduler);
+        for _ in 0..5 {
+            scheduler.request(Trigger::RemoteInterval);
+            drain_live(&source);
+        }
+        let runs = runner.0.borrow().start_calls;
+        runs
+    }
+
+    #[test]
+    fn the_server_probe_survives_quiet_hours() {
+        let runs = runs_after_gated_probe(
+            |s| s.set_quiet_hours(around_now()),
+            |s| s.set_quiet_hours(None),
+        );
+        assert_eq!(runs, 2, "nothing probes the server again");
+    }
+
+    #[test]
+    fn the_server_probe_survives_the_end_of_quiet_hours() {
+        let runs = runs_after_gated_probe(
+            |s| s.set_quiet_hours(around_now()),
+            |s| s.inner.borrow_mut().quiet_hours = already_over(),
+        );
+        assert_eq!(runs, 2, "nothing probes the server again");
+    }
+
+    #[test]
+    fn the_server_probe_survives_a_wifi_that_is_not_allowed() {
+        let runs = runs_after_gated_probe(
+            |s| s.set_allowed_ssids(vec!["Office".to_owned()]),
+            |s| s.set_allowed_ssids(vec!["HomeNet".to_owned()]),
+        );
+        assert_eq!(runs, 2, "nothing probes the server again");
+    }
+
+    /// The clock jumped past the end (DST, clock set by hand) with the timer
+    /// still pending, and then a network change applies the same window again.
+    #[test]
+    fn reapplying_a_finished_window_keeps_the_held_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_quiet_hours(around_now());
+        scheduler.request(Trigger::RemotePush);
+        assert_eq!(source.borrow().pending(), 1);
+        scheduler.inner.borrow_mut().quiet_hours = already_over();
+        scheduler.set_quiet_hours(already_over());
+        for _ in 0..3 {
+            drain_live(&source);
+        }
+        assert_eq!(runner.0.borrow().start_calls, 1, "held work was forgotten");
+    }
+
+    #[test]
+    fn the_message_follows_the_remaining_cause() {
+        let (scheduler, _source, _runner) = make_scheduler(None);
+        scheduler.set_allowed_ssids(vec!["HomeNet".to_owned()]);
+        scheduler.set_quiet_hours(around_now());
+        scheduler.set_online(false);
+        scheduler.set_active_ssid(None);
+        scheduler.set_online(true);
+        scheduler.set_active_ssid(Some("HomeNet".to_owned()));
+        assert_eq!(
+            scheduler.state().snapshot().message,
+            "Quiet hours: synchronization is suspended"
+        );
+    }
+
+    #[test]
+    fn the_blocking_window_of_the_tests_holds_at_any_time_of_day() {
+        for minute in 0..24 * 60 {
+            let (start, end) = window_around(minute);
+            // The clock may move on by a minute while a test runs.
+            for now in [minute, minute + 1] {
+                assert!(time_in_window(&hhmm(now), &start, &end), "{}", hhmm(now));
+            }
+        }
+    }
+
+    #[test]
+    fn turning_off_skip_metered_starts_the_held_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_metered(true);
+        scheduler.request(Trigger::RemotePush);
+        scheduler.set_skip_metered(false);
+        drain_live(&source);
+        assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn a_pause_over_an_unreachable_server_leaves_one_probe() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Startup);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::NetworkError);
+        scheduler.set_user_paused(true);
+        drain_live(&source); // the server probe fires during the pause
+        scheduler.set_user_paused(false);
+        for _ in 0..5 {
+            scheduler.request(Trigger::RemoteInterval);
+        }
+        assert_eq!(source.borrow().pending(), 1, "exactly one probe");
+        drain_live(&source);
+        assert_eq!(runner.0.borrow().start_calls, 2);
+        finish(&runner, SyncOutcome::NetworkError);
+        scheduler.stop();
+        assert_eq!(
+            source.borrow().pending(),
+            0,
+            "a removed folder keeps no timer"
+        );
+    }
+
+    /// Issue #371: not a credential problem, and over as soon as the other
+    /// folder leaves the configuration.
+    #[test]
+    fn a_folder_configured_twice_shows_an_error_and_retries_when_the_settings_change() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.configuration_changed();
+        assert_eq!(source.borrow().pending(), 0, "nothing to retry");
+        scheduler.request(Trigger::Startup);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::NetworkError);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::ConfiguredTwice);
+
+        let snapshot = scheduler.state().snapshot();
+        assert_eq!(snapshot.state, AppState::Error);
+        assert_eq!(
+            snapshot.message,
+            t("This local folder is configured twice. Remove one of them.")
+        );
+        assert!(!scheduler.auth_required());
+        assert!(!scheduler.keyring_locked());
+
+        scheduler.configuration_changed();
+        run_idle(&source);
+        assert_eq!(runner.0.borrow().start_calls, 3);
+        finish(&runner, SyncOutcome::Success);
+        assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
     }
 
     /// What happens to a scheduler while its engine runs or while it waits.

@@ -9,7 +9,8 @@
 //! [`SysfsPowerProbe`], which reads the ACPI power supply sysfs tree — the
 //! simplest libc-free Linux source for the same signal (a UPower D-Bus
 //! subscription is left to the integration phase; `SysfsPowerProbe` re-reads
-//! on demand through [`PowerWatcher::refresh`], e.g. after resume).
+//! on demand through [`PowerWatcher::refresh`], which the account runtime calls
+//! on a timer and after resume).
 //!
 //! [`Scheduler::set_battery_paused`]: crate::core::scheduler::Scheduler::set_battery_paused
 

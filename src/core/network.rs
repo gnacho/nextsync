@@ -13,7 +13,9 @@
 //! [`Trigger::NetworkRestored`]: crate::core::triggers::Trigger::NetworkRestored
 
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gio::prelude::*;
 
@@ -30,6 +32,12 @@ pub trait NetworkProbe {
     /// Name of the Wi-Fi network currently connected, when known.
     fn wifi_ssid(&self) -> Option<String>;
 
+    /// Read [`Self::wifi_ssid`] and hand it to `reply`. Probes that block
+    /// answer later, from the caller's main context.
+    fn request_wifi_ssid(&self, reply: Box<dyn FnOnce(Option<String>)>) {
+        reply(self.wifi_ssid());
+    }
+
     /// Subscribe to availability changes. Returns a token for [`Self::unsubscribe`].
     fn subscribe(&self, callback: Rc<dyn Fn(bool)>) -> u64;
 
@@ -38,16 +46,65 @@ pub trait NetworkProbe {
 }
 
 /// Parse `nmcli -t -f IN-USE,SSID dev wifi` output into the active SSID.
-/// Lines look like `yes:HomeNet` / `no:Other`; only the `yes` row matters.
+/// Lines look like `*:HomeNet` / ` :Other`; only the `*` row matters. Terse
+/// mode writes `:` and `\` inside a value as `\:` and `\\`.
 pub fn parse_active_ssid(output: &str) -> Option<String> {
     output.lines().find_map(|line| {
         let (used, ssid) = line.split_once(':')?;
-        if used.trim() == "yes" && !ssid.trim().is_empty() {
-            Some(ssid.trim().to_owned())
-        } else {
+        let ssid = unescape_terse(ssid.trim());
+        (used == "*" && !ssid.is_empty()).then_some(ssid)
+    })
+}
+
+fn unescape_terse(value: &str) -> String {
+    let mut chars = value.chars();
+    let mut plain = String::with_capacity(value.len());
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => plain.extend(chars.next()),
+            c => plain.push(c),
+        }
+    }
+    plain
+}
+
+/// The list NetworkManager already has: a rescan can take seconds.
+const SSID_COMMAND: [&str; 9] = [
+    "nmcli",
+    "-t",
+    "-f",
+    "IN-USE,SSID",
+    "dev",
+    "wifi",
+    "list",
+    "--rescan",
+    "no",
+];
+
+/// Longest wait for `nmcli`, which normally answers well within a second.
+const SSID_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn spawn_lookup(command: &[&str]) -> Option<gio::Subprocess> {
+    let argv: Vec<&OsStr> = command.iter().map(OsStr::new).collect();
+    let flags = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE;
+    gio::Subprocess::newv(&argv, flags).ok()
+}
+
+/// Read the network name from a running lookup, killing it after `timeout`.
+async fn read_ssid(process: gio::Subprocess, timeout: Duration) -> Option<String> {
+    match glib::future_with_timeout(timeout, process.communicate_future(None)).await {
+        Ok(output) => parse_active_ssid(&String::from_utf8_lossy(&output.ok()?.0?)),
+        Err(_) => {
+            // GLib reaps the child by itself, so this leaves no zombie.
+            process.force_exit();
             None
         }
-    })
+    }
+}
+
+/// Ask NetworkManager for the active Wi-Fi network without blocking a thread.
+async fn query_active_ssid() -> Option<String> {
+    read_ssid(spawn_lookup(&SSID_COMMAND)?, SSID_LOOKUP_TIMEOUT).await
 }
 
 /// Parse the raw `network.allowed_ssids` config value (comma separated).
@@ -96,12 +153,13 @@ impl NetworkProbe for GioNetworkProbe {
     fn wifi_ssid(&self) -> Option<String> {
         // GLib exposes availability and metering but not the network name;
         // NetworkManager is the source of truth on Linux desktops.
-        let output = std::process::Command::new("nmcli")
-            .args(["-t", "-f", "IN-USE,SSID", "dev", "wifi"])
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        parse_active_ssid(&text)
+        glib::MainContext::new().block_on(query_active_ssid())
+    }
+
+    fn request_wifi_ssid(&self, reply: Box<dyn FnOnce(Option<String>)>) {
+        glib::spawn_future_local(async move {
+            reply(query_active_ssid().await);
+        });
     }
 
     fn subscribe(&self, callback: Rc<dyn Fn(bool)>) -> u64 {
@@ -135,6 +193,7 @@ pub struct NetworkWatcher {
 struct NetworkWatcherInner {
     probe: Box<dyn NetworkProbe>,
     on_change: Option<Rc<dyn Fn(bool)>>,
+    on_refresh: Option<Rc<dyn Fn()>>,
     online: bool,
     subscription: Option<u64>,
 }
@@ -147,6 +206,7 @@ impl NetworkWatcher {
             inner: Rc::new(RefCell::new(NetworkWatcherInner {
                 probe,
                 on_change: None,
+                on_refresh: None,
                 online,
                 subscription: None,
             })),
@@ -162,6 +222,12 @@ impl NetworkWatcher {
     /// is reported once on [`start`](Self::start).
     pub fn set_callback(&mut self, callback: impl Fn(bool) + 'static) {
         self.inner.borrow_mut().on_change = Some(Rc::new(callback));
+    }
+
+    /// Set the callback for network changes that keep the same availability,
+    /// such as a connection becoming metered.
+    pub fn set_refresh_callback(&mut self, callback: impl Fn() + 'static) {
+        self.inner.borrow_mut().on_refresh = Some(Rc::new(callback));
     }
 
     /// Whether the network is currently available.
@@ -183,6 +249,8 @@ impl NetworkWatcher {
                         if let Some(callback) = &inner.on_change {
                             callback(available);
                         }
+                    } else if let Some(refresh) = &inner.on_refresh {
+                        refresh();
                     }
                 }
             }))
@@ -330,12 +398,24 @@ mod tests {
     #[test]
     fn parse_active_ssid_finds_the_in_use_row() {
         assert_eq!(
-            parse_active_ssid("no:CoffeeShop\nyes:HomeNet\nno:Other"),
+            parse_active_ssid(" :CoffeeShop\n*:HomeNet\n :Other\n"),
             Some("HomeNet".to_owned())
         );
-        assert_eq!(parse_active_ssid("no:CoffeeShop\nno:Other"), None);
-        assert_eq!(parse_active_ssid("yes:"), None);
+        assert_eq!(parse_active_ssid(" :CoffeeShop\n :Other\n"), None);
+        assert_eq!(parse_active_ssid("*:\n"), None);
         assert_eq!(parse_active_ssid(""), None);
+    }
+
+    #[test]
+    fn parse_active_ssid_undoes_the_terse_escaping() {
+        assert_eq!(
+            parse_active_ssid("*:Home\\:5G\n"),
+            Some("Home:5G".to_owned())
+        );
+        assert_eq!(
+            parse_active_ssid("*:back\\\\slash\n"),
+            Some("back\\slash".to_owned())
+        );
     }
 
     #[test]
@@ -346,5 +426,25 @@ mod tests {
         );
         assert!(parse_allowed_ssids("").is_empty());
         assert!(parse_allowed_ssids(" , ").is_empty());
+    }
+
+    fn read(command: &[&str], timeout: Duration) -> (gio::Subprocess, Option<String>) {
+        let process = spawn_lookup(command).unwrap();
+        let ssid = glib::MainContext::new().block_on(read_ssid(process.clone(), timeout));
+        process.wait(gio::Cancellable::NONE).unwrap();
+        (process, ssid)
+    }
+
+    #[test]
+    fn a_lookup_reads_the_name_from_the_command_output() {
+        let (_, ssid) = read(&["printf", " :Other\n*:HomeNet\n"], Duration::from_secs(60));
+        assert_eq!(ssid.as_deref(), Some("HomeNet"));
+    }
+
+    #[test]
+    fn a_lookup_that_hangs_is_killed_and_has_no_name() {
+        let (process, ssid) = read(&["sleep", "20"], Duration::from_millis(50));
+        assert_eq!(ssid, None);
+        assert!(process.has_signaled(), "the command was left running");
     }
 }

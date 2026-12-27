@@ -365,3 +365,59 @@ fn a_new_file_never_replaces_one_that_appeared_meanwhile() {
         assert_eq!(server.read("a.txt").as_deref(), Some("theirs"));
     }
 }
+
+/// #416: the server is full or unreachable for three runs. Once it recovers,
+/// the file goes through without anyone touching it.
+#[test]
+fn temporary_failures_never_give_up_on_a_file() {
+    let server = Server::start();
+    server.write("down.txt", "theirs");
+    server.fail("PUT", "up.txt", 507, 4);
+    server.fail("GET", "down.txt", 503, 4);
+    let root = tempfile::tempdir().unwrap();
+    write_local(root.path(), "up.txt", "mine", MODIFIED_EPOCH);
+
+    for _ in 0..4 {
+        assert_eq!(sync(&server, root.path()).errors, 2);
+    }
+    let summary = sync(&server, root.path());
+
+    assert_eq!((summary.uploaded, summary.downloaded), (1, 1));
+    assert_eq!(server.read("up.txt").as_deref(), Some("mine"));
+    assert_eq!(read(root.path(), "down.txt").as_deref(), Some("theirs"));
+    assert_idle(&server, root.path());
+}
+
+/// A file the server refuses is left alone for a while, but the run says so,
+/// and it is tried again once the wait is over.
+#[test]
+fn a_skipped_file_is_reported_and_tried_again_later() {
+    let server = Server::start();
+    server.fail("PUT", "up.txt", 400, 3);
+    let root = tempfile::tempdir().unwrap();
+    write_local(root.path(), "up.txt", "mine", MODIFIED_EPOCH);
+    for _ in 0..3 {
+        assert_eq!(sync(&server, root.path()).errors, 1);
+    }
+
+    server.take_log();
+    let skipped = sync(&server, root.path());
+    assert_eq!((skipped.uploaded, skipped.errors), (0, 1));
+    assert!(!server.take_log().iter().any(|l| l == "PUT up.txt"));
+
+    let journal = rusqlite::Connection::open(root.path().join(".nextsync/state.db")).unwrap();
+    journal
+        .execute("UPDATE failures SET at = at - 3601", [])
+        .unwrap();
+    let summary = sync(&server, root.path());
+    assert_eq!((summary.uploaded, summary.errors), (1, 0));
+    assert_eq!(server.read("up.txt").as_deref(), Some("mine"));
+}
+
+#[test]
+fn the_wait_after_repeated_failures_grows_up_to_a_day() {
+    let hours: Vec<i64> = (2..=9)
+        .map(|n| native_engine::engine::blacklist_seconds(n) / 3600)
+        .collect();
+    assert_eq!(hours, [0, 1, 2, 4, 8, 16, 24, 24]);
+}

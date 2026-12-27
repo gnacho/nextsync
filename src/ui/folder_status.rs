@@ -606,7 +606,7 @@ fn render(
         parts.push(remote_label(remote_path));
     } else if matches!(
         snapshot.state,
-        AppState::AuthRequired | AppState::KeyringLocked
+        AppState::AuthRequired | AppState::KeyringLocked | AppState::Error
     ) && !snapshot.message.is_empty()
     {
         parts.push(snapshot.message.clone());

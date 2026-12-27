@@ -1325,6 +1325,7 @@ impl MainWindow {
         // Deletion-guard toggles (issue #104): re-install or remove the guard
         // in place; disabling also clears a pending deletion alert.
         self.account_manager.apply_guard_config(&self.config);
+        self.account_manager.configuration_changed();
         self.refresh_sidebar();
         let account_id = self.active_account_id.clone();
         self.present_account(account_id.as_deref());
@@ -1347,6 +1348,12 @@ impl MainWindow {
                 self.account_manager.apply_guard_config(&self.config);
             }
         }
+    }
+
+    /// Hand the saved Wi-Fi allow list and quiet hours to the schedulers.
+    fn apply_saved_environment(&mut self) {
+        self.config = self.config_store.load().unwrap_or_default();
+        self.account_manager.apply_environment(&self.config);
     }
 
     /// The user re-entered credentials for the active account (issue #72):
@@ -1663,11 +1670,13 @@ impl MainWindow {
         let restore_copies = scheduler;
         let account_for_trash = account.clone();
         let window = self.window.clone();
+        let policy = account.sync.conflict_policy;
         dialog.connect_response(None, move |_dialog, response| match response {
             "approve" => approve.approve_delete_once(),
             "restore" => restore.restore_from_server(),
             "copies" => crate::ui::deletion_restore::present_restore_copies(
                 restorable.clone(),
+                policy,
                 restore_copies.clone(),
                 &window,
             ),
@@ -1714,6 +1723,14 @@ impl MainWindow {
                 Some(Rc::new(move || {
                     if let Some(main) = weak.upgrade() {
                         main.borrow_mut().reconfigure_active_account();
+                    }
+                }))
+            },
+            on_environment_changed: {
+                let weak = weak.clone();
+                Some(Rc::new(move || {
+                    if let Some(main) = weak.upgrade() {
+                        main.borrow_mut().apply_saved_environment();
                     }
                 }))
             },
