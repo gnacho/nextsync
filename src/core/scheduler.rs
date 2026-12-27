@@ -355,8 +355,13 @@ impl Scheduler {
     /// time); `None` disables it (issue #45).
     pub fn set_quiet_hours(&self, hours: Option<(String, String)>) {
         let mut inner = self.inner.borrow_mut();
+        let held = inner.quiet_source.is_some();
         inner.update_gate(|inner| inner.quiet_hours = hours);
         inner.arm_quiet_timer();
+        // The window can be over by the clock before the timer says so.
+        if held && inner.quiet_source.is_none() && !inner.queue.is_empty() {
+            inner.request(Trigger::Retry);
+        }
     }
 
     /// Block the scheduler with a deletion-guard alert.
@@ -3150,5 +3155,21 @@ mod tests {
             |s| s.set_allowed_ssids(vec!["HomeNet".to_owned()]),
         );
         assert_eq!(runs, 2, "nothing probes the server again");
+    }
+
+    /// The clock jumped past the end (DST, clock set by hand) with the timer
+    /// still pending, and then a network change applies the same window again.
+    #[test]
+    fn reapplying_a_finished_window_keeps_the_held_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_quiet_hours(around_now());
+        scheduler.request(Trigger::RemotePush);
+        assert_eq!(source.borrow().pending(), 1);
+        scheduler.inner.borrow_mut().quiet_hours = already_over();
+        scheduler.set_quiet_hours(already_over());
+        for _ in 0..3 {
+            drain_live(&source);
+        }
+        assert_eq!(runner.0.borrow().start_calls, 1, "held work was forgotten");
     }
 }
