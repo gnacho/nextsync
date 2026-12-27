@@ -816,3 +816,36 @@ fn a_stuck_deletion_is_retried_and_always_reported() {
     assert!(!server.exists("docs/sub/a") && !server.exists("docs/sub/b"));
     assert_eq!(counts(&sync(&server, root)), (0, 2, 0, 0));
 }
+
+/// Deletions never enter the list of skipped paths (#416).
+#[test]
+fn a_deletion_the_server_refuses_many_times_is_never_skipped() {
+    let (server, root) = synced_docs(&["docs/a.txt", "docs/b.txt"]);
+    let root = root.path();
+    std::fs::remove_file(root.join("docs/a.txt")).unwrap();
+    server.fail("DELETE", "docs/a.txt", 400, 5);
+
+    for _ in 0..5 {
+        assert_eq!(counts(&sync(&server, root)), (0, 0, 0, 1));
+        assert!(!root.join("docs/a.txt").exists());
+    }
+
+    assert_eq!(counts(&sync(&server, root)), (0, 0, 1, 0));
+    assert!(!server.exists("docs/a.txt"));
+}
+
+/// An upload skipped after repeated failures is still only on this computer.
+#[test]
+fn a_kept_file_the_server_keeps_refusing_stays_on_disk() {
+    let (server, root) = synced_docs(&["docs/a.txt"]);
+    let root = root.path();
+    write_local(root, "docs/a.txt", "edited here");
+    server.remove("docs");
+    server.fail("PUT", "docs/a.txt", 400, usize::MAX);
+
+    sync(&server, root);
+    for _ in 0..5 {
+        assert_eq!(counts(&sync(&server, root)), (0, 0, 0, 1));
+        assert_eq!(read(root, "docs/a.txt").as_deref(), Some("edited here"));
+    }
+}
