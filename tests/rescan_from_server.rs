@@ -5,7 +5,7 @@
 #[path = "../crates/native-engine/tests/support/mod.rs"]
 mod support;
 
-use nextsync::core::conflict_files::{find_conflicts, keep_remote, ConflictFile};
+use nextsync::core::conflict_files::{find_conflicts, ConflictFile};
 use nextsync::core::debounce::TimeoutSource;
 use nextsync::core::delete_guard::{DeleteGuard, DeleteGuardManifest};
 use nextsync::core::exclusions::ExclusionMatcher;
@@ -22,6 +22,7 @@ use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use support::Server;
@@ -390,11 +391,6 @@ impl Fixture {
         copies
     }
 
-    fn forget(&self, copies: &[ConflictFile]) -> bool {
-        let paths: Vec<_> = copies.iter().map(|c| c.original_path.clone()).collect();
-        self.scheduler.forget_before_restoring(&paths)
-    }
-
     /// What the window does for "Restore N files from local conflicted
     /// copies", with `promote` putting each one back.
     fn restore_with(
@@ -587,55 +583,101 @@ fn a_restored_copy_survives_an_approved_deletion_after_a_failed_rescan() {
     });
 }
 
-/// The copies are promoted off the main thread. Meanwhile the alert can be
-/// answered elsewhere, and a run gets in before the rescan.
+/// Press the button and stop while the first copy is being put back. The
+/// restore goes on when the sender is dropped, and leaves its result.
+fn pause_restoring(folder: &Fixture) -> (Sender<()>, Rc<Cell<Option<Option<usize>>>>) {
+    let (started, has_started) = channel();
+    let (go, wait) = channel::<()>();
+    let promote = promotion(folder.policy);
+    let restore = restore_copies(
+        folder.copies(),
+        move |copy| {
+            let _ = started.send(());
+            let _ = wait.recv();
+            promote(copy)
+        },
+        folder.scheduler.clone(),
+    );
+    let result = Rc::new(Cell::new(None));
+    let done = result.clone();
+    folder
+        .context
+        .spawn_local(async move { done.set(Some(restore.await)) });
+    folder.pump("the first copy", || has_started.try_recv().is_ok());
+    (go, result)
+}
+
+fn nothing_runs(folder: &Fixture) {
+    assert!(folder.scheduler.delete_alert().is_some());
+    assert!(!folder.scheduler.is_running());
+    assert!(folder.timers.borrow().pending.is_empty());
+    assert_eq!(folder.server.take_log(), [""; 0]);
+}
+
+/// A run started now could be downloading a file when its copy is put back,
+/// and overwrite it.
 #[test]
-fn a_restored_copy_survives_a_run_that_gets_in_before_the_rescan() {
+fn the_alert_cannot_be_answered_while_copies_are_being_restored() {
     with_context(|context| {
-        let folder = with_copies(context, |folder| {
-            COPIED.iter().for_each(|n| folder.drop_from_server(*n));
-        });
-        let copies = folder.copies();
-        assert!(folder.forget(&copies));
-        for copy in &copies {
-            assert!(keep_remote(copy));
-        }
+        let folder = with_copies(context, |_| {});
+        let before = folder.runs.get();
+        let (go, result) = pause_restoring(&folder);
 
-        folder.approve();
+        folder.scheduler.approve_delete_once();
         folder.scheduler.restore_from_server();
+        folder.scheduler.request(Trigger::Manual);
 
-        assert_eq!(COPIED.map(|n| folder.local(n)), COPIED.map(copy));
-        assert_eq!(COPIED.map(|n| folder.remote(n)), COPIED.map(copy));
+        nothing_runs(&folder);
+        let shown = folder.scheduler.state().snapshot();
+        assert_eq!(shown.state, AppState::SyncQueued);
+        assert_eq!(shown.message, t("Restoring files from their local copies…"));
+        // Pressing it again has nothing to report, least of all a failure.
+        let again = folder.restore_with(folder.copies(), promotion(folder.policy));
+        assert_eq!(again, None);
+
+        drop(go);
+        folder.pump("the rescan", || folder.runs.get() > before);
+
+        assert_eq!(result.get(), Some(Some(COPIED.len())));
+        assert_eq!(folder.kept(), COPIED.map(copy));
+        assert_eq!((folder.deletes(), folder.present_locally()), (0, FILES));
     });
 }
 
-/// The same, but the run ends before the copies are promoted: they replace
-/// what it downloaded, and count as an edit of it.
+/// Turning the deletion guard off in Settings clears the alert, but not under
+/// a restore.
 #[test]
-fn copies_promoted_after_a_run_got_in_are_uploaded() {
+fn turning_the_guard_off_waits_for_the_copies() {
     with_context(|context| {
         let folder = with_copies(context, |_| {});
-        let copies = folder.copies();
-        assert!(folder.forget(&copies));
-        folder.approve();
-        // The other 10 were approved, so they do go.
-        assert_eq!(
-            (folder.deletes(), folder.present_locally()),
-            (10, FILES - 10)
-        );
+        let before = folder.runs.get();
+        let (go, result) = pause_restoring(&folder);
 
-        for copy in &copies {
-            assert!(keep_remote(copy));
-        }
-        folder.scheduler.restore_from_server();
-        folder.sync();
+        folder.scheduler.set_guard(None);
+        folder.scheduler.clear_delete_alert();
 
-        assert_eq!(COPIED.map(|n| folder.local(n)), COPIED.map(copy));
-        assert_eq!(COPIED.map(|n| folder.remote(n)), COPIED.map(copy));
-        // The first run uploaded the copies under their own names, and those
-        // are the only files that go.
-        assert_eq!((folder.deletes(), folder.conflicts()), (COPIED.len(), 0));
-        assert_eq!(folder.present_remotely(), FILES - 10 - COPIED.len());
+        nothing_runs(&folder);
+        drop(go);
+        folder.pump("the run", || folder.runs.get() > before);
+        assert_eq!(result.get(), Some(Some(COPIED.len())));
+        assert!(folder.scheduler.delete_alert().is_none());
+        assert_eq!(folder.kept(), COPIED.map(copy));
+    });
+}
+
+#[test]
+fn a_restore_that_panics_leaves_the_alert_to_be_answered() {
+    with_context(|context| {
+        let folder = with_copies(context, |_| {});
+
+        let restored = folder.restore_with(folder.copies(), |_| panic!("on purpose"));
+
+        assert_eq!(restored, None);
+        let shown = folder.scheduler.state().snapshot();
+        assert_eq!(shown.state, AppState::DeleteReview);
+        folder.rescan();
+        assert_eq!((folder.deletes(), folder.present_locally()), (0, FILES));
+        assert_eq!(folder.kept(), COPIED.map(copy));
     });
 }
 

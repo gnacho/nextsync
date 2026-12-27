@@ -356,6 +356,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Restore from server trash…", "Restaurar de la papelera del servidor…"),
     ("Restore {count} files from local conflicted copies", "Restaurar {count} archivos desde copias locales en conflicto"),
     ("Restored local copies", "Copias locales restauradas"),
+    ("Restoring files from their local copies…", "Restaurando archivos desde sus copias locales…"),
     ("Resume Everything", "Reanudar todo"),
     ("Resume Sync", "Reanudar sincronización"),
     ("Resume sync", "Reanudar sincronización"),

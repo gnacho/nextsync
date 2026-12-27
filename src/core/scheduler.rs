@@ -136,6 +136,22 @@ pub struct DeleteAlert {
     pub can_approve_once: bool,
 }
 
+/// Keeps the deletion alert unanswerable, and so any run from starting, while
+/// copies are being restored. Released on drop, however the restore ends.
+pub struct RestoreHold(Scheduler);
+
+impl Drop for RestoreHold {
+    fn drop(&mut self) {
+        let mut inner = self.0.inner.borrow_mut();
+        inner.restoring = false;
+        if std::mem::take(&mut inner.clear_requested) {
+            inner.clear_delete_alert();
+        } else {
+            inner.show_delete_alert();
+        }
+    }
+}
+
 /// Coalescing scheduler for one account runtime.
 ///
 /// Clone to get another handle on the same scheduler.
@@ -196,6 +212,10 @@ struct SchedulerInner {
     /// for accounts whose push is ready).
     remote_push_ready: bool,
     delete_alert: Option<DeleteAlert>,
+    /// A [`RestoreHold`] is alive.
+    restoring: bool,
+    /// The alert was cleared meanwhile, which waits for the hold to end.
+    clear_requested: bool,
     delete_bypass_once: bool,
     /// Whether a synchronization has ever completed successfully. Drives the
     /// not-yet-synchronized idle state (issue #59): "Synchronized" is only
@@ -268,6 +288,8 @@ impl Scheduler {
             keyring_locked: false,
             keyring_retry_count: 0,
             delete_alert: None,
+            restoring: false,
+            clear_requested: false,
             delete_bypass_once: false,
             ever_synced: false,
             local_root: None,
@@ -413,11 +435,25 @@ impl Scheduler {
     }
 
     /// Make the engine forget `paths` before something is restored there, so
-    /// no run takes the restored files for ones the server deleted. Returns
-    /// whether it is safe to restore: not once the alert is gone, nor if the
-    /// journal could not be cleaned.
-    pub fn forget_before_restoring(&self, paths: &[std::path::PathBuf]) -> bool {
-        self.inner.borrow_mut().forget_before_restoring(paths)
+    /// no run takes the restored files for ones the server deleted. `None`
+    /// when it is not safe to restore: the alert is gone, another restore is
+    /// in progress or the journal could not be cleaned.
+    ///
+    /// Nothing runs until the hold is dropped: a download already under way
+    /// would overwrite a copy put back in its place.
+    pub fn forget_before_restoring(&self, paths: &[std::path::PathBuf]) -> Option<RestoreHold> {
+        let mut inner = self.inner.borrow_mut();
+        if inner.restoring || !inner.forget_before_restoring(paths) {
+            return None;
+        }
+        inner.restoring = true;
+        inner.show_delete_alert();
+        Some(RestoreHold(self.clone()))
+    }
+
+    /// Whether copies are being restored right now.
+    pub fn is_restoring(&self) -> bool {
+        self.inner.borrow().restoring
     }
 
     /// Clear the deletion alert and unblock the folder without touching the
@@ -557,12 +593,7 @@ impl SchedulerInner {
         }
         if self.delete_alert.is_some() && !self.delete_bypass_once {
             self.queue.add(trigger);
-            let message = self
-                .delete_alert
-                .as_ref()
-                .map(|alert| alert.message.clone())
-                .unwrap_or_default();
-            self.state.set(AppState::DeleteReview, message);
+            self.show_delete_alert();
             return;
         }
         if self.running || self.preparing {
@@ -813,13 +844,10 @@ impl SchedulerInner {
             );
             return StartAttempt::Aborted;
         }
-        if let Some(alert) = &self.delete_alert {
-            if !self.delete_bypass_once {
-                self.queue.extend(reasons.iter().copied());
-                self.state
-                    .set(AppState::DeleteReview, alert.message.clone());
-                return StartAttempt::Aborted;
-            }
+        if self.delete_alert.is_some() && !self.delete_bypass_once {
+            self.queue.extend(reasons.iter().copied());
+            self.show_delete_alert();
+            return StartAttempt::Aborted;
         }
         // Fase 3: the deletion guard runs before every reconciliation. When it
         // finds a mass deletion the run is blocked and the app must review it.
@@ -1223,9 +1251,8 @@ impl SchedulerInner {
     }
 
     fn set_idle_state(&mut self) {
-        if let Some(alert) = &self.delete_alert {
-            self.state
-                .set(AppState::DeleteReview, alert.message.clone());
+        if self.delete_alert.is_some() {
+            self.show_delete_alert();
         } else if self.user_paused {
             self.state
                 .set(AppState::PausedUser, t("Synchronization is paused"));
@@ -1266,7 +1293,25 @@ impl SchedulerInner {
         self.notify_delete_review(true, Some(&alert));
     }
 
+    fn show_delete_alert(&self) {
+        let Some(alert) = &self.delete_alert else {
+            return;
+        };
+        if self.restoring {
+            self.state.set(
+                AppState::SyncQueued,
+                t("Restoring files from their local copies…"),
+            );
+        } else {
+            self.state
+                .set(AppState::DeleteReview, alert.message.clone());
+        }
+    }
+
     fn approve_delete_once(&mut self) {
+        if self.restoring {
+            return;
+        }
         let Some(alert) = &self.delete_alert else {
             return;
         };
@@ -1290,7 +1335,7 @@ impl SchedulerInner {
     }
 
     fn restore_from_server(&mut self) {
-        if self.delete_alert.is_none() {
+        if self.restoring || self.delete_alert.is_none() {
             return;
         }
         // The engine has to forget the missing files before anything runs, or
@@ -1333,6 +1378,10 @@ impl SchedulerInner {
     }
 
     fn clear_delete_alert(&mut self) {
+        if self.restoring {
+            self.clear_requested = true;
+            return;
+        }
         if self.delete_alert.is_none() {
             return;
         }

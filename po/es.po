@@ -2774,6 +2774,9 @@ msgstr "Restaurar 1 archivo desde su copia local en conflicto"
 msgid "Restore {count} files from local conflicted copies"
 msgstr "Restaurar {count} archivos desde copias locales en conflicto"
 
+msgid "Restoring files from their local copies…"
+msgstr "Restaurando archivos desde sus copias locales…"
+
 msgid "Restored local copies"
 msgstr "Copias locales restauradas"
 

@@ -54,12 +54,14 @@ pub async fn restore_copies(
     promote: impl Fn(&ConflictFile) -> bool + Send + 'static,
     scheduler: Scheduler,
 ) -> Option<usize> {
-    // Before promoting anything: a run can start in the meantime, and with
-    // the old rows it would delete the restored files.
-    let paths: Vec<_> = copies.iter().map(|c| c.original_path.clone()).collect();
-    if !scheduler.forget_before_restoring(&paths) {
-        return Some(0);
+    // The folder already says so.
+    if scheduler.is_restoring() {
+        return None;
     }
+    let paths: Vec<_> = copies.iter().map(|c| c.original_path.clone()).collect();
+    let Some(hold) = scheduler.forget_before_restoring(&paths) else {
+        return Some(0);
+    };
     let restored = gio::spawn_blocking(move || {
         let mut restored = 0usize;
         for conflict in &copies {
@@ -75,8 +77,9 @@ pub async fn restore_copies(
         }
         restored
     })
-    .await
-    .ok()?;
+    .await;
+    drop(hold);
+    let restored = restored.ok()?;
     if restored > 0 {
         // Clears the alert and asks for a run.
         scheduler.restore_from_server();
