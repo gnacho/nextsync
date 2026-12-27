@@ -355,6 +355,45 @@ fn rescan_uploads_a_pending_edit_without_a_conflict() {
     });
 }
 
+/// What an interrupted download left behind is only continued when it belongs
+/// to the version the server has now.
+#[test]
+fn rescan_never_mixes_an_old_partial_download_with_the_server_file() {
+    with_context(|context| {
+        let folder = Fixture::new(context, Provider::Nextcloud);
+        let remote = |n| format!("{}/{}", folder.base, name(n));
+        let part = |n, suffix: &str, content: &str| {
+            std::fs::write(folder.path(&format!("{}.part{suffix}", name(n))), content).unwrap();
+        };
+        let [changed, unmarked, same] = [0, 2, 4];
+        for n in [changed, unmarked, same] {
+            part(n, "", "da");
+        }
+        part(changed, ".etag", &folder.server.etag(&remote(changed)));
+        part(same, ".etag", &folder.server.etag(&remote(same)));
+        folder.server.write(&remote(changed), "another version");
+        folder.lose(12);
+        folder.alert();
+
+        folder.rescan();
+
+        assert_eq!(folder.local(changed).as_deref(), Some("another version"));
+        assert_eq!(folder.present_locally(), FILES - 1);
+        assert_eq!(folder.deletes(), 0);
+        let parts = std::fs::read_dir(folder.root.path())
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".part")
+            })
+            .count();
+        assert_eq!(parts, 0);
+    });
+}
+
 /// A folder that lost 12 files, with a conflicted copy of each of `COPIED`.
 /// `on_server` changes the server before the alert shows up.
 fn with_copies(context: &glib::MainContext, on_server: impl FnOnce(&Fixture)) -> Fixture {
