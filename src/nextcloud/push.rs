@@ -74,9 +74,16 @@ pub const PUSH_HEARTBEAT_TIMEOUT_MS: u64 = 75_000;
 /// (3). Prevents an invalid credential from retrying forever on a timer.
 pub const MAX_PUSH_AUTH_ATTEMPTS: u32 = 3;
 
-/// Shortest time between two catch-ups requested by an SSE connect. A proxy
-/// that cuts the stream every minute would otherwise cause a full
-/// reconciliation each time.
+/// Shortest time between two catch-ups while the server keeps closing the
+/// channel. notify_push does it right after authenticating a user over its
+/// connection limit, and the reconnect backoff restarts at every
+/// authentication, so each one would cause a full reconciliation.
+///
+/// Shorter than the SSE one: the interval poll is off while a WebSocket is
+/// connected, so nothing else covers the wait.
+const WEBSOCKET_CATCH_UP_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The same for SSE, where a proxy may cut the stream every minute.
 const SSE_CATCH_UP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// The backoff delay for a given failed-attempt index (capped at the last
@@ -239,7 +246,7 @@ impl NotifyPushClient {
                 connection: None,
                 reconnect: None,
                 catch_up_interval: match provider {
-                    Provider::Nextcloud => Duration::ZERO,
+                    Provider::Nextcloud => WEBSOCKET_CATCH_UP_INTERVAL,
                     Provider::OpenCloud => SSE_CATCH_UP_INTERVAL,
                 },
                 last_catch_up: None,
@@ -383,6 +390,9 @@ impl NotifyPushClient {
                 connection.stop.store(true, Ordering::SeqCst);
             }
             inner.force_password_auth = false;
+            // The interval is for a server that keeps closing. A connection
+            // we drop ourselves catches up as soon as it is back.
+            inner.last_catch_up = None;
             if !keep_enabled {
                 if let Some(pending) = inner.pending_catch_up.take() {
                     pending.abort();
@@ -529,15 +539,18 @@ impl NotifyPushClient {
     fn request_catch_up(&self) {
         let wait = {
             let inner = self.inner.borrow();
-            if inner.pending_catch_up.is_some() {
-                return;
-            }
             inner.last_catch_up.map_or(Duration::ZERO, |last| {
                 inner.catch_up_interval.saturating_sub(last.elapsed())
             })
         };
         if wait.is_zero() {
+            if let Some(pending) = self.inner.borrow_mut().pending_catch_up.take() {
+                pending.abort();
+            }
             self.catch_up();
+            return;
+        }
+        if self.inner.borrow().pending_catch_up.is_some() {
             return;
         }
         let client = self.clone();
@@ -2546,6 +2559,7 @@ mod tests {
                         move |state, message| states.borrow_mut().push((state, message))
                     },
                 );
+                client.set_catch_up_interval(Duration::ZERO);
                 pump_client(&client, &server.server_url(), || {
                     connected_count(&states) >= 2
                 });
@@ -2583,8 +2597,10 @@ mod tests {
             .expect("the test main context is available");
     }
 
+    /// No further connect happens after the second one, so only the delayed
+    /// request can deliver the second catch-up.
     #[test]
-    fn a_catch_up_held_back_by_the_interval_still_happens() {
+    fn a_held_back_catch_up_does_not_need_another_connect() {
         let _guard = TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2592,11 +2608,79 @@ mod tests {
         glib::MainContext::new()
             .with_thread_default(|| {
                 let (client, states, notifications) = test_client(Provider::OpenCloud);
-                client.set_catch_up_interval(Duration::from_millis(200));
-                pump_client(&client, &server.server_url(), || notifications.get() >= 2);
+                client.set_catch_up_interval(Duration::from_secs(1));
+                pump_client(&client, &server.server_url(), || {
+                    connected_count(&states) >= 2
+                });
+                client.set_online(false);
+                let context = glib::MainContext::ref_thread_default();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while notifications.get() < 2 && Instant::now() < deadline {
+                    let _ = context.iteration(false);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(connected_count(&states), 2);
+                assert_eq!(notifications.get(), 2);
+            })
+            .expect("the test main context is available");
+    }
+
+    /// notify_push authenticates and then closes when a user is over its
+    /// connection limit.
+    #[test]
+    fn a_flapping_websocket_catches_up_once_per_interval() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let server = FakePushServer::start("websocket", false, false);
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let (client, states, notifications) = test_client(Provider::Nextcloud);
+                pump_client(&client, &server.server_url(), || {
+                    connected_count(&states) >= 4
+                });
                 client.disconnect(false);
 
-                assert!(notifications.get() >= 2, "states: {:?}", states.borrow());
+                let connected = connected_count(&states);
+                assert!(connected >= 4, "states: {:?}", states.borrow());
+                // One `notify_file_id` per connection, plus a single catch-up.
+                assert!(
+                    notifications.get() <= connected as u32 + 1,
+                    "{} notices for {connected} connections",
+                    notifications.get()
+                );
+            })
+            .expect("the test main context is available");
+    }
+
+    /// Suspend and network changes must not wait for the interval.
+    #[test]
+    fn a_dropped_connection_catches_up_as_soon_as_it_is_back() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let server = FakeSseServer::start(SseBehaviour::Quiet);
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let (client, states, notifications) = test_client(Provider::OpenCloud);
+                pump_client(&client, &server.server_url(), || {
+                    connected_count(&states) >= 2
+                });
+                assert_eq!(notifications.get(), 1, "the second one is held back");
+
+                client.set_online(false);
+                let before = connected_count(&states);
+                client.set_online(true);
+                let context = glib::MainContext::ref_thread_default();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                while connected_count(&states) == before && Instant::now() < deadline {
+                    let _ = context.iteration(false);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                client.disconnect(false);
+
+                assert!(connected_count(&states) > before);
+                assert_eq!(notifications.get(), 2);
             })
             .expect("the test main context is available");
     }
