@@ -218,9 +218,9 @@ impl WatcherTargets {
         }
     }
 
-    /// On wake: drop the push socket so it reconnects and request a resume sync
-    /// (mirrors `_resumed`). Push credentials are re-supplied by the app layer
-    /// through [`NotifyPushClient::configure`].
+    /// On wake: replace the push socket, which may be dead without knowing it,
+    /// and request a resume sync (mirrors `_resumed`). The client keeps its
+    /// credentials, and `connect` does nothing while disabled or offline.
     fn apply_resume(targets: &Rc<RefCell<WatcherTargets>>) {
         let (schedulers, push) = {
             let current = targets.borrow();
@@ -228,6 +228,7 @@ impl WatcherTargets {
         };
         if let Some(push) = &push {
             push.disconnect(true);
+            push.connect();
         }
         for scheduler in &schedulers {
             scheduler.request(Trigger::Resume);
@@ -572,6 +573,9 @@ pub fn outcome_log_line(outcome: &crate::core::scheduler::SyncOutcome) -> &'stat
         }
         crate::core::scheduler::SyncOutcome::KeyringLocked => {
             t("Synchronization blocked: password keyring is locked")
+        }
+        crate::core::scheduler::SyncOutcome::ConfiguredTwice => {
+            t("This local folder is configured twice. Remove one of them.")
         }
         crate::core::scheduler::SyncOutcome::Failed => t("Synchronization failed — view the log"),
         crate::core::scheduler::SyncOutcome::NetworkError => {
@@ -1397,6 +1401,16 @@ impl AccountManager {
                 continue;
             };
             runtime.apply_guard_config(account);
+        }
+    }
+
+    /// Retry the folders that shared their local folder with another one, in
+    /// any account, after the configuration changed (issue #371).
+    pub fn configuration_changed(&self) {
+        for runtime in self.runtimes.values() {
+            for folder in runtime.folders.values() {
+                folder.scheduler().configuration_changed();
+            }
         }
     }
 
@@ -2366,6 +2380,93 @@ mod tests {
         suspend.fire_resume();
         // The resume trigger schedules a start through the shared backend.
         assert!(source.borrow().pending() >= 1);
+    }
+
+    /// A mounted runtime with a push client that is connecting to a server
+    /// which accepts and never answers, so one accepted socket is one attempt.
+    fn with_connecting_push(
+        test: impl FnOnce(&mut AccountRuntime, &FakeSuspendProbe, &dyn Fn() -> bool),
+    ) {
+        use std::time::{Duration, Instant};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let suspend = FakeSuspendProbe::default();
+                let mut account = sample_account(true);
+                account.provider = Provider::Nextcloud;
+                let mut runtime = AccountRuntime::new(
+                    account,
+                    NetworkConfig::default(),
+                    fake_source(),
+                    None,
+                    false,
+                );
+                runtime.start_without_watchers();
+                let push = runtime.default_push_for_test();
+                runtime.mount_test(
+                    online_network_watcher(),
+                    PowerWatcher::new(Box::new(FakePowerProbe::default())),
+                    SuspendWatcher::new(Box::new(suspend.clone())),
+                    push,
+                );
+                let sockets = RefCell::new(Vec::new());
+                let next_attempt = || {
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    while Instant::now() < deadline {
+                        if let Ok((socket, _)) = listener.accept() {
+                            sockets.borrow_mut().push(socket);
+                            return true;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    false
+                };
+                let client = runtime.push_client().expect("push client");
+                client.configure(&url, "alice", "secret", true);
+                assert!(next_attempt(), "first attempt");
+                WatcherTargets::store_push_state(
+                    &runtime.targets,
+                    PushState::Connected,
+                    "Connected".to_string(),
+                    true,
+                );
+                test(&mut runtime, &suspend, &next_attempt);
+                client.disconnect(false);
+            })
+            .expect("test context");
+    }
+
+    #[test]
+    fn resume_reconnects_push_and_polls_until_it_is_back() {
+        with_connecting_push(|runtime, suspend, next_attempt| {
+            suspend.fire_resume();
+
+            assert!(next_attempt(), "push must reconnect after resume");
+            assert_eq!(
+                runtime.push_state().map(|(state, _)| state),
+                Some(PushState::Connecting)
+            );
+            let scheduler = runtime.folders().values().next().unwrap().scheduler();
+            scheduler.request(Trigger::RemoteInterval);
+            assert!(
+                scheduler.queue_contains(Trigger::RemoteInterval),
+                "the poll must run while push is not connected"
+            );
+        });
+    }
+
+    #[test]
+    fn losing_the_network_stops_showing_push_as_connected() {
+        with_connecting_push(|runtime, _suspend, _next_attempt| {
+            runtime.push_client().unwrap().set_online(false);
+
+            assert_eq!(
+                runtime.push_state().map(|(state, _)| state),
+                Some(PushState::Reconnecting)
+            );
+        });
     }
 
     #[test]

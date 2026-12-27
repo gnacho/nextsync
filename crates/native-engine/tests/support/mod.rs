@@ -17,6 +17,7 @@ pub const MODIFIED_EPOCH: i64 = 784_111_777;
 struct Node {
     content: Option<Vec<u8>>,
     etag: u64,
+    id: u64,
 }
 
 struct Failure {
@@ -26,16 +27,35 @@ struct Failure {
     left: usize,
 }
 
+struct Hook {
+    method: &'static str,
+    path: String,
+    run: Box<dyn FnOnce() + Send>,
+}
+
 #[derive(Default)]
 struct State {
     nodes: BTreeMap<String, Node>,
     clock: u64,
     failures: Vec<Failure>,
+    hooks: Vec<Hook>,
     log: Vec<String>,
     /// How long each PROPFIND takes, and how many overlapped at most.
     delay: std::time::Duration,
     listing: usize,
     peak: usize,
+    pace: Option<Pace>,
+    /// How long a PUT waits for its answer.
+    answer_delay: std::time::Duration,
+}
+
+/// How the body of a GET leaves the server.
+#[derive(Clone, Copy)]
+pub struct Pace {
+    pub piece: usize,
+    pub gap: std::time::Duration,
+    /// Go silent, with the connection open, after this many bytes.
+    pub silent_after: Option<usize>,
 }
 
 impl State {
@@ -55,9 +75,19 @@ impl State {
     }
 
     fn put(&mut self, path: &str, content: Option<Vec<u8>>) {
+        self.clock += 1;
+        let id = self.nodes.get(path).map_or(self.clock, |node| node.id);
+        let etag = 0;
         self.nodes
-            .insert(path.to_string(), Node { content, etag: 0 });
+            .insert(path.to_string(), Node { content, etag, id });
         self.touch(path);
+    }
+
+    fn remove(&mut self, path: &str) {
+        let below = format!("{path}/");
+        self.nodes
+            .retain(|name, _| name != path && !name.starts_with(&below));
+        self.touch(&parent(path));
     }
 }
 
@@ -110,6 +140,35 @@ impl Server {
             .put(path, Some(content.as_bytes().to_vec()));
     }
 
+    /// Delete a file or a whole collection, as another client would.
+    pub fn remove(&self, path: &str) {
+        self.state.lock().unwrap().remove(path);
+    }
+
+    /// Rename a file or a whole collection, keeping the file ids.
+    pub fn rename(&self, from: &str, to: &str) {
+        let mut state = self.state.lock().unwrap();
+        let below = format!("{from}/");
+        let old: Vec<String> = state
+            .nodes
+            .keys()
+            .filter(|name| *name == from || name.starts_with(&below))
+            .cloned()
+            .collect();
+        for name in old {
+            let node = state.nodes.remove(&name).unwrap();
+            state
+                .nodes
+                .insert(format!("{to}{}", &name[from.len()..]), node);
+        }
+        state.touch(&parent(from));
+        state.touch(to);
+    }
+
+    pub fn exists(&self, path: &str) -> bool {
+        self.state.lock().unwrap().nodes.contains_key(path)
+    }
+
     pub fn read(&self, path: &str) -> Option<String> {
         let state = self.state.lock().unwrap();
         let content = state.nodes.get(path)?.content.clone()?;
@@ -120,6 +179,13 @@ impl Server {
         format!("e{}", self.state.lock().unwrap().nodes[path].etag)
     }
 
+    /// List `path` with the file id of `other`, as if both were one file.
+    pub fn share_id(&self, path: &str, other: &str) {
+        let mut state = self.state.lock().unwrap();
+        let id = state.nodes[other].id;
+        state.nodes.get_mut(path).unwrap().id = id;
+    }
+
     /// Answer the next `times` requests for `method` on `path` with `status`.
     pub fn fail(&self, method: &'static str, path: &str, status: u16, times: usize) {
         self.state.lock().unwrap().failures.push(Failure {
@@ -128,6 +194,24 @@ impl Server {
             status,
             left: times,
         });
+    }
+
+    /// Call `run` once, when the next `method` on `path` arrives.
+    pub fn on(&self, method: &'static str, path: &str, run: impl FnOnce() + Send + 'static) {
+        self.state.lock().unwrap().hooks.push(Hook {
+            method,
+            path: path.to_string(),
+            run: Box::new(run),
+        });
+    }
+
+    /// Send every file like this from now on.
+    pub fn pace(&self, pace: Option<Pace>) {
+        self.state.lock().unwrap().pace = pace;
+    }
+
+    pub fn slow_answers(&self, delay: std::time::Duration) {
+        self.state.lock().unwrap().answer_delay = delay;
     }
 
     /// Make every PROPFIND take this long, like a server far away.
@@ -208,12 +292,39 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
         shared.lock().unwrap().listing -= 1;
     }
     let (status, body) = respond(&mut shared.lock().unwrap(), &method, &path, &headers, body);
+    let (etag, pace, answer_delay) = {
+        let state = shared.lock().unwrap();
+        let etag = state.nodes.get(&path).map(|node| node.etag);
+        (etag, state.pace, state.answer_delay)
+    };
+    if method == "PUT" {
+        std::thread::sleep(answer_delay);
+    }
+    let etag = match etag {
+        Some(etag) if method == "GET" => format!("ETag: \"e{etag}\"\r\n"),
+        _ => String::new(),
+    };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} Test\r\n{etag}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(&body);
+    let Some(pace) = pace.filter(|_| method == "GET" && status < 300) else {
+        let _ = stream.write_all(&body);
+        return;
+    };
+    let mut sent = 0;
+    for piece in body.chunks(pace.piece) {
+        if pace.silent_after.is_some_and(|limit| sent >= limit) {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            return;
+        }
+        if stream.write_all(piece).is_err() {
+            return;
+        }
+        sent += piece.len();
+        std::thread::sleep(pace.gap);
+    }
 }
 
 fn respond(
@@ -224,6 +335,13 @@ fn respond(
     body: Vec<u8>,
 ) -> (u16, Vec<u8>) {
     state.log.push(format!("{method} {path}"));
+    if let Some(index) = state
+        .hooks
+        .iter()
+        .position(|hook| hook.method == method && hook.path == path)
+    {
+        (state.hooks.remove(index).run)();
+    }
     if let Some(failure) = state
         .failures
         .iter_mut()
@@ -238,7 +356,7 @@ fn respond(
                 return (404, Vec::new());
             }
             let deep = headers.get("depth").map(String::as_str) == Some("1");
-            let mut xml = String::from("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">");
+            let mut xml = String::from("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">");
             for (name, node) in &state.nodes {
                 let child = deep && !name.is_empty() && parent(name) == path;
                 if name != path && !child {
@@ -259,8 +377,8 @@ fn respond(
                 xml.push_str(&format!(
                     "<d:response><d:href>{PREFIX}/{name}{slash}</d:href><d:propstat><d:prop>\
                      <d:getetag>\"e{}\"</d:getetag><d:getlastmodified>{MODIFIED}</d:getlastmodified>\
-                     {kind}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
-                    node.etag
+                     <oc:fileid>{}</oc:fileid>{kind}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+                    node.etag, node.id
                 ));
             }
             xml.push_str("</d:multistatus>");
@@ -270,14 +388,15 @@ fn respond(
             let Some(content) = state.nodes.get(path).and_then(|n| n.content.clone()) else {
                 return (404, Vec::new());
             };
-            let start = headers
-                .get("range")
-                .and_then(|r| r.strip_prefix("bytes="))
-                .and_then(|r| r.split('-').next())
-                .map(|start| start.parse::<usize>().unwrap());
+            let range = headers.get("range").and_then(|r| r.strip_prefix("bytes="));
+            let range = range.and_then(|r| r.split_once('-'));
+            let start = range.map(|(start, _)| start.parse::<usize>().unwrap());
+            let end = range
+                .and_then(|(_, end)| end.parse::<usize>().ok())
+                .map_or(content.len(), |end| content.len().min(end + 1));
             match start {
                 Some(start) if start >= content.len() => (416, Vec::new()),
-                Some(start) => (206, content[start..].to_vec()),
+                Some(start) => (206, content[start..end].to_vec()),
                 None => (200, content),
             }
         }
@@ -286,6 +405,9 @@ fn respond(
                 && state.nodes.contains_key(path)
             {
                 return (412, Vec::new());
+            }
+            if !state.nodes.contains_key(&parent(path)) {
+                return (409, Vec::new());
             }
             state.put(path, Some(body));
             (201, Vec::new())
@@ -298,11 +420,7 @@ fn respond(
             (201, Vec::new())
         }
         "DELETE" => {
-            let below = format!("{path}/");
-            state
-                .nodes
-                .retain(|name, _| name != path && !name.starts_with(&below));
-            state.touch(&parent(path));
+            state.remove(path);
             (204, Vec::new())
         }
         _ => (405, Vec::new()),
