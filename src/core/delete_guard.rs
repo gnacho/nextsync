@@ -64,6 +64,10 @@ pub struct DeleteGuardManifestData {
     pub local_root: String,
     /// Sorted files of the last locally verified file set.
     pub files: Vec<ManifestFile>,
+    /// No run has ended well since a rescan, so `files` lacks what came back.
+    /// Meanwhile the engine's journal is the baseline (#370).
+    #[serde(default)]
+    pub rescanned: bool,
 }
 
 /// Per-folder record of the last locally verified file set.
@@ -117,6 +121,16 @@ impl DeleteGuardManifest {
         local_root: &Path,
         files: &[ManifestFile],
     ) -> io::Result<()> {
+        self.write(fingerprint, local_root, files, false)
+    }
+
+    fn write(
+        &self,
+        fingerprint: &str,
+        local_root: &Path,
+        files: &[ManifestFile],
+        rescanned: bool,
+    ) -> io::Result<()> {
         let payload = DeleteGuardManifestData {
             format: GUARD_FORMAT,
             account_fingerprint: fingerprint.to_string(),
@@ -126,6 +140,7 @@ impl DeleteGuardManifest {
                 sorted.sort_by(|a, b| a.path.cmp(&b.path));
                 sorted
             },
+            rescanned,
         };
         let parent = self.path.parent().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "manifest path has no parent")
@@ -265,6 +280,11 @@ pub trait GuardCheck {
     /// Record the current tree as the new baseline.
     fn record_current(&mut self) -> bool;
 
+    /// The same for a run that failed after deleting something.
+    fn record_deletions(&mut self) -> bool {
+        self.record_current()
+    }
+
     /// Make the engine forget what is missing locally, so the next run
     /// downloads it, and record a fresh baseline so the guard stops blocking.
     /// Returns the number of forgotten entries. After an error nothing may
@@ -355,7 +375,12 @@ impl DeleteGuard {
         }
 
         let current: Vec<ManifestFile> = scan_local_files_with_meta(&root, &self.matcher);
-        let previous: Vec<ManifestFile> = manifest.files;
+        let journaled = if manifest.rescanned {
+            self.journaled_files()
+        } else {
+            None
+        };
+        let previous: Vec<ManifestFile> = journaled.unwrap_or(manifest.files);
 
         let current_by_path: HashMap<&str, &ManifestFile> = current
             .iter()
@@ -440,10 +465,45 @@ impl DeleteGuard {
     /// Scan the current tree and store it as the new baseline. Returns whether
     /// the manifest could be written.
     pub fn record_current(&self) -> bool {
+        self.record(false)
+    }
+
+    /// After a rescan the journal already lacks what the run deleted, and
+    /// only a good run may replace it as the baseline.
+    pub fn record_deletions(&self) -> bool {
+        self.manifest.load().is_some_and(|m| m.rescanned) || self.record_current()
+    }
+
+    fn record(&self, rescanned: bool) -> bool {
         let files = scan_local_files_with_meta(&self.local_root(), &self.matcher);
         self.manifest
-            .save(&self.fingerprint, &self.local_root, &files)
+            .write(&self.fingerprint, &self.local_root, &files, rescanned)
             .is_ok()
+    }
+
+    /// The files in the engine's journal: the only ones it can delete on the
+    /// server. One that comes back is there as soon as it is downloaded, and
+    /// one that goes missing stays until the server no longer has it.
+    fn journaled_files(&self) -> Option<Vec<ManifestFile>> {
+        let journal = self.local_root().join(".nextsync").join("state.db");
+        if !journal.is_file() {
+            return None;
+        }
+        let entries = native_engine::StateDb::open(&journal)
+            .and_then(|db| db.load_all())
+            .ok()?;
+        let ignored = |name: &str| is_sync_database_name(name) || self.matcher.matches_name(name);
+        Some(
+            entries
+                .into_iter()
+                .filter(|entry| !entry.is_dir && !entry.path.split('/').any(ignored))
+                .map(|entry| ManifestFile {
+                    path: entry.path,
+                    size: entry.size,
+                    mtime: entry.mtime.max(0) as u64,
+                })
+                .collect(),
+        )
     }
 
     /// Drop the missing files from the engine's journal so the next
@@ -468,7 +528,7 @@ impl DeleteGuard {
         for database in find_sync_databases(&root) {
             let _ = gio::File::for_path(database).trash(None::<&gio::Cancellable>);
         }
-        let _ = self.record_current();
+        let _ = self.record(true);
         Ok(forgotten)
     }
 
@@ -503,6 +563,10 @@ impl GuardCheck for DeleteGuard {
 
     fn record_current(&mut self) -> bool {
         <DeleteGuard>::record_current(self)
+    }
+
+    fn record_deletions(&mut self) -> bool {
+        <DeleteGuard>::record_deletions(self)
     }
 
     fn restore_from_server(&mut self) -> native_engine::Result<usize> {
@@ -857,6 +921,7 @@ mod tests {
             account_fingerprint: "fp".into(),
             local_root: "/tmp".into(),
             files: vec![],
+            rescanned: false,
         };
         let text = serde_json::to_string(&payload).unwrap();
         fs::write(manifest.path(), text).expect("write");

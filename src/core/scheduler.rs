@@ -216,9 +216,6 @@ struct SchedulerInner {
     restoring: bool,
     /// The alert was cleared meanwhile, which waits for the hold to end.
     clear_requested: bool,
-    /// No run has ended well since the last rescan, so the guard baseline may
-    /// lack the files that came back.
-    rescanned: bool,
     delete_bypass_once: bool,
     /// Whether a synchronization has ever completed successfully. Drives the
     /// not-yet-synchronized idle state (issue #59): "Synchronized" is only
@@ -293,7 +290,6 @@ impl Scheduler {
             delete_alert: None,
             restoring: false,
             clear_requested: false,
-            rescanned: false,
             delete_bypass_once: false,
             ever_synced: false,
             local_root: None,
@@ -1052,20 +1048,15 @@ impl SchedulerInner {
         // leaves a stale baseline, so the next run reports a mass local
         // deletion that never happened. Those deletions are already applied,
         // so the baseline may move even when the run failed.
-        // A rescan starts from what was left on disk. One refused file is
-        // enough to fail every run after it, and the files that came back
-        // would stay unguarded, so they are recorded too (#370). Not if a lot
-        // went missing again during the run: that is for the user to review.
         let reconciled = matches!(outcome, SyncOutcome::Success | SyncOutcome::Conflict);
         if self.delete_alert.is_none() {
             if let Some(guard) = &mut self.guard {
-                if reconciled || deleted_local > 0 || (self.rescanned && guard.check().is_none()) {
+                if reconciled {
                     let _ = guard.record_current();
+                } else if deleted_local > 0 {
+                    let _ = guard.record_deletions();
                 }
             }
-        }
-        if reconciled {
-            self.rescanned = false;
         }
         if let Some(callback) = &self.on_completed {
             callback(&outcome);
@@ -1359,7 +1350,6 @@ impl SchedulerInner {
                 return;
             }
         }
-        self.rescanned = true;
         self.delete_alert = None;
         self.delete_bypass_once = false;
         self.notify_delete_review(false, None);

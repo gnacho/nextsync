@@ -72,7 +72,7 @@ struct Fixture {
     /// Where the synced folder lives in the server's tree.
     base: &'static str,
     root: tempfile::TempDir,
-    _state: tempfile::TempDir,
+    state: tempfile::TempDir,
     context: glib::MainContext,
     timers: Rc<RefCell<Timers>>,
     scheduler: Scheduler,
@@ -166,7 +166,7 @@ impl Fixture {
             server,
             base,
             root,
-            _state: state,
+            state,
             context: context.clone(),
             timers,
             scheduler,
@@ -408,14 +408,185 @@ fn a_rescan_that_misses_a_file_still_guards_the_others() {
         assert_eq!(folder.scheduler.state().snapshot().state, AppState::Error);
 
         folder.lose(12);
-        let before = folder.runs.get();
-        folder.scheduler.request(Trigger::Manual);
-        folder.pump("an answer", || {
-            folder.scheduler.delete_alert().is_some() || folder.runs.get() > before
-        });
 
-        assert_eq!(folder.deletes(), 0);
-        assert!(folder.scheduler.delete_alert().is_some());
+        assert_eq!(folder.answer(), (true, 0));
+    });
+}
+
+/// A folder whose rescan missed one of the `lost` files, which the server
+/// refuses forever: no run ends well from here on.
+fn after_a_failed_rescan(context: &glib::MainContext, lost: usize) -> Fixture {
+    let folder = Fixture::new(context, Provider::Nextcloud);
+    let refused = format!("{}/{}", folder.base, name(lost - 1));
+    folder.server.fail("GET", &refused, 400, usize::MAX);
+    folder.lose(lost);
+    folder.alert();
+    folder.rescan();
+    assert_eq!(folder.present_locally(), FILES - 1);
+    folder.server.take_log();
+    folder
+}
+
+impl Fixture {
+    /// Ask for a run. Whether it ended in an alert, and the DELETE requests.
+    fn answer(&self) -> (bool, usize) {
+        let before = self.runs.get();
+        self.scheduler.request(Trigger::Manual);
+        self.pump("an answer", || {
+            self.scheduler.delete_alert().is_some() || self.runs.get() > before
+        });
+        (self.scheduler.delete_alert().is_some(), self.deletes())
+    }
+
+    /// The same, but the server cannot be listed: neither the root ETag nor
+    /// the directory.
+    fn answer_unlisted(&self) -> (bool, usize) {
+        self.server.fail("PROPFIND", self.base, 503, 2);
+        self.answer()
+    }
+
+    fn remove(&self, files: std::ops::Range<usize>) {
+        for n in files {
+            std::fs::remove_file(self.path(&name(n))).unwrap();
+        }
+    }
+}
+
+/// Small losses while no run gets to compare with the server: the engine saw
+/// none of them, so they add up until there are enough to ask.
+#[test]
+fn losses_add_up_while_runs_fail_after_a_rescan() {
+    with_context(|context| {
+        for (lost, batch) in [(12, 6), (12, 3), (FILES, 6), (FILES, 3)] {
+            let folder = after_a_failed_rescan(context, lost);
+            for start in (50..62).step_by(batch) {
+                folder.remove(start..start + batch);
+                assert_eq!(folder.answer_unlisted().1, 0);
+            }
+            assert_eq!(folder.answer(), (true, 0), "lost {lost}, {batch} at a time");
+        }
+    });
+}
+
+/// The app is closed before the rescan ends: what it had brought back is
+/// guarded the next time.
+#[test]
+fn a_rescan_cut_short_guards_what_came_back() {
+    with_context(|context| {
+        let folder = Fixture::new(context, Provider::Nextcloud);
+        folder.lose(FILES);
+        folder.alert();
+        let before = folder.runs.get();
+        folder.scheduler.restore_from_server();
+        // Whatever the end of the run records is lost.
+        let manifest = folder.state.path().join("manifest.json");
+        let baseline = std::fs::read(&manifest).unwrap();
+        folder.pump("the rescan", || folder.runs.get() > before);
+        std::fs::write(&manifest, baseline).unwrap();
+        assert_eq!(folder.present_locally(), FILES);
+
+        folder.lose(12);
+
+        assert_eq!(folder.answer(), (true, 0));
+    });
+}
+
+/// A run that fails after deleting something is not the end of the rescan:
+/// the files that arrive later are guarded as well.
+#[test]
+fn files_that_arrive_after_a_deletion_are_guarded() {
+    with_context(|context| {
+        let folder = after_a_failed_rescan(context, FILES);
+        folder.remove(50..51);
+        assert_eq!(folder.answer(), (false, 1));
+        let late = |n| format!("late{n}.txt");
+        for n in 0..12 {
+            let path = format!("{}/{}", folder.base, late(n));
+            folder.server.write(&path, "late");
+        }
+        assert_eq!(folder.answer(), (false, 0));
+
+        (0..12).for_each(|n| std::fs::remove_file(folder.path(&late(n))).unwrap());
+
+        assert_eq!(folder.answer(), (true, 0));
+    });
+}
+
+/// An interrupted download leaves its marks next to the file until it ends.
+/// They are not files of the user, so nobody asks when they go.
+#[test]
+fn finished_downloads_are_not_losses_after_a_rescan() {
+    with_context(|context| {
+        let folder = Fixture::new(context, Provider::Nextcloud);
+        for n in 0..12 {
+            let path = format!("{}/{}", folder.base, name(n));
+            folder.server.fail("GET", &path, 503, 1);
+        }
+        let refused = format!("{}/{}", folder.base, name(FILES - 1));
+        folder.server.fail("GET", &refused, 400, usize::MAX);
+        folder.lose(FILES);
+        folder.alert();
+        folder.rescan();
+        assert_eq!(folder.present_locally(), FILES - 13);
+        assert_eq!(folder.answer(), (false, 0));
+        assert_eq!(folder.present_locally(), FILES - 1);
+
+        assert_eq!(folder.answer(), (false, 0));
+    });
+}
+
+/// Deletions the server has already followed are not asked about again, even
+/// if no run ends well.
+#[test]
+fn settled_deletions_do_not_add_up_after_a_rescan() {
+    with_context(|context| {
+        let folder = after_a_failed_rescan(context, 12);
+        for start in [20, 25, 30] {
+            folder.remove(start..start + 5);
+            assert_eq!(folder.answer(), (false, 5));
+        }
+        // Gone on the server too: the engine has nothing to delete.
+        for start in [35, 41] {
+            folder.remove(start..start + 6);
+            (start..start + 6).for_each(|n| folder.drop_from_server(n));
+            folder.server.take_log();
+            assert_eq!(folder.answer(), (false, 0));
+        }
+
+        folder.remove(50..62);
+        assert_eq!(folder.answer(), (true, 0));
+        folder.approve();
+        assert_eq!(folder.deletes(), 12);
+        assert_eq!(folder.answer(), (false, 0));
+    });
+}
+
+#[test]
+fn renames_are_not_losses_after_a_rescan() {
+    with_context(|context| {
+        let folder = after_a_failed_rescan(context, 12);
+        let renamed = |n| format!("renamed{n}.txt");
+        for n in 50..62 {
+            let size = std::fs::File::options()
+                .append(true)
+                .open(folder.path(&name(n)))
+                .unwrap();
+            // A size of its own, or any file would do as the renamed one.
+            (&size).write_all(&vec![b'.'; n]).unwrap();
+        }
+        folder.sync();
+        for n in 50..62 {
+            std::fs::rename(folder.path(&name(n)), folder.path(&renamed(n))).unwrap();
+        }
+        folder.server.take_log();
+        assert_eq!(folder.answer_unlisted(), (false, 0));
+
+        assert!(!folder.answer().0);
+
+        for n in 50..62 {
+            assert_eq!(folder.remote(n), None);
+            assert!(folder.on_server(&renamed(n)).is_some());
+        }
     });
 }
 
