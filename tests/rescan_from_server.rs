@@ -561,6 +561,46 @@ fn settled_deletions_do_not_add_up_after_a_rescan() {
     });
 }
 
+/// The approval is for one run. If that run cannot compare with the server,
+/// the files are still missing and it has to be asked again.
+#[test]
+fn an_approved_run_that_fails_does_not_end_the_rescan() {
+    with_context(|context| {
+        let folder = after_a_failed_rescan(context, FILES);
+        folder.remove(50..62);
+        assert_eq!(folder.answer(), (true, 0));
+        folder.server.fail("PROPFIND", folder.base, 503, 2);
+        let before = folder.runs.get();
+        folder.scheduler.approve_delete_once();
+        folder.pump("the approved run", || folder.runs.get() > before);
+        assert_eq!(folder.deletes(), 0);
+
+        assert_eq!(folder.answer(), (true, 0));
+    });
+}
+
+/// The journal is only the baseline until a run ends well.
+#[test]
+fn a_good_run_ends_the_rescan() {
+    with_context(|context| {
+        let folder = Fixture::new(context, Provider::Nextcloud);
+        let manifest = DeleteGuardManifest::new(folder.state.path().join("manifest.json"));
+        let rescanned = || manifest.load().unwrap().rescanned;
+        let refused = format!("{}/{}", folder.base, name(0));
+        folder.server.fail("GET", &refused, 400, 1);
+        folder.lose(12);
+        folder.alert();
+        folder.rescan();
+        assert_eq!(folder.present_locally(), FILES - 1);
+        assert!(rescanned(), "the first run failed");
+
+        folder.sync();
+
+        assert_eq!(folder.present_locally(), FILES);
+        assert!(!rescanned(), "the second one did not");
+    });
+}
+
 #[test]
 fn renames_are_not_losses_after_a_rescan() {
     with_context(|context| {
