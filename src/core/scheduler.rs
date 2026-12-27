@@ -2840,7 +2840,7 @@ mod tests {
     #[test]
     fn quiet_hours_block_automatic_runs() {
         let (scheduler, _source, runner) = make_scheduler(None);
-        scheduler.set_quiet_hours(Some(("00:00".to_owned(), "23:59".to_owned())));
+        scheduler.set_quiet_hours(around_now());
         scheduler.request(Trigger::RemotePush);
         assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
         assert_eq!(
@@ -3008,11 +3008,7 @@ mod tests {
     }
 
     fn around_now() -> Option<(String, String)> {
-        Some((minutes_from_now(-120), minutes_from_now(120)))
-    }
-
-    fn all_day() -> Option<(String, String)> {
-        Some(("00:00".to_owned(), "23:59".to_owned()))
+        Some(window_around(minute_of_day()))
     }
 
     #[test]
@@ -3042,7 +3038,7 @@ mod tests {
     #[test]
     fn removing_quiet_hours_starts_the_held_run() {
         let (scheduler, source, runner) = make_scheduler(None);
-        scheduler.set_quiet_hours(all_day());
+        scheduler.set_quiet_hours(around_now());
         scheduler.request(Trigger::RemotePush);
         scheduler.set_quiet_hours(None);
         drain(&source);
@@ -3052,7 +3048,7 @@ mod tests {
     #[test]
     fn a_run_held_by_quiet_hours_starts_when_the_timer_fires() {
         let (scheduler, source, runner) = make_scheduler(None);
-        scheduler.set_quiet_hours(all_day());
+        scheduler.set_quiet_hours(around_now());
         scheduler.request(Trigger::RemotePush);
         scheduler.request(Trigger::RemotePush);
         assert_eq!(source.borrow().pending(), 1, "one timer for the window");
@@ -3066,7 +3062,7 @@ mod tests {
     #[test]
     fn stopping_cancels_the_quiet_hours_timer() {
         let (scheduler, source, _runner) = make_scheduler(None);
-        scheduler.set_quiet_hours(all_day());
+        scheduler.set_quiet_hours(around_now());
         scheduler.request(Trigger::RemotePush);
         scheduler.stop();
         assert_eq!(source.borrow().pending(), 0);
@@ -3108,10 +3104,22 @@ mod tests {
         }
     }
 
-    fn minutes_from_now(offset: i32) -> String {
-        let now = glib::DateTime::now_local().unwrap();
-        let at = (now.hour() * 60 + now.minute() + offset).rem_euclid(24 * 60);
+    fn hhmm(minute_of_day: i32) -> String {
+        let at = minute_of_day.rem_euclid(24 * 60);
         format!("{:02}:{:02}", at / 60, at % 60)
+    }
+
+    fn minute_of_day() -> i32 {
+        let now = glib::DateTime::now_local().unwrap();
+        now.hour() * 60 + now.minute()
+    }
+
+    fn minutes_from_now(offset: i32) -> String {
+        hhmm(minute_of_day() + offset)
+    }
+
+    fn window_around(minute: i32) -> (String, String) {
+        (hhmm(minute - 120), hhmm(minute + 120))
     }
 
     fn already_over() -> Option<(String, String)> {
@@ -3193,5 +3201,16 @@ mod tests {
             scheduler.state().snapshot().message,
             "Quiet hours: synchronization is suspended"
         );
+    }
+
+    #[test]
+    fn the_blocking_window_of_the_tests_holds_at_any_time_of_day() {
+        for minute in 0..24 * 60 {
+            let (start, end) = window_around(minute);
+            // The clock may move on by a minute while a test runs.
+            for now in [minute, minute + 1] {
+                assert!(time_in_window(&hhmm(now), &start, &end), "{}", hhmm(now));
+            }
+        }
     }
 }
