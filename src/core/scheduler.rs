@@ -92,6 +92,8 @@ pub enum SyncOutcome {
     KeyringLocked,
     /// No credentials are stored for this account (issue #95).
     NoCredentials,
+    /// Another configured folder uses the same local folder (issue #371).
+    ConfiguredTwice,
     /// The synchronization failed (any other error).
     Failed,
     /// The account's server is unreachable (transport failure). Treated as
@@ -116,6 +118,12 @@ pub trait SyncRunner {
 
     /// Cancel a running reconciliation (best effort).
     fn cancel(&mut self) {}
+
+    /// Whether the run that just finished left work for another one. Reading
+    /// it clears it.
+    fn take_another_sync_needed(&mut self) -> bool {
+        false
+    }
 }
 
 /// A deletion-guard alert that blocks synchronization until reviewed.
@@ -246,6 +254,8 @@ struct SchedulerInner {
     /// syncing); a recovery probe periodically re-checks the server and
     /// clears the gate on the first success.
     server_unreachable: bool,
+    /// The last run was refused because the local folder is configured twice.
+    configured_twice: bool,
     /// Shared flag: true while a run is in flight, false the moment it
     /// finishes. The progress forwarder reads it so stale events drained
     /// after the run's `set_progress(None)` cannot repaint the label
@@ -300,6 +310,7 @@ impl Scheduler {
             quiet_hours: None,
             auth_required: false,
             server_unreachable: false,
+            configured_twice: false,
             run_active: None,
             consecutive_failing_syncs: 0,
             remote_push_ready: false,
@@ -516,6 +527,15 @@ impl Scheduler {
     /// re-arms the gate if they are still wrong.
     pub fn credentials_renewed(&self) {
         self.inner.borrow_mut().credentials_renewed();
+    }
+
+    /// The configuration changed: a folder that was stopped for sharing its
+    /// local folder tries again, in case the other one is gone (issue #371).
+    pub fn configuration_changed(&self) {
+        let mut inner = self.inner.borrow_mut();
+        if std::mem::take(&mut inner.configured_twice) {
+            inner.request(Trigger::Retry);
+        }
     }
 
     /// Whether a reconciliation is currently running.
@@ -1016,6 +1036,16 @@ impl SchedulerInner {
                     .set(AppState::KeyringLocked, t("Password keyring is locked"));
                 (false, false)
             }
+            SyncOutcome::ConfiguredTwice => {
+                self.configured_twice = true;
+                self.keyring_locked = false;
+                self.server_unreachable = false;
+                self.state.set(
+                    AppState::Error,
+                    t("This local folder is configured twice. Remove one of them."),
+                );
+                (false, false)
+            }
             SyncOutcome::Failed => {
                 self.keyring_locked = false;
                 self.consecutive_failing_syncs += 1;
@@ -1041,6 +1071,13 @@ impl SchedulerInner {
                 (false, false)
             }
         };
+        // A run that deletes a folder leaves what it keeps for one more run.
+        // Nobody else would ask for it with push ready, and watcher events are
+        // dropped while a run is in flight. A run that only skipped files ends
+        // as failed and still gets one: the engine decides.
+        if self.runner.take_another_sync_needed() {
+            self.queue.add(Trigger::Retry);
+        }
         // Fase 3: after a successful run the guard baseline is refreshed so
         // it reflects what the run just reconciled (Python: only for
         // `result.successful`, which covers conflicts too).
@@ -1550,6 +1587,7 @@ mod tests {
         reasons: Vec<Vec<Trigger>>,
         pending: Option<Box<dyn FnOnce(SyncOutcome, u64)>>,
         cancelled: bool,
+        another_sync_needed: bool,
     }
 
     impl SyncRunner for FakeRunner {
@@ -1558,6 +1596,10 @@ mod tests {
             state.start_calls += 1;
             state.reasons.push(reasons.to_vec());
             state.pending = Some(on_finished);
+        }
+
+        fn take_another_sync_needed(&mut self) -> bool {
+            std::mem::take(&mut self.0.borrow_mut().another_sync_needed)
         }
 
         fn cancel(&mut self) {
@@ -1619,6 +1661,46 @@ mod tests {
     fn finish_after_deleting(runner: &FakeRunner, outcome: SyncOutcome, deleted_local: u64) {
         let callback = runner.0.borrow_mut().pending.take().unwrap();
         callback(outcome, deleted_local);
+    }
+
+    #[test]
+    fn work_left_by_a_run_starts_one_more_with_push_ready() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_remote_push_ready(true);
+        scheduler.request(Trigger::RemotePush);
+        run_idle(&source);
+
+        runner.0.borrow_mut().another_sync_needed = true;
+        finish(&runner, SyncOutcome::Success);
+        assert_eq!(runner.0.borrow().start_calls, 1, "waits for the cooldown");
+        run_idle(&source); // cooldown
+        run_idle(&source); // start
+
+        assert_eq!(runner.0.borrow().start_calls, 2);
+        assert_eq!(runner.0.borrow().reasons[1], vec![Trigger::Retry]);
+
+        finish(&runner, SyncOutcome::Success);
+        run_idle(&source); // cooldown
+        assert_eq!(source.borrow().pending(), 0);
+        assert_eq!(runner.0.borrow().start_calls, 2);
+    }
+
+    #[test]
+    fn work_left_by_a_failed_run_starts_one_more() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+
+        runner.0.borrow_mut().another_sync_needed = true;
+        finish(&runner, SyncOutcome::Failed);
+        run_idle(&source); // cooldown
+        run_idle(&source); // start
+
+        assert_eq!(runner.0.borrow().start_calls, 2);
+        finish(&runner, SyncOutcome::Failed);
+        run_idle(&source); // cooldown
+        assert_eq!(source.borrow().pending(), 0);
+        assert_eq!(runner.0.borrow().start_calls, 2);
     }
 
     #[test]
@@ -3017,5 +3099,34 @@ mod tests {
         assert_eq!(first.state().snapshot().state, AppState::IdleOk);
         assert_eq!(second.state().snapshot().state, AppState::IdleOk);
         assert_eq!(third.state().snapshot().state, AppState::IdleOk);
+    }
+
+    /// Issue #371: not a credential problem, and over as soon as the other
+    /// folder leaves the configuration.
+    #[test]
+    fn a_folder_configured_twice_shows_an_error_and_retries_when_the_settings_change() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.configuration_changed();
+        assert_eq!(source.borrow().pending(), 0, "nothing to retry");
+        scheduler.request(Trigger::Startup);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::NetworkError);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::ConfiguredTwice);
+
+        let snapshot = scheduler.state().snapshot();
+        assert_eq!(snapshot.state, AppState::Error);
+        assert_eq!(
+            snapshot.message,
+            t("This local folder is configured twice. Remove one of them.")
+        );
+        assert!(!scheduler.auth_required());
+        assert!(!scheduler.keyring_locked());
+
+        scheduler.configuration_changed();
+        run_idle(&source);
+        assert_eq!(runner.0.borrow().start_calls, 3);
+        finish(&runner, SyncOutcome::Success);
+        assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
     }
 }

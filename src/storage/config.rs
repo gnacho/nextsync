@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::core::sync_permit::canonical_sync_root;
 use crate::nextcloud::provider::Provider;
 
 /// Current configuration schema version.
@@ -733,21 +734,69 @@ impl ConfigStore {
                 "An account with the same server and username already exists.",
             ));
         }
+        let mut taken = config.accounts.clone();
+        for folder in &validated.folders {
+            check_local_root_free(&taken, &folder.local_root)?;
+            taken.push(AccountConfig {
+                folders: vec![folder.clone()],
+                ..AccountConfig::default()
+            });
+        }
+        for folder in &validated.folders {
+            set_aside_unidentified_journal(&folder.local_root)?;
+        }
         let id = validated.id.clone();
         config.accounts.push(validated);
         self.save(&config)?;
         Ok(id)
     }
 
+    /// Fail when a folder of any account already synchronizes `local_root`.
+    pub fn check_local_root_free(&self, local_root: &str) -> Result<(), ConfigError> {
+        check_local_root_free(&self.load()?.accounts, local_root)
+    }
+
+    /// Whether several folders synchronize `local_root`. Settings written
+    /// before adding one was checked may say so (issue #371).
+    pub fn is_configured_twice(&self, local_root: &str) -> Result<bool, ConfigError> {
+        Ok(folders_on(&self.load()?.accounts, local_root) > 1)
+    }
+
+    /// Replace the whole configuration with an imported one. Its folders that
+    /// are not configured here yet are being added, and their journals get
+    /// the same treatment as in [`ConfigStore::add_folder`].
+    pub fn import(&self, imported: &Config) -> Result<(), ConfigError> {
+        let known: HashSet<_> = self
+            .load()
+            .unwrap_or_default()
+            .accounts
+            .iter()
+            .flat_map(folder_pairs)
+            .collect();
+        for account in &imported.accounts {
+            for (folder, pair) in account.folders.iter().zip(folder_pairs(account)) {
+                if !known.contains(&pair) {
+                    set_aside_unidentified_journal(&folder.local_root)?;
+                }
+            }
+        }
+        self.save(imported)
+    }
+
     /// Remove an account by id, returning `false` when it did not exist.
     pub fn remove_account(&self, account_id: &str) -> Result<bool, ConfigError> {
         let mut config = self.load()?;
-        let before = config.accounts.len();
-        config.accounts.retain(|item| item.id != account_id);
-        if config.accounts.len() == before {
+        let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut config.accounts)
+            .into_iter()
+            .partition(|item| item.id == account_id);
+        if removed.is_empty() {
             return Ok(false);
         }
+        config.accounts = kept;
         self.save(&config)?;
+        for folder in removed.iter().flat_map(|account| &account.folders) {
+            set_aside_journal(&folder.local_root);
+        }
         Ok(true)
     }
 
@@ -768,10 +817,10 @@ impl ConfigStore {
         folder: &FolderConfig,
     ) -> Result<String, ConfigError> {
         let mut config = self.load()?;
-        let account = config
+        let index = config
             .accounts
-            .iter_mut()
-            .find(|item| item.id == account_id)
+            .iter()
+            .position(|item| item.id == account_id)
             .ok_or_else(|| ConfigError::new("Account not found."))?;
         let root = expanduser(&folder.local_root);
         if !root.is_absolute() {
@@ -781,15 +830,15 @@ impl ConfigStore {
         }
         let local_root = root.to_string_lossy().into_owned();
         let remote_path = normalize_remote_path(&folder.remote_path)?;
+        check_local_root_free(&config.accounts, &local_root)?;
+        set_aside_unidentified_journal(&local_root)?;
+        let account = &mut config.accounts[index];
         let id = folder_fingerprint(
             &account.server_url,
             &account.login_name,
             &local_root,
             &remote_path,
         );
-        if account.folders.iter().any(|item| item.id == id) {
-            return Err(ConfigError::new("This local folder is already configured."));
-        }
         account.folders.push(FolderConfig {
             id: id.clone(),
             local_root,
@@ -812,12 +861,17 @@ impl ConfigStore {
         let Some(account) = account else {
             return Ok(false);
         };
-        let before = account.folders.len();
-        account.folders.retain(|item| item.id != folder_id);
-        if account.folders.len() == before {
+        let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut account.folders)
+            .into_iter()
+            .partition(|item| item.id == folder_id);
+        if removed.is_empty() {
             return Ok(false);
         }
+        account.folders = kept;
         self.save(&config)?;
+        for folder in &removed {
+            set_aside_journal(&folder.local_root);
+        }
         Ok(true)
     }
 
@@ -840,9 +894,82 @@ impl ConfigStore {
         if updated.id.is_empty() {
             updated.id = lookup_id;
         }
+        // Another server or user is another remote. A journal that does not
+        // name its own would be adopted for the new one (issue #371).
+        let stored = &config.accounts[index];
+        if native_engine::account_identity(&stored.server_url, &stored.login_name)
+            != native_engine::account_identity(&updated.server_url, &updated.login_name)
+        {
+            for folder in &stored.folders {
+                set_aside_unidentified_journal(&folder.local_root)?;
+            }
+        }
         config.accounts[index] = updated;
         self.save(&config)?;
         Ok(())
+    }
+}
+
+/// Two pairs on one local folder would share its journal, and each would read
+/// the other's files as deleted (issue #371). Symlinks and trailing slashes do
+/// not make it another folder.
+fn check_local_root_free(accounts: &[AccountConfig], local_root: &str) -> Result<(), ConfigError> {
+    if folders_on(accounts, local_root) > 0 {
+        return Err(ConfigError::new(
+            "This local folder is already configured. Remove it first to synchronize it with another remote folder.",
+        ));
+    }
+    Ok(())
+}
+
+/// How many configured folders, in any account, synchronize `local_root`.
+fn folders_on(accounts: &[AccountConfig], local_root: &str) -> usize {
+    let root = canonical_sync_root(Path::new(local_root));
+    accounts
+        .iter()
+        .flat_map(|account| &account.folders)
+        .filter(|folder| canonical_sync_root(Path::new(&folder.local_root)) == root)
+        .count()
+}
+
+/// What makes a folder pair, including the space its fingerprint leaves out.
+fn folder_pairs(account: &AccountConfig) -> Vec<(String, Option<String>)> {
+    account
+        .folders
+        .iter()
+        .map(|folder| {
+            let id = folder_fingerprint(
+                &account.server_url,
+                &account.login_name,
+                &folder.local_root,
+                &folder.remote_path,
+            );
+            (id, folder.space_id.clone())
+        })
+        .collect()
+}
+
+/// A folder is being added: whatever journal it has without the name of its
+/// remote is a leftover the engine must not read. One that has it is left to
+/// the engine, which compares it (issue #371).
+fn set_aside_unidentified_journal(local_root: &str) -> Result<(), ConfigError> {
+    let journal = native_engine::journal_path(&expanduser(local_root));
+    native_engine::db::set_aside_unidentified(&journal)
+        .map(|_| ())
+        .map_err(|error| {
+            eprintln!("could not set aside {}: {error}", journal.display());
+            ConfigError::new(
+                "The previous synchronization history of this folder could not be set aside. Try again in a moment.",
+            )
+        })
+}
+
+/// A folder left the configuration. Best effort: a journal that stays, because
+/// a run still has it open, is checked by the engine if the folder comes back.
+fn set_aside_journal(local_root: &str) {
+    let journal = native_engine::journal_path(&expanduser(local_root));
+    if let Err(error) = native_engine::db::set_aside(&journal) {
+        eprintln!("could not set aside {}: {error}", journal.display());
     }
 }
 
@@ -2437,5 +2564,205 @@ mod tests {
         assert_eq!(config.accounts[0].folders.len(), 2);
         let account = reader.account(&id).unwrap().unwrap();
         assert_eq!(account.folders[1].remote_path, "/Documents");
+    }
+
+    // ---- one journal per folder (issue #371) ------------------------------
+
+    fn journal_in(root: &Path, identity: Option<&str>) -> PathBuf {
+        let path = root.join(".nextsync").join("state.db");
+        let db = native_engine::StateDb::open(&path).unwrap();
+        db.upsert(&native_engine::DbEntry {
+            path: "a.txt".into(),
+            is_dir: false,
+            size: 1,
+            mtime: 1,
+            etag: "e".into(),
+            fileid: None,
+            inode: 1,
+        })
+        .unwrap();
+        if let Some(identity) = identity {
+            db.set_meta("identity", identity).unwrap();
+        }
+        path
+    }
+
+    fn previous(journal: &Path) -> PathBuf {
+        journal.with_file_name("state.db.previous")
+    }
+
+    #[test]
+    fn a_local_folder_is_only_accepted_once() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("Docs");
+        std::fs::create_dir(&root).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let root = root.to_str().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let bob = store
+            .add_account(&account_fixture("https://cloud.example.com", "bob"))
+            .unwrap();
+        store
+            .add_folder(&alice, &folder_fixture(root, "/A"))
+            .unwrap();
+
+        for account in [&alice, &bob] {
+            for spelling in [root, &format!("{root}/"), link.to_str().unwrap()] {
+                let error = store
+                    .add_folder(account, &folder_fixture(spelling, "/B"))
+                    .expect_err(spelling);
+                assert!(error.message.contains("already configured"));
+            }
+        }
+        let mut carol = account_fixture("https://cloud.example.com", "carol");
+        carol.folders = vec![folder_fixture(root, "/C")];
+        assert!(store.add_account(&carol).is_err());
+        let other = dir.path().join("Other");
+        carol.folders = vec![
+            folder_fixture(other.to_str().unwrap(), "/C"),
+            folder_fixture(other.to_str().unwrap(), "/D"),
+        ];
+        assert!(store.add_account(&carol).is_err());
+        assert_eq!(store.load().unwrap().accounts.len(), 2);
+    }
+
+    #[test]
+    fn adding_a_folder_sets_aside_a_journal_without_identity() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        let (first, second) = (journal_in(&one, None), journal_in(&two, None));
+
+        store
+            .add_folder(&alice, &folder_fixture(one.to_str().unwrap(), "/A"))
+            .unwrap();
+        let mut bob = account_fixture("https://cloud.example.com", "bob");
+        bob.folders = vec![folder_fixture(two.to_str().unwrap(), "/A")];
+        store.add_account(&bob).unwrap();
+
+        for journal in [first, second] {
+            assert!(!journal.exists());
+            assert!(previous(&journal).is_file());
+        }
+    }
+
+    #[test]
+    fn adding_a_folder_leaves_an_identified_journal_to_the_engine() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let root = dir.path().join("one");
+        let journal = journal_in(&root, Some("somewhere"));
+
+        store
+            .add_folder(&alice, &folder_fixture(root.to_str().unwrap(), "/A"))
+            .unwrap();
+
+        assert!(journal.is_file());
+    }
+
+    #[test]
+    fn removing_a_folder_or_its_account_sets_the_journal_aside() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        let folder = store
+            .add_folder(&alice, &folder_fixture(one.to_str().unwrap(), "/A"))
+            .unwrap();
+        store
+            .add_folder(&alice, &folder_fixture(two.to_str().unwrap(), "/B"))
+            .unwrap();
+        let first = journal_in(&one, Some("a"));
+        let second = journal_in(&two, Some("b"));
+
+        assert!(store.remove_folder(&alice, &folder).unwrap());
+        assert!(!first.exists() && previous(&first).is_file());
+        assert!(second.is_file());
+        assert!(store.remove_account(&alice).unwrap());
+        assert!(!second.exists() && previous(&second).is_file());
+    }
+
+    #[test]
+    fn importing_only_sets_aside_the_journals_of_new_folders() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        store
+            .add_folder(&alice, &folder_fixture(one.to_str().unwrap(), "/A"))
+            .unwrap();
+        let (known, new) = (journal_in(&one, None), journal_in(&two, None));
+        let mut config = store.load().unwrap();
+        config.accounts[0]
+            .folders
+            .push(folder_fixture(two.to_str().unwrap(), "/B"));
+
+        store.import(&config).unwrap();
+
+        assert!(known.is_file());
+        assert!(!new.exists() && previous(&new).is_file());
+        assert_eq!(store.load().unwrap().accounts[0].folders.len(), 2);
+    }
+
+    /// "Sign in again" with another user before the first run gave the journal
+    /// its identity: the engine would adopt it for the new user.
+    #[test]
+    fn changing_the_login_sets_aside_a_journal_without_identity() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let id = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        for root in [&one, &two] {
+            store
+                .add_folder(&id, &folder_fixture(root.to_str().unwrap(), "/A"))
+                .unwrap();
+        }
+        let (unknown, sealed) = (journal_in(&one, None), journal_in(&two, Some("a")));
+        let mut account = store.account(&id).unwrap().unwrap();
+        account.login_name = "bob".to_string();
+
+        store.update_account(&account).unwrap();
+
+        assert!(!unknown.exists(), "it would be adopted for bob");
+        assert!(previous(&unknown).is_file());
+        assert!(sealed.is_file(), "the engine compares this one");
+    }
+
+    #[test]
+    fn updating_an_account_without_changing_the_login_keeps_its_journals() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let id = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let root = dir.path().join("one");
+        store
+            .add_folder(&id, &folder_fixture(root.to_str().unwrap(), "/A"))
+            .unwrap();
+        let journal = journal_in(&root, None);
+        let mut account = store.account(&id).unwrap().unwrap();
+        account.login_name = "Alice".to_string();
+        account.server_url = "https://Cloud.example.com:443/".to_string();
+        account.sync.sync_hidden_files = !account.sync.sync_hidden_files;
+
+        store.update_account(&account).unwrap();
+
+        assert!(journal.is_file());
     }
 }

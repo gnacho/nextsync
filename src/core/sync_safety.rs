@@ -25,9 +25,9 @@ pub fn is_stale_sync_artifact(name: &str) -> bool {
 
 /// The stale engine artifacts at the top of a sync folder, sorted by name.
 ///
-/// Only the folder root is inspected: that is where `nextcloudcmd` and
-/// `opencloudcmd` write their journals. Missing/unreadable folders yield an
-/// empty list.
+/// The folder root is inspected, where `nextcloudcmd` and `opencloudcmd`
+/// write their journals, and the journal of the native engine (issue #371).
+/// Missing/unreadable folders yield an empty list.
 pub fn find_stale_sync_artifacts(root: &Path) -> Vec<PathBuf> {
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
@@ -43,6 +43,7 @@ pub fn find_stale_sync_artifacts(root: &Path) -> Vec<PathBuf> {
         })
         .filter(|entry| is_stale_sync_artifact(&entry.file_name().to_string_lossy()))
         .map(|entry| entry.path())
+        .chain(Some(native_engine::journal_path(root)).filter(|path| path.is_file()))
         .collect();
     found.sort_by_key(|path| path.file_name().unwrap_or_default().to_owned());
     found
@@ -69,7 +70,12 @@ pub fn trash_stale_artifacts(root: &Path) -> usize {
     let mut trashed = 0;
     for artifact in artifacts {
         let file = gio::File::for_path(&artifact);
-        if file.trash(None::<&gio::Cancellable>).is_ok() {
+        // Not every filesystem has a trash. The native journal must not be
+        // read again after a fresh start, so it is at least renamed.
+        if file.trash(None::<&gio::Cancellable>).is_ok()
+            || (artifact == native_engine::journal_path(root)
+                && native_engine::db::set_aside(&artifact).unwrap_or(false))
+        {
             trashed += 1;
         }
     }
@@ -251,5 +257,21 @@ mod tests {
             first_sync_warnings(&facts(Some(u64::MAX)), None),
             Vec::new()
         );
+    }
+
+    /// Issue #371: the native engine keeps its journal in a directory.
+    #[test]
+    fn the_native_journal_counts_as_previous_sync_and_can_be_dropped() {
+        let dir = tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join(".nextsync")).expect("mkdir");
+        write(&dir.path().join(".nextsync"), "state.db");
+        write(dir.path(), "keep.txt");
+        assert_eq!(stale_artifact_names(dir.path()), ["state.db"]);
+
+        assert_eq!(trash_stale_artifacts(dir.path()), 1);
+
+        assert!(!dir.path().join(".nextsync/state.db").exists());
+        assert!(dir.path().join("keep.txt").is_file());
+        assert!(stale_artifact_names(dir.path()).is_empty());
     }
 }

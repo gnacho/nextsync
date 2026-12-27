@@ -3,7 +3,7 @@
 //! A file the server already dropped often survives on disk as the engine's
 //! conflicted copy (`<name> (Nextcloud conflicted copy <date>)<ext>`). The
 //! review offers this answer when at least one listed path has such a copy:
-//! the newest copy is promoted to the original name ([`keep_remote`]) and the
+//! the newest copy is promoted to the original name ([`promote_copy`]) and the
 //! folder is rescanned, so the restored content goes back to the server on
 //! the next sync.
 //!
@@ -12,7 +12,7 @@
 
 use libadwaita::prelude::*;
 
-use crate::core::conflict_files::{keep_remote, ConflictFile};
+use crate::core::conflict_files::{promote_copy, system_trash, ConflictFile};
 use crate::core::scheduler::Scheduler;
 use crate::storage::config::ConflictPolicy;
 use crate::util::i18n::{plural, t};
@@ -22,7 +22,7 @@ use crate::util::i18n::{plural, t};
 /// content would be gone.
 pub fn promotion(policy: ConflictPolicy) -> fn(&ConflictFile) -> bool {
     match policy {
-        ConflictPolicy::KeepBoth => keep_remote,
+        ConflictPolicy::KeepBoth => |copy| promote_copy(copy, &system_trash),
         ConflictPolicy::KeepNewest => restore_keeping_copy,
     }
 }

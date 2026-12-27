@@ -510,6 +510,9 @@ pub fn outcome_log_line(outcome: &crate::core::scheduler::SyncOutcome) -> &'stat
         crate::core::scheduler::SyncOutcome::KeyringLocked => {
             t("Synchronization blocked: password keyring is locked")
         }
+        crate::core::scheduler::SyncOutcome::ConfiguredTwice => {
+            t("This local folder is configured twice. Remove one of them.")
+        }
         crate::core::scheduler::SyncOutcome::Failed => t("Synchronization failed — view the log"),
         crate::core::scheduler::SyncOutcome::NetworkError => {
             t("Synchronization blocked: the server is unreachable")
@@ -1301,6 +1304,16 @@ impl AccountManager {
                 continue;
             };
             runtime.apply_guard_config(account);
+        }
+    }
+
+    /// Retry the folders that shared their local folder with another one, in
+    /// any account, after the configuration changed (issue #371).
+    pub fn configuration_changed(&self) {
+        for runtime in self.runtimes.values() {
+            for folder in runtime.folders.values() {
+                folder.scheduler().configuration_changed();
+            }
         }
     }
 

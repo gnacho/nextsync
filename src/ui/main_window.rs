@@ -1325,6 +1325,7 @@ impl MainWindow {
         // Deletion-guard toggles (issue #104): re-install or remove the guard
         // in place; disabling also clears a pending deletion alert.
         self.account_manager.apply_guard_config(&self.config);
+        self.account_manager.configuration_changed();
         self.refresh_sidebar();
         let account_id = self.active_account_id.clone();
         self.present_account(account_id.as_deref());

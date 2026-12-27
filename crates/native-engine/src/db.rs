@@ -1,12 +1,16 @@
 //! Persistent sync journal.
 
 use crate::{Error, Result};
-use rusqlite::{params, Connection};
-use std::collections::HashMap;
+use rusqlite::{params, Connection, ErrorCode, OpenFlags};
+use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const SCHEMA_VERSION: i64 = 3;
+
+/// `meta` key naming the remote folder the journal describes (#371).
+const IDENTITY: &str = "identity";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbEntry {
@@ -28,7 +32,46 @@ impl StateDb {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path)?;
+        Self::prepare(Connection::open(path)?)
+    }
+
+    /// Open the journal of the remote folder `identity` names. A journal of
+    /// another one is set aside and an empty one takes its place, which makes
+    /// this a first sync: read as history of this remote, it would delete and
+    /// overwrite local files (#371).
+    ///
+    /// Journals written before the identity existed cannot be checked. The app
+    /// sets them aside when a folder is added, so the ones that get here belong
+    /// to a folder that was already configured, and are adopted.
+    ///
+    /// A dry run changes nothing: it plans against an empty journal instead.
+    pub fn open_for(path: &Path, identity: &str, dry_run: bool) -> Result<Self> {
+        let db = Self::open(path)?;
+        match db.get_meta(IDENTITY)? {
+            Some(stored) if stored == identity => return Ok(db),
+            Some(_) => {}
+            None => {
+                if !dry_run {
+                    db.set_meta(IDENTITY, identity)?;
+                }
+                return Ok(db);
+            }
+        }
+        drop(db);
+        if dry_run {
+            return Self::prepare(Connection::open_in_memory()?);
+        }
+        set_aside(path)?;
+        eprintln!(
+            "{} belongs to another remote folder: set aside, starting with a first sync",
+            path.display()
+        );
+        let db = Self::open(path)?;
+        db.set_meta(IDENTITY, identity)?;
+        Ok(db)
+    }
+
+    fn prepare(conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -93,6 +136,25 @@ impl StateDb {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub fn entry(&self, path: &str) -> Result<Option<DbEntry>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT path, is_dir, size, mtime, etag, fileid, inode FROM entries WHERE path = ?1",
+        )?;
+        let mut rows = stmt.query(params![path])?;
+        Ok(match rows.next()? {
+            Some(r) => Some(DbEntry {
+                path: r.get(0)?,
+                is_dir: r.get::<_, i64>(1)? != 0,
+                size: r.get::<_, i64>(2)? as u64,
+                mtime: r.get(3)?,
+                etag: r.get(4)?,
+                fileid: r.get(5)?,
+                inode: r.get::<_, i64>(6)? as u64,
+            }),
+            None => None,
+        })
     }
 
     pub fn upsert(&self, e: &DbEntry) -> Result<()> {
@@ -225,6 +287,32 @@ impl StateDb {
         Ok(())
     }
 
+    /// Remember a directory the server deleted that stayed on disk. While it
+    /// holds nothing to upload, it must not be created on the server again.
+    pub fn keep_dir(&self, path: &str) -> Result<()> {
+        self.set_meta(&format!("kept:{path}"), "")
+    }
+
+    pub fn kept_dirs(&self) -> Result<BTreeSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT substr(key, 6) FROM meta WHERE key LIKE 'kept:%'")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        let mut out = BTreeSet::new();
+        for row in rows {
+            out.insert(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn forget_kept_dir(&self, path: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            params![format!("kept:{path}")],
+        )?;
+        Ok(())
+    }
+
     /// How many runs in a row this version of `path` failed, and when it last
     /// did. `None` when it has no failures, or only those of another version.
     pub fn failure(&self, path: &str, signature: &str) -> Result<Option<(u32, i64)>> {
@@ -260,6 +348,91 @@ impl StateDb {
             .execute("DELETE FROM failures WHERE path = ?1", params![path])?;
         Ok(())
     }
+}
+
+/// `path` with `suffix` appended to its file name.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Rename a journal to `<name>.previous`, replacing an older one, so the next
+/// run starts with a first sync. One without entries is deleted instead: it
+/// has no history, and the older one may. Returns whether there was a journal. Fails,
+/// without touching it, while somebody else has it open.
+pub fn set_aside(path: &Path) -> Result<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    // Leaving WAL mode needs exclusive access, so it tells whether the journal
+    // is in use, and it folds the `-wal` file into the one that is renamed.
+    let released =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).and_then(|conn| {
+            conn.busy_timeout(Duration::from_secs(1))?;
+            conn.pragma_update_and_check(None, "journal_mode", "DELETE", |row| {
+                row.get::<_, String>(0)
+            })?;
+            conn.query_row("SELECT EXISTS(SELECT 1 FROM entries)", [], |row| {
+                row.get::<_, bool>(0)
+            })
+        });
+    match released {
+        Err(e)
+            if matches!(
+                e.sqlite_error_code(),
+                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+            ) =>
+        {
+            return Err(Error::Db(e));
+        }
+        // Not a usable database: nothing to fold, move it as it is.
+        Err(e) => log::warn!("{}: {e}", path.display()),
+        Ok(true) => {}
+        Ok(false) => {
+            for suffix in ["", "-wal", "-shm"] {
+                remove_if_present(&with_suffix(path, suffix))?;
+            }
+            return Ok(true);
+        }
+    }
+    let previous = with_suffix(path, ".previous");
+    for suffix in ["-wal", "-shm"] {
+        remove_if_present(&with_suffix(&previous, suffix))?;
+    }
+    std::fs::rename(path, &previous)?;
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = with_suffix(path, suffix);
+        if sidecar.exists() {
+            std::fs::rename(sidecar, with_suffix(&previous, suffix))?;
+        }
+    }
+    Ok(true)
+}
+
+fn remove_if_present(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Set a journal aside unless it says which remote folder it describes. For a
+/// folder that is being added: an unidentified journal is a leftover of some
+/// earlier sync, with nothing to tell which one (#371).
+pub fn set_aside_unidentified(path: &Path) -> Result<bool> {
+    let identity =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|conn| {
+            conn.query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![IDENTITY],
+                |row| row.get::<_, String>(0),
+            )
+        });
+    if identity.is_ok() {
+        return Ok(false);
+    }
+    set_aside(path)
 }
 
 /// Whether `rel` exists below `root`, looking at each directory on the way only
@@ -327,6 +500,99 @@ mod tests {
         assert_eq!(db.etag("kept").unwrap().as_deref(), Some("\"e\""));
         assert_eq!(db.etag("folder").unwrap().as_deref(), Some(""));
         assert_eq!(db.get_meta("root_etag").unwrap(), None);
+    }
+
+    /// A journal exactly as version 0.44.22 left it on disk.
+    fn journal_of_0_44_22(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE entries(
+                path TEXT PRIMARY KEY, is_dir INTEGER NOT NULL, size INTEGER NOT NULL,
+                mtime INTEGER NOT NULL, etag TEXT NOT NULL, fileid TEXT, inode INTEGER NOT NULL
+            );
+            CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE failures(
+                path TEXT PRIMARY KEY, signature TEXT NOT NULL, attempts INTEGER NOT NULL,
+                last_error TEXT NOT NULL, at INTEGER NOT NULL
+            );
+            INSERT INTO entries VALUES('docs', 1, 0, 1, 'd1', '1', 7);
+            INSERT INTO entries VALUES('docs/a.txt', 0, 3, 1, 'a1', '2', 8);
+            INSERT INTO meta VALUES('root_etag', 'r1');
+            PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_journal_from_before_the_identity_is_adopted_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        journal_of_0_44_22(&path);
+
+        for _ in 0..2 {
+            let db = StateDb::open_for(&path, "one", false).unwrap();
+            assert_eq!(db.count().unwrap(), 2);
+            assert_eq!(db.etag("docs").unwrap().as_deref(), Some("d1"));
+            assert_eq!(db.get_meta("root_etag").unwrap().as_deref(), Some("r1"));
+            assert_eq!(db.get_meta(IDENTITY).unwrap().as_deref(), Some("one"));
+        }
+        assert!(!with_suffix(&path, ".previous").exists());
+    }
+
+    #[test]
+    fn a_journal_of_another_remote_is_renamed_and_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let previous = with_suffix(&path, ".previous");
+        for (identity, rows) in [("one", 2), ("two", 1), ("three", 0)] {
+            let db = StateDb::open_for(&path, identity, false).unwrap();
+            assert_eq!(db.count().unwrap(), 0, "{identity}");
+            for n in 0..rows {
+                db.upsert(&entry(&format!("{identity}{n}"))).unwrap();
+            }
+        }
+
+        let kept = StateDb::open(&previous).unwrap();
+        assert_eq!(kept.get_meta(IDENTITY).unwrap().as_deref(), Some("two"));
+        assert_eq!(kept.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_journal_in_use_is_not_renamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let db = StateDb::open_for(&path, "one", false).unwrap();
+        db.upsert(&entry("a")).unwrap();
+
+        assert!(set_aside(&path).is_err());
+        assert!(StateDb::open_for(&path, "two", false).is_err());
+        assert!(path.is_file());
+        assert_eq!(db.count().unwrap(), 1);
+
+        drop(db);
+        assert!(set_aside(&path).unwrap());
+        assert!(!path.exists());
+        assert!(!set_aside(&path).unwrap(), "nothing left");
+    }
+
+    #[test]
+    fn only_a_journal_that_names_its_remote_survives_adding_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        assert!(!set_aside_unidentified(&path).unwrap(), "no journal");
+        drop(StateDb::open_for(&path, "one", false).unwrap());
+        assert!(!set_aside_unidentified(&path).unwrap());
+        assert!(path.is_file());
+
+        std::fs::remove_file(&path).unwrap();
+        journal_of_0_44_22(&path);
+        assert!(set_aside_unidentified(&path).unwrap());
+        assert!(!path.exists());
+
+        std::fs::write(&path, "not a database").unwrap();
+        assert!(set_aside_unidentified(&path).unwrap());
+        assert!(!path.exists());
     }
 
     #[test]
