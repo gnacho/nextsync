@@ -957,6 +957,7 @@ impl SchedulerInner {
                 self.state.set(AppState::SyncQueued, message);
                 let source = self.source.clone();
                 let weak = self.self_ref.clone();
+                let turn = permit.clone();
                 permit.wait_for_release(Box::new(move || {
                     // Defer through the loop so this never runs while the
                     // releasing scheduler holds its borrow. One idle hop runs
@@ -972,11 +973,13 @@ impl SchedulerInner {
                                 // and every other waiter stays asleep forever
                                 // while the permit sits free (the tray then
                                 // shows syncing with nothing running).
-                                let permit = inner.borrow().permit.clone();
-                                if let Some(permit) = permit {
-                                    permit.release();
-                                }
+                                turn.release();
                             }
+                        } else {
+                            // Issue #372: the folder was removed while it
+                            // waited. Nobody else can pass its turn on.
+                            turn.claim_released_turn();
+                            turn.release();
                         }
                     }));
                 }));
@@ -985,11 +988,19 @@ impl SchedulerInner {
         }
         self.running = true;
         let weak = self.self_ref.clone();
+        // Issue #372: the permit belongs to the engine run, not to the
+        // scheduler, which may be stopped or gone by the time the run ends.
+        // This is the only release for a run: `stop` must not add another,
+        // because a cancelled engine keeps working on the folder for a while.
+        let permit = self.permit.clone();
         self.runner.start(
             &reasons,
             Box::new(move |outcome, deleted_local| {
                 if let Some(inner) = weak.upgrade() {
                     inner.borrow_mut().finished(outcome, deleted_local);
+                }
+                if let Some(permit) = permit {
+                    permit.release();
                 }
             }),
         );
@@ -1138,9 +1149,6 @@ impl SchedulerInner {
             // retry on their own cadence.
             self.queue.discard(Trigger::LocalInotify);
             self.state.set_progress(None);
-            if let Some(permit) = &self.permit {
-                permit.release();
-            }
             let weak = self.self_ref.clone();
             self.debounce().begin_cooldown(move || {
                 if let Some(inner) = weak.upgrade() {
@@ -1149,9 +1157,6 @@ impl SchedulerInner {
             });
         } else {
             self.state.set_progress(None);
-            if let Some(permit) = &self.permit {
-                permit.release();
-            }
             // Issue #170: a keyring-locked outcome is often transient — the
             // Secret Service may not be up right after login. Rather than
             // waiting for the next external trigger (which may never come
@@ -3474,5 +3479,109 @@ mod tests {
         assert_eq!(runner.0.borrow().start_calls, 3);
         finish(&runner, SyncOutcome::Success);
         assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
+    }
+
+    /// What happens to a scheduler while its engine runs or while it waits.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Fate {
+        Kept,
+        /// Stopped, with another handle keeping it alive (the watcher task).
+        Stopped,
+        /// Stopped and gone, like a removed folder nothing else refers to.
+        Dropped,
+    }
+
+    fn apply_fate(scheduler: Scheduler, fate: Fate) -> Option<Scheduler> {
+        if fate != Fate::Kept {
+            scheduler.stop();
+        }
+        (fate != Fate::Dropped).then_some(scheduler)
+    }
+
+    /// `first` runs with `second` and `third` queued behind it. Its permit must
+    /// stay taken until its engine ends, and then wake `second` only.
+    fn assert_the_turn_passes_once_after_the_engine_ends(fate: Fate) {
+        let permit = SyncPermit::try_new(1).unwrap();
+        let (first, source_first, runner_first) = make_scheduler(Some(permit.clone()));
+        let (second, source_second, runner_second) = make_scheduler(Some(permit.clone()));
+        let (third, source_third, runner_third) = make_scheduler(Some(permit.clone()));
+        first.request(Trigger::Manual);
+        run_idle(&source_first);
+        second.request(Trigger::Manual);
+        run_idle(&source_second);
+        third.request(Trigger::Manual);
+        run_idle(&source_third);
+
+        let _first = apply_fate(first, fate);
+        assert!(!permit.available(), "the engine is still running");
+        assert_eq!(source_second.borrow().pending(), 0);
+
+        finish(&runner_first, SyncOutcome::Failed);
+        assert!(permit.available(), "the ended run kept the permit");
+        assert_eq!(source_second.borrow().pending(), 1);
+        assert_eq!(source_third.borrow().pending(), 0, "released twice");
+        run_idle(&source_second);
+        assert_eq!(runner_second.0.borrow().start_calls, 1);
+        assert_eq!(runner_third.0.borrow().start_calls, 0);
+
+        finish(&runner_second, SyncOutcome::Success);
+        run_idle(&source_third);
+        assert_eq!(runner_third.0.borrow().start_calls, 1);
+        finish(&runner_third, SyncOutcome::Success);
+        assert!(permit.available());
+        assert_eq!(permit.waiter_count(), 0);
+    }
+
+    #[test]
+    fn finished_run_releases_the_permit_once() {
+        assert_the_turn_passes_once_after_the_engine_ends(Fate::Kept);
+    }
+
+    /// Issue #372: stopping a folder mid-run left the permit taken for good.
+    #[test]
+    fn stopped_run_releases_the_permit_once_its_engine_ends() {
+        assert_the_turn_passes_once_after_the_engine_ends(Fate::Stopped);
+    }
+
+    #[test]
+    fn dropped_scheduler_releases_the_permit_once_its_engine_ends() {
+        assert_the_turn_passes_once_after_the_engine_ends(Fate::Dropped);
+    }
+
+    /// `queued` goes away while it waits behind `busy`. The turn it is given
+    /// must reach `third`, and a later run must find no phantom waiter.
+    fn assert_a_removed_waiter_passes_the_turn(fate: Fate) {
+        let permit = SyncPermit::try_new(1).unwrap();
+        let (busy, source_busy, runner_busy) = make_scheduler(Some(permit.clone()));
+        let (queued, source_queued, runner_queued) = make_scheduler(Some(permit.clone()));
+        let (third, source_third, runner_third) = make_scheduler(Some(permit.clone()));
+        busy.request(Trigger::Manual);
+        run_idle(&source_busy);
+        queued.request(Trigger::Manual);
+        run_idle(&source_queued);
+        third.request(Trigger::Manual);
+        run_idle(&source_third);
+
+        let _queued = apply_fate(queued, fate);
+        finish(&runner_busy, SyncOutcome::Success);
+        run_idle(&source_queued);
+        assert_eq!(runner_queued.0.borrow().start_calls, 0);
+        assert_eq!(permit.waiter_count(), 1, "only the third folder waits");
+        run_idle(&source_third);
+        assert_eq!(runner_third.0.borrow().start_calls, 1);
+        assert_eq!(permit.waiter_count(), 0);
+        assert!(!permit.available());
+    }
+
+    #[test]
+    fn stopped_waiter_passes_the_turn_to_the_next_folder() {
+        assert_a_removed_waiter_passes_the_turn(Fate::Stopped);
+    }
+
+    /// Issue #372: with no watcher holding the scheduler, the turn was given to
+    /// a folder that no longer existed and nobody passed it on.
+    #[test]
+    fn dropped_waiter_passes_the_turn_to_the_next_folder() {
+        assert_a_removed_waiter_passes_the_turn(Fate::Dropped);
     }
 }

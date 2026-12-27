@@ -2501,6 +2501,172 @@ mod tests {
         assert_eq!(recorder.hidden_files_updates.borrow().as_slice(), &[true]);
     }
 
+    // ---- issue #372: removing folders and accounts during a sync ----------
+
+    /// Engines alive at the same time across every folder. Like the real one,
+    /// a cancelled engine stays alive until the test ends it.
+    #[derive(Clone, Default)]
+    struct Engines(Rc<RefCell<EnginesState>>);
+
+    type EngineEnd = Box<dyn FnOnce(crate::core::scheduler::SyncOutcome, u64)>;
+
+    #[derive(Default)]
+    struct EnginesState {
+        alive: Vec<(String, EngineEnd)>,
+        most_alive: usize,
+    }
+
+    impl Engines {
+        fn alive(&self) -> Vec<String> {
+            let state = self.0.borrow();
+            state.alive.iter().map(|(name, _)| name.clone()).collect()
+        }
+
+        fn end(&self, name: &str) {
+            let mut state = self.0.borrow_mut();
+            let index = state.alive.iter().position(|(id, _)| id == name);
+            let (_, on_finished) = state.alive.remove(index.expect("engine alive"));
+            drop(state);
+            on_finished(crate::core::scheduler::SyncOutcome::Failed, 0);
+        }
+    }
+
+    struct HeldRunner {
+        name: String,
+        engines: Engines,
+    }
+
+    impl SyncRunner for HeldRunner {
+        fn start(&mut self, _reasons: &[Trigger], on_finished: EngineEnd) {
+            let mut state = self.engines.0.borrow_mut();
+            state.alive.push((self.name.clone(), on_finished));
+            state.most_alive = state.most_alive.max(state.alive.len());
+        }
+    }
+
+    /// Run every pending timer, including the ones they schedule.
+    fn run_pending(source: &Rc<RefCell<FakeTimeoutSource>>) {
+        for _ in 0..50 {
+            let Some(id) = source.borrow().ids().into_iter().min() else {
+                return;
+            };
+            crate::core::debounce::fire_timer(source, id);
+        }
+        panic!("the timers never settle");
+    }
+
+    /// A manager with one account per entry, whose folders already asked for a
+    /// sync in the given order: the first one runs and the rest wait.
+    fn syncing_manager(
+        accounts: &[(&str, &[&str])],
+    ) -> (AccountManager, Rc<RefCell<FakeTimeoutSource>>, Engines) {
+        let source = fake_source();
+        let engines = Engines::default();
+        let mut manager = AccountManager::new(source.clone());
+        for (account_id, folders) in accounts {
+            let mut account = sample_account(false);
+            account.id = account_id.to_string();
+            account.delete_guard.enabled = false;
+            account.folders = folders
+                .iter()
+                .map(|name| FolderConfig {
+                    id: name.to_string(),
+                    local_root: format!("/nonexistent-nsync/{name}"),
+                    remote_path: format!("/{name}"),
+                    space_id: None,
+                    size_confirmed: true,
+                })
+                .collect();
+            let mut runtime = AccountRuntime::new(
+                account.clone(),
+                NetworkConfig::default(),
+                source.clone(),
+                Some(manager.sync_permit.clone()),
+                false,
+            );
+            for folder in &account.folders {
+                let folder_runtime = FolderRuntime::new(
+                    &account,
+                    folder.clone(),
+                    &NetworkConfig::default(),
+                    Box::new(HeldRunner {
+                        name: folder.id.clone(),
+                        engines: engines.clone(),
+                    }),
+                    source.clone(),
+                    Some(manager.sync_permit.clone()),
+                    None,
+                );
+                folder_runtime.sync_now();
+                run_pending(&source);
+                runtime.folders.insert(folder.id.clone(), folder_runtime);
+            }
+            runtime.sync_targets();
+            manager.runtimes.insert(account.id.clone(), runtime);
+        }
+        (manager, source, engines)
+    }
+
+    fn remove_folder(manager: &mut AccountManager, account_id: &str, folder_id: &str) {
+        let mut account = manager.runtimes[account_id].account.clone();
+        account.folders.retain(|folder| folder.id != folder_id);
+        assert!(manager.sync_folders(&account));
+        assert!(!manager.runtimes[account_id].folders.contains_key(folder_id));
+    }
+
+    #[test]
+    fn folder_removed_mid_sync_frees_the_others_when_its_engine_ends() {
+        let (mut manager, source, engines) =
+            syncing_manager(&[("home", &["photos", "documents"]), ("work", &["music"])]);
+        assert_eq!(engines.alive(), ["photos"]);
+
+        remove_folder(&mut manager, "home", "photos");
+        run_pending(&source);
+        assert_eq!(engines.alive(), ["photos"], "its engine has not ended yet");
+
+        for next in ["documents", "music"] {
+            let current = engines.alive().remove(0);
+            engines.end(&current);
+            run_pending(&source);
+            assert_eq!(engines.alive(), [next]);
+        }
+        engines.end("music");
+        assert!(manager.sync_permit.available());
+        assert_eq!(engines.0.borrow().most_alive, 1);
+    }
+
+    #[test]
+    fn account_removed_mid_sync_frees_the_others_when_its_engine_ends() {
+        let (mut manager, source, engines) =
+            syncing_manager(&[("home", &["photos", "documents"]), ("work", &["music"])]);
+
+        assert!(manager.remove("home"));
+        run_pending(&source);
+        assert_eq!(engines.alive(), ["photos"], "its engine has not ended yet");
+
+        // `documents` was waiting in the same account: its turn goes on too.
+        engines.end("photos");
+        run_pending(&source);
+        assert_eq!(engines.alive(), ["music"]);
+        engines.end("music");
+        assert!(manager.sync_permit.available());
+        assert_eq!(engines.0.borrow().most_alive, 1);
+    }
+
+    #[test]
+    fn folder_removed_while_waiting_does_not_keep_its_turn() {
+        let (mut manager, source, engines) =
+            syncing_manager(&[("home", &["photos", "documents"]), ("work", &["music"])]);
+
+        remove_folder(&mut manager, "home", "documents");
+        engines.end("photos");
+        run_pending(&source);
+        assert_eq!(engines.alive(), ["music"]);
+        engines.end("music");
+        assert_eq!(manager.sync_permit.waiter_count(), 0);
+        assert_eq!(engines.0.borrow().most_alive, 1);
+    }
+
     // ---- push wiring ------------------------------------------------------
 
     #[test]
