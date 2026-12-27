@@ -16,6 +16,7 @@ use nextsync::nextcloud::native_runner::NativeEngineRunner;
 use nextsync::nextcloud::provider::Provider;
 use nextsync::state::{AppState, StateController};
 use nextsync::storage::config::{AccountConfig, ConflictPolicy, DeleteGuardConfig, FolderConfig};
+use nextsync::ui::deletion_restore::{promotion, restore_copies};
 use nextsync::util::i18n::t;
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
@@ -74,6 +75,7 @@ struct Fixture {
     timers: Rc<RefCell<Timers>>,
     scheduler: Scheduler,
     runs: Rc<Cell<usize>>,
+    policy: ConflictPolicy,
 }
 
 const FILES: usize = 100;
@@ -167,6 +169,7 @@ impl Fixture {
             timers,
             scheduler,
             runs,
+            policy,
         };
         fixture.sync();
         assert_eq!(fixture.present_locally(), FILES);
@@ -392,21 +395,41 @@ impl Fixture {
         self.scheduler.forget_before_restoring(&paths)
     }
 
-    /// The steps of "Restore N files from local conflicted copies".
-    fn restore_copies(&self) {
-        let copies = self.copies();
-        assert!(self.forget(&copies));
-        for copy in &copies {
-            assert!(keep_remote(copy));
-        }
-        self.rescan();
+    /// What the window does for "Restore N files from local conflicted
+    /// copies", with `promote` putting each one back.
+    fn restore_with(
+        &self,
+        copies: Vec<ConflictFile>,
+        promote: impl Fn(&ConflictFile) -> bool + Send + 'static,
+    ) -> Option<usize> {
+        self.context
+            .block_on(restore_copies(copies, promote, self.scheduler.clone()))
     }
 
-    /// Answer the alert from another window, and let that run finish.
-    fn answer_elsewhere(&self) {
+    /// Press that button and wait for the run it asks for.
+    fn restore_copies(&self) {
+        let before = self.runs.get();
+        let restored = self.restore_with(self.copies(), promotion(self.policy));
+        assert_eq!(restored, Some(COPIED.len()));
+        self.pump("the rescan", || self.runs.get() > before);
+    }
+
+    /// "Delete these files on the server too", and the run it asks for.
+    fn approve(&self) {
         let before = self.runs.get();
         self.scheduler.approve_delete_once();
         self.pump("the approved run", || self.runs.get() > before);
+    }
+
+    /// What each conflicted copy holds.
+    fn kept(&self) -> Vec<Option<String>> {
+        let mut kept: Vec<_> = self
+            .copies()
+            .iter()
+            .map(|c| std::fs::read_to_string(&c.path).ok())
+            .collect();
+        kept.sort();
+        kept
     }
 
     fn local(&self, n: usize) -> Option<String> {
@@ -474,19 +497,14 @@ fn a_restored_copy_and_another_version_on_the_server_are_both_kept() {
             "(DELETE requests, files as they were on the server)"
         );
         assert_eq!(folder.present_remotely(), FILES);
-        let mut kept: Vec<_> = folder
-            .copies()
-            .iter()
-            .map(|c| std::fs::read_to_string(&c.path).ok())
-            .collect();
-        kept.sort();
-        assert_eq!(kept, COPIED.map(copy));
+        assert_eq!(folder.kept(), COPIED.map(copy));
     });
 }
 
-/// "Keep newest" promises one file and no copy, whichever side is newer.
+/// "Keep newest" may choose the server version, but not at the cost of what
+/// was restored: the copy stays, whichever side is newer.
 #[test]
-fn keep_newest_leaves_only_the_newer_of_the_copy_and_the_server_version() {
+fn keep_newest_does_not_lose_the_restored_copy() {
     with_context(|context| {
         let [newer, older] = COPIED;
         let folder = with_copies_and_policy(context, ConflictPolicy::KeepNewest, |folder| {
@@ -510,7 +528,8 @@ fn keep_newest_leaves_only_the_newer_of_the_copy_and_the_server_version() {
             (folder.local(older), folder.remote(older)),
             (server.clone(), server)
         );
-        assert_eq!((folder.deletes(), folder.conflicts()), (0, 0));
+        assert_eq!(folder.kept(), COPIED.map(copy));
+        assert_eq!(folder.deletes(), 0);
     });
 }
 
@@ -548,6 +567,26 @@ fn a_restored_copy_equal_to_the_server_file_transfers_nothing() {
     });
 }
 
+/// The rescan after the copies can fail, and that leaves the alert to be
+/// answered with "delete": the restored copies are not part of that answer.
+#[test]
+fn a_restored_copy_survives_an_approved_deletion_after_a_failed_rescan() {
+    with_context(|context| {
+        let folder = with_copies(context, |folder| {
+            COPIED.iter().for_each(|n| folder.drop_from_server(*n));
+        });
+        std::os::unix::fs::symlink("missing", folder.path(&name(4))).unwrap();
+        let restored = folder.restore_with(folder.copies(), promotion(folder.policy));
+        assert_eq!(restored, Some(COPIED.len()));
+        assert!(folder.scheduler.delete_alert().is_some());
+
+        folder.approve();
+
+        assert_eq!(COPIED.map(|n| folder.local(n)), COPIED.map(copy));
+        assert_eq!(COPIED.map(|n| folder.remote(n)), COPIED.map(copy));
+    });
+}
+
 /// The copies are promoted off the main thread. Meanwhile the alert can be
 /// answered elsewhere, and a run gets in before the rescan.
 #[test]
@@ -562,7 +601,7 @@ fn a_restored_copy_survives_a_run_that_gets_in_before_the_rescan() {
             assert!(keep_remote(copy));
         }
 
-        folder.answer_elsewhere();
+        folder.approve();
         folder.scheduler.restore_from_server();
 
         assert_eq!(COPIED.map(|n| folder.local(n)), COPIED.map(copy));
@@ -578,7 +617,7 @@ fn copies_promoted_after_a_run_got_in_are_uploaded() {
         let folder = with_copies(context, |_| {});
         let copies = folder.copies();
         assert!(folder.forget(&copies));
-        folder.answer_elsewhere();
+        folder.approve();
         // The other 10 were approved, so they do go.
         assert_eq!(
             (folder.deletes(), folder.present_locally()),
@@ -606,11 +645,14 @@ fn a_copy_that_cannot_be_promoted_gives_way_to_the_server_version() {
         let [restored, failed] = COPIED;
         let folder = with_copies(context, |folder| folder.drop_from_server(restored));
         let copies = folder.copies();
-        assert!(folder.forget(&copies));
         std::fs::remove_file(folder.copy_of(failed)).unwrap();
-        assert_eq!(copies.iter().filter(|copy| keep_remote(copy)).count(), 1);
+        let before = folder.runs.get();
 
-        folder.rescan();
+        assert_eq!(
+            folder.restore_with(copies, promotion(folder.policy)),
+            Some(1)
+        );
+        folder.pump("the rescan", || folder.runs.get() > before);
 
         assert_eq!(
             (folder.local(restored), folder.remote(restored)),
@@ -627,8 +669,11 @@ fn nothing_is_restored_when_the_journal_cannot_be_cleaned() {
         let folder = with_copies(context, |_| {});
         break_journal(folder.root.path());
 
-        assert!(!folder.forget(&folder.copies()));
+        let restored = folder.restore_with(folder.copies(), promotion(folder.policy));
 
+        assert_eq!(restored, Some(0));
+        assert_eq!(folder.kept(), COPIED.map(copy));
+        assert_eq!(COPIED.map(|n| folder.local(n)), [None, None]);
         assert!(folder.scheduler.delete_alert().is_some());
         let shown = folder.scheduler.state().snapshot();
         assert_eq!(shown.state, AppState::DeleteReview);
@@ -641,9 +686,13 @@ fn nothing_is_restored_once_the_alert_is_gone() {
     with_context(|context| {
         let folder = with_copies(context, |_| {});
         let copies = folder.copies();
-        folder.answer_elsewhere();
+        folder.approve();
 
-        assert!(!folder.forget(&copies));
+        let restored = folder.restore_with(copies, promotion(folder.policy));
+
+        assert_eq!(restored, Some(0));
+        assert_eq!(folder.kept(), COPIED.map(copy));
+        assert_eq!(COPIED.map(|n| folder.local(n)), [None, None]);
     });
 }
 

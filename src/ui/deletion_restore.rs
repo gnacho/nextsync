@@ -14,32 +14,56 @@ use libadwaita::prelude::*;
 
 use crate::core::conflict_files::{keep_remote, ConflictFile};
 use crate::core::scheduler::Scheduler;
+use crate::storage::config::ConflictPolicy;
 use crate::util::i18n::{plural, t};
 
-/// Promote every copy, off the UI thread, then rescan the folder so the
-/// restored files leave again for the server. Reports how many made it
-/// instead of claiming a blanket success.
-pub(crate) fn present_restore_copies(
-    copies: Vec<ConflictFile>,
-    scheduler: Scheduler,
-    window: &libadwaita::ApplicationWindow,
-) {
-    if copies.is_empty() {
-        return;
+/// How to put a copy back under `policy`. With "keep newest" a newer server
+/// version replaces the restored file, so the copy has to stay on disk or its
+/// content would be gone.
+pub fn promotion(policy: ConflictPolicy) -> fn(&ConflictFile) -> bool {
+    match policy {
+        ConflictPolicy::KeepBoth => keep_remote,
+        ConflictPolicy::KeepNewest => restore_keeping_copy,
     }
-    let total = copies.len();
+}
+
+/// Written aside, under a name the engine ignores: a copy cut short would
+/// otherwise be the newest version of the file, and win.
+fn restore_keeping_copy(conflict: &ConflictFile) -> bool {
+    let mut aside = conflict.original_path.clone().into_os_string();
+    aside.push(".restored.part");
+    let restored = std::fs::copy(&conflict.path, &aside)
+        .and_then(|_| {
+            let modified = std::fs::metadata(&conflict.path)?.modified()?;
+            std::fs::File::options()
+                .write(true)
+                .open(&aside)?
+                .set_modified(modified)
+        })
+        .and_then(|()| std::fs::rename(&aside, &conflict.original_path));
+    if restored.is_err() {
+        let _ = std::fs::remove_file(&aside);
+    }
+    restored.is_ok()
+}
+
+/// `promote` every copy, off the UI thread, then rescan the folder. Returns
+/// how many made it, or `None` when there is nothing to report.
+pub async fn restore_copies(
+    copies: Vec<ConflictFile>,
+    promote: impl Fn(&ConflictFile) -> bool + Send + 'static,
+    scheduler: Scheduler,
+) -> Option<usize> {
     // Before promoting anything: a run can start in the meantime, and with
     // the old rows it would delete the restored files.
     let paths: Vec<_> = copies.iter().map(|c| c.original_path.clone()).collect();
-    let copies = if scheduler.forget_before_restoring(&paths) {
-        copies
-    } else {
-        Vec::new()
-    };
-    let handle = gio::spawn_blocking(move || {
+    if !scheduler.forget_before_restoring(&paths) {
+        return Some(0);
+    }
+    let restored = gio::spawn_blocking(move || {
         let mut restored = 0usize;
         for conflict in &copies {
-            if keep_remote(conflict) {
+            if promote(conflict) {
                 restored += 1;
             } else {
                 eprintln!(
@@ -50,17 +74,33 @@ pub(crate) fn present_restore_copies(
             }
         }
         restored
-    });
+    })
+    .await
+    .ok()?;
+    if restored > 0 {
+        // Clears the alert and asks for a run.
+        scheduler.restore_from_server();
+    }
+    Some(restored)
+}
+
+/// Restore the copies and report how many made it instead of claiming a
+/// blanket success.
+pub(crate) fn present_restore_copies(
+    copies: Vec<ConflictFile>,
+    policy: ConflictPolicy,
+    scheduler: Scheduler,
+    window: &libadwaita::ApplicationWindow,
+) {
+    if copies.is_empty() {
+        return;
+    }
+    let total = copies.len();
     let window = window.clone();
     glib::spawn_future_local(async move {
-        let Ok(restored) = handle.await else {
+        let Some(restored) = restore_copies(copies, promotion(policy), scheduler).await else {
             return;
         };
-        if restored > 0 {
-            // Clears the alert and asks for a run: the restored file is new
-            // locally, so the engine uploads it to the path the server lost.
-            scheduler.restore_from_server();
-        }
         let body = report(restored, total);
         let dialog = libadwaita::AlertDialog::new(Some(t("Restored local copies")), Some(&body));
         dialog.add_response("close", t("Close"));
