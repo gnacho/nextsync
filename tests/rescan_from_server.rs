@@ -355,6 +355,39 @@ fn rescan_uploads_a_pending_edit_without_a_conflict() {
     });
 }
 
+/// A rescan is a fresh start: a file the engine had given up on for a while is
+/// tried again now, whether it went missing or never arrived.
+#[test]
+fn rescan_tries_the_skipped_files_again() {
+    with_context(|context| {
+        let folder = Fixture::new(context, Provider::Nextcloud);
+        let never_arrived = format!("{}/new.txt", folder.base);
+        let updated = format!("{}/{}", folder.base, name(0));
+        for path in [&never_arrived, &updated] {
+            folder.server.write(path, "new version");
+            folder.server.fail("GET", path, 400, 3);
+        }
+        for _ in 0..4 {
+            folder.sync();
+        }
+        let log = folder.server.take_log();
+        for path in [&never_arrived, &updated] {
+            let tries = log.iter().filter(|l| **l == format!("GET {path}")).count();
+            assert_eq!(tries, 3, "the fourth run skips {path}");
+        }
+        folder.lose(12);
+        folder.alert();
+
+        folder.rescan();
+
+        let read = |rel: &str| std::fs::read_to_string(folder.path(rel)).ok();
+        assert_eq!(read(&name(0)).as_deref(), Some("new version"));
+        assert_eq!(read("new.txt").as_deref(), Some("new version"));
+        assert_eq!(folder.scheduler.state().snapshot().state, AppState::IdleOk);
+        assert_eq!(folder.deletes(), 0);
+    });
+}
+
 /// What an interrupted download left behind is only continued when it belongs
 /// to the version the server has now.
 #[test]

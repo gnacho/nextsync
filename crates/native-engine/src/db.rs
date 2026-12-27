@@ -159,6 +159,9 @@ impl StateDb {
     /// Directories lose their ETags too. While those match, the engine takes
     /// the server's tree from the journal and would never see what is missing.
     ///
+    /// The failures go as well, all of them: a file that never arrived has no
+    /// entry, and the next run would still skip it.
+    ///
     /// Fails without changing anything when a symbolic link took the place of
     /// an entry: symbolic links are not synchronized.
     pub fn forget_missing(&self, root: &Path) -> Result<usize> {
@@ -169,7 +172,10 @@ impl StateDb {
                 missing.push(entry.path);
             }
         }
-        self.forget(&missing)?;
+        let tx = self.conn.unchecked_transaction()?;
+        self.forget_rows(&missing)?;
+        tx.execute("DELETE FROM failures", [])?;
+        tx.commit()?;
         Ok(missing.len())
     }
 
@@ -178,13 +184,20 @@ impl StateDb {
     /// [`Self::forget_missing`].
     pub fn forget(&self, paths: &[String]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        for path in paths {
-            tx.execute("DELETE FROM entries WHERE path = ?1", params![path])?;
-            tx.execute("DELETE FROM failures WHERE path = ?1", params![path])?;
-        }
-        tx.execute("UPDATE entries SET etag = '' WHERE is_dir = 1", [])?;
-        tx.execute("DELETE FROM meta WHERE key = 'root_etag'", [])?;
+        self.forget_rows(paths)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    fn forget_rows(&self, paths: &[String]) -> Result<()> {
+        for path in paths {
+            self.remove(path)?;
+            self.clear_failure(path)?;
+        }
+        self.conn
+            .execute("UPDATE entries SET etag = '' WHERE is_dir = 1", [])?;
+        self.conn
+            .execute("DELETE FROM meta WHERE key = 'root_etag'", [])?;
         Ok(())
     }
 
