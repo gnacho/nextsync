@@ -155,7 +155,10 @@ pub fn reconcile(
             // The new name is already taken here, so it is resolved like any
             // other path. The old one is then a plain deletion, which must not
             // take an edit that exists nowhere else.
-            if loc.contains_key(r.path.as_str()) || in_state_folder(&r.path) {
+            if loc.contains_key(r.path.as_str())
+                || shadowed_by_local_file(&r.path, &loc)
+                || in_state_folder(&r.path)
+            {
                 if l.is_dir || l.size != old.size || l.mtime != old.mtime {
                     let mut path = old.path.as_str();
                     recreate.insert(path);

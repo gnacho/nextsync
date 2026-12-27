@@ -319,3 +319,51 @@ fn local_edits_in_a_large_folder_collision_are_uploaded_not_deleted() {
     assert_eq!(copies(&root.path().join("new")).len(), 10);
     assert_settles(&server, root.path());
 }
+
+#[test]
+fn a_local_edit_survives_when_its_folder_is_renamed_to_the_name_of_a_file() {
+    let server = Server::start();
+    server.mkdir("old");
+    server.write("old/a.txt", "server a");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    write_local(root.path(), "old/a.txt", "my edit");
+    write_local(root.path(), "new", "my file");
+    server.rename("old", "new");
+    let summary = try_sync(&server, root.path(), &NullSink).unwrap();
+
+    assert_eq!(
+        read(root.path(), "old/a.txt").as_deref(),
+        Some("my edit"),
+        "{summary:?}"
+    );
+    assert_eq!((summary.conflicts, summary.errors), (1, 0));
+    assert_eq!(server.read("old/a.txt").as_deref(), Some("my edit"));
+    let kept = copies(root.path());
+    assert_eq!(kept.len(), 1, "one conflicted copy: {kept:?}");
+    assert_eq!(kept[0].1, "my file");
+
+    assert_settles(&server, root.path());
+    assert_eq!(read(root.path(), "new/a.txt").as_deref(), Some("server a"));
+    assert_eq!(read(root.path(), "old/a.txt").as_deref(), Some("my edit"));
+}
+
+#[test]
+fn a_folder_renamed_to_the_name_of_a_file_is_downloaded_next_to_the_copy() {
+    let server = Server::start();
+    server.mkdir("old");
+    server.write("old/a.txt", "server a");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    write_local(root.path(), "new", "my file");
+    server.rename("old", "new");
+    let summary = sync(&server, root.path());
+
+    assert_eq!((summary.conflicts, summary.errors), (1, 0));
+    assert_settles(&server, root.path());
+    assert_eq!(read(root.path(), "new/a.txt").as_deref(), Some("server a"));
+    assert_eq!(copies(root.path())[0].1, "my file");
+    assert!(!root.path().join("old").exists());
+}
