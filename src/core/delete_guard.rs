@@ -270,6 +270,10 @@ pub trait GuardCheck {
     /// Returns the number of forgotten entries. After an error nothing may
     /// run: the engine would still delete the missing files on the server.
     fn restore_from_server(&mut self) -> native_engine::Result<usize>;
+
+    /// Make the engine forget these absolute paths, all of them or none, so
+    /// it takes what is about to be restored there as new files.
+    fn forget(&mut self, paths: &[PathBuf]) -> native_engine::Result<()>;
 }
 
 /// Block a sync when the local tree lost too many previously known files.
@@ -467,6 +471,29 @@ impl DeleteGuard {
         let _ = self.record_current();
         Ok(forgotten)
     }
+
+    /// Drop `paths` from the engine's journal. The baseline stays.
+    pub fn forget(&self, paths: &[PathBuf]) -> native_engine::Result<()> {
+        let root = self.local_root();
+        if !root.is_dir() {
+            return Err(native_engine::Error::NotFound(root.display().to_string()));
+        }
+        let relative = paths
+            .iter()
+            .map(|path| match path.strip_prefix(&root) {
+                Ok(relative) => Ok(relative.to_string_lossy().into_owned()),
+                Err(_) => Err(native_engine::Error::Safety(format!(
+                    "{} is outside the folder",
+                    path.display()
+                ))),
+            })
+            .collect::<native_engine::Result<Vec<_>>>()?;
+        let journal = root.join(".nextsync").join("state.db");
+        if journal.try_exists()? {
+            native_engine::StateDb::open(&journal)?.forget(&relative)?;
+        }
+        Ok(())
+    }
 }
 
 impl GuardCheck for DeleteGuard {
@@ -480,6 +507,10 @@ impl GuardCheck for DeleteGuard {
 
     fn restore_from_server(&mut self) -> native_engine::Result<usize> {
         <DeleteGuard>::restore_from_server(self)
+    }
+
+    fn forget(&mut self, paths: &[PathBuf]) -> native_engine::Result<()> {
+        <DeleteGuard>::forget(self, paths)
     }
 }
 

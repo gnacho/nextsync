@@ -412,6 +412,14 @@ impl Scheduler {
         self.inner.borrow_mut().restore_from_server();
     }
 
+    /// Make the engine forget `paths` before something is restored there, so
+    /// no run takes the restored files for ones the server deleted. Returns
+    /// whether it is safe to restore: not once the alert is gone, nor if the
+    /// journal could not be cleaned.
+    pub fn forget_before_restoring(&self, paths: &[std::path::PathBuf]) -> bool {
+        self.inner.borrow_mut().forget_before_restoring(paths)
+    }
+
     /// Clear the deletion alert and unblock the folder without touching the
     /// local files (issue #104): used when the deletion guard is disabled from
     /// Settings while a folder is already blocked.
@@ -1290,14 +1298,7 @@ impl SchedulerInner {
         // If it could not, the folder stays blocked (#370).
         if let Some(guard) = &mut self.guard {
             if let Err(error) = guard.restore_from_server() {
-                eprintln!("rescan from the server: {error}");
-                let message = match error {
-                    native_engine::Error::NotFound(_) => t(
-                        "The local folder does not exist. Check that its disk is mounted and try again.",
-                    ),
-                    _ => t("The missing files could not be restored. Nothing was changed."),
-                };
-                self.state.set(AppState::DeleteReview, message);
+                self.restore_failed(error);
                 return;
             }
         }
@@ -1305,6 +1306,30 @@ impl SchedulerInner {
         self.delete_bypass_once = false;
         self.notify_delete_review(false, None);
         self.request(Trigger::Manual);
+    }
+
+    fn forget_before_restoring(&mut self, paths: &[std::path::PathBuf]) -> bool {
+        if self.delete_alert.is_none() {
+            return false;
+        }
+        if let Some(guard) = &mut self.guard {
+            if let Err(error) = guard.forget(paths) {
+                self.restore_failed(error);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn restore_failed(&self, error: native_engine::Error) {
+        eprintln!("rescan from the server: {error}");
+        let message = match error {
+            native_engine::Error::NotFound(_) => t(
+                "The local folder does not exist. Check that its disk is mounted and try again.",
+            ),
+            _ => t("The missing files could not be restored. Nothing was changed."),
+        };
+        self.state.set(AppState::DeleteReview, message);
     }
 
     fn clear_delete_alert(&mut self) {
@@ -2548,6 +2573,10 @@ mod tests {
                 return Err(native_engine::Error::Safety("test".into()));
             }
             Ok(2)
+        }
+
+        fn forget(&mut self, _paths: &[std::path::PathBuf]) -> native_engine::Result<()> {
+            Ok(())
         }
     }
 

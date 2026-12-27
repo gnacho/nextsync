@@ -28,6 +28,14 @@ pub(crate) fn present_restore_copies(
         return;
     }
     let total = copies.len();
+    // Before promoting anything: a run can start in the meantime, and with
+    // the old rows it would delete the restored files.
+    let paths: Vec<_> = copies.iter().map(|c| c.original_path.clone()).collect();
+    let copies = if scheduler.forget_before_restoring(&paths) {
+        copies
+    } else {
+        Vec::new()
+    };
     let handle = gio::spawn_blocking(move || {
         let mut restored = 0usize;
         for conflict in &copies {

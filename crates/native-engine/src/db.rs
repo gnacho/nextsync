@@ -169,15 +169,23 @@ impl StateDb {
                 missing.push(entry.path);
             }
         }
+        self.forget(&missing)?;
+        Ok(missing.len())
+    }
+
+    /// Forget `paths`, all of them or none, so the next run takes whatever it
+    /// finds there as new. Directories lose their ETags, as in
+    /// [`Self::forget_missing`].
+    pub fn forget(&self, paths: &[String]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        for path in &missing {
+        for path in paths {
             tx.execute("DELETE FROM entries WHERE path = ?1", params![path])?;
             tx.execute("DELETE FROM failures WHERE path = ?1", params![path])?;
         }
         tx.execute("UPDATE entries SET etag = '' WHERE is_dir = 1", [])?;
         tx.execute("DELETE FROM meta WHERE key = 'root_etag'", [])?;
         tx.commit()?;
-        Ok(missing.len())
+        Ok(())
     }
 
     pub fn count(&self) -> Result<usize> {
@@ -376,6 +384,21 @@ mod tests {
 
         assert_eq!(db.count().unwrap(), 2);
         assert_eq!(db.get_meta("root_etag").unwrap().as_deref(), Some("r"));
+    }
+
+    #[test]
+    fn forget_drops_the_failures_and_the_root_etag_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = StateDb::open(&dir.path().join("state.db")).unwrap();
+        db.record_failure("a", "sig", "boom").unwrap();
+        db.record_failure("b", "sig", "boom").unwrap();
+        db.set_meta("root_etag", "e1").unwrap();
+
+        db.forget(&["a".to_string()]).unwrap();
+
+        assert_eq!(db.failure_attempts("a", "sig").unwrap(), 0);
+        assert_eq!(db.failure_attempts("b", "sig").unwrap(), 1);
+        assert_eq!(db.get_meta("root_etag").unwrap(), None);
     }
 
     #[test]

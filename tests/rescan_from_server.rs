@@ -5,7 +5,7 @@
 #[path = "../crates/native-engine/tests/support/mod.rs"]
 mod support;
 
-use nextsync::core::conflict_files::{find_conflicts, keep_remote};
+use nextsync::core::conflict_files::{find_conflicts, keep_remote, ConflictFile};
 use nextsync::core::debounce::TimeoutSource;
 use nextsync::core::delete_guard::{DeleteGuard, DeleteGuardManifest};
 use nextsync::core::exclusions::ExclusionMatcher;
@@ -15,13 +15,14 @@ use nextsync::nextcloud::credentials::{CredentialLookup, CredentialSource};
 use nextsync::nextcloud::native_runner::NativeEngineRunner;
 use nextsync::nextcloud::provider::Provider;
 use nextsync::state::{AppState, StateController};
-use nextsync::storage::config::{AccountConfig, DeleteGuardConfig, FolderConfig};
+use nextsync::storage::config::{AccountConfig, ConflictPolicy, DeleteGuardConfig, FolderConfig};
 use nextsync::util::i18n::t;
 use std::cell::{Cell, RefCell};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use support::Server;
 
 struct Password;
@@ -87,6 +88,14 @@ fn name(n: usize) -> String {
 
 impl Fixture {
     fn new(context: &glib::MainContext, provider: Provider) -> Self {
+        Self::with_policy(context, provider, ConflictPolicy::KeepBoth)
+    }
+
+    fn with_policy(
+        context: &glib::MainContext,
+        provider: Provider,
+        policy: ConflictPolicy,
+    ) -> Self {
         let server = Server::start();
         // The fake server only answers below the Nextcloud WebDAV prefix, so
         // an OpenCloud account gets that prefix as part of its server address.
@@ -117,6 +126,7 @@ impl Fixture {
             ..AccountConfig::default()
         };
         account.sync.max_sync_retries = 0;
+        account.sync.conflict_policy = policy;
         let folder = FolderConfig {
             id: "folder".into(),
             local_root: root.path().to_string_lossy().into_owned(),
@@ -340,32 +350,308 @@ fn rescan_uploads_a_pending_edit_without_a_conflict() {
     });
 }
 
-/// "Restore N files from local conflicted copies" ends in the same rescan: the
-/// files without a copy have to come back from the server.
-#[test]
-fn restoring_a_conflicted_copy_brings_back_the_other_files() {
-    with_context(|context| {
-        let folder = Fixture::new(context, Provider::Nextcloud);
-        folder.lose(12);
-        std::fs::write(
-            folder.path("f000 (Nextcloud conflicted copy 2026-12-01 10-00-00).txt"),
-            "from the copy",
+/// A folder that lost 12 files, with a conflicted copy of each of `COPIED`.
+/// `on_server` changes the server before the alert shows up.
+fn with_copies(context: &glib::MainContext, on_server: impl FnOnce(&Fixture)) -> Fixture {
+    with_copies_and_policy(context, ConflictPolicy::KeepBoth, on_server)
+}
+
+fn with_copies_and_policy(
+    context: &glib::MainContext,
+    policy: ConflictPolicy,
+    on_server: impl FnOnce(&Fixture),
+) -> Fixture {
+    let folder = Fixture::with_policy(context, Provider::Nextcloud, policy);
+    folder.lose(12);
+    for n in COPIED {
+        std::fs::write(folder.copy_of(n), format!("copy {n}")).unwrap();
+    }
+    on_server(&folder);
+    folder.server.take_log();
+    folder.alert();
+    folder
+}
+
+const COPIED: [usize; 2] = [0, 2];
+
+impl Fixture {
+    fn copy_of(&self, n: usize) -> PathBuf {
+        self.path(&format!(
+            "f{n:03} (Nextcloud conflicted copy 2026-12-01 10-00-00).txt"
+        ))
+    }
+
+    fn copies(&self) -> Vec<ConflictFile> {
+        let copies = find_conflicts(self.root.path(), &ExclusionMatcher::new([""; 0], true));
+        assert_eq!(copies.len(), COPIED.len());
+        copies
+    }
+
+    fn forget(&self, copies: &[ConflictFile]) -> bool {
+        let paths: Vec<_> = copies.iter().map(|c| c.original_path.clone()).collect();
+        self.scheduler.forget_before_restoring(&paths)
+    }
+
+    /// The steps of "Restore N files from local conflicted copies".
+    fn restore_copies(&self) {
+        let copies = self.copies();
+        assert!(self.forget(&copies));
+        for copy in &copies {
+            assert!(keep_remote(copy));
+        }
+        self.rescan();
+    }
+
+    /// Answer the alert from another window, and let that run finish.
+    fn answer_elsewhere(&self) {
+        let before = self.runs.get();
+        self.scheduler.approve_delete_once();
+        self.pump("the approved run", || self.runs.get() > before);
+    }
+
+    fn local(&self, n: usize) -> Option<String> {
+        std::fs::read_to_string(self.path(&name(n))).ok()
+    }
+
+    fn remote(&self, n: usize) -> Option<String> {
+        self.on_server(&name(n))
+    }
+
+    fn drop_from_server(&self, n: usize) {
+        let mut socket =
+            std::net::TcpStream::connect(self.server.url.trim_start_matches("http://")).unwrap();
+        write!(
+            socket,
+            "DELETE /remote.php/dav/files/user/{}/{} HTTP/1.1\r\n\r\n",
+            self.base,
+            name(n)
         )
         .unwrap();
-        folder.alert();
-        let copies = find_conflicts(folder.root.path(), &ExclusionMatcher::new([""; 0], true));
-        assert_eq!(copies.len(), 1);
-        assert!(keep_remote(&copies[0]));
+        socket.read_to_string(&mut String::new()).unwrap();
+        assert_eq!(self.remote(n), None);
+    }
+}
+
+fn copy(n: usize) -> Option<String> {
+    Some(format!("copy {n}"))
+}
+
+/// What the answer is for: the copy is the only version left, so the rescan
+/// has to upload it. The files without a copy come back from the server.
+#[test]
+fn a_restored_copy_survives_when_the_server_lost_the_file_too() {
+    with_context(|context| {
+        let folder = with_copies(context, |folder| {
+            COPIED.iter().for_each(|n| folder.drop_from_server(*n));
+        });
+
+        folder.restore_copies();
+
+        assert_eq!(COPIED.map(|n| folder.local(n)), COPIED.map(copy));
+        assert_eq!(COPIED.map(|n| folder.remote(n)), COPIED.map(copy));
+        assert_eq!(
+            (
+                folder.deletes(),
+                folder.present_locally(),
+                folder.conflicts()
+            ),
+            (0, FILES - COPIED.len(), 0),
+            "(DELETE requests, files as they were on the server, conflicts)"
+        );
+    });
+}
+
+#[test]
+fn a_restored_copy_and_another_version_on_the_server_are_both_kept() {
+    with_context(|context| {
+        let folder = with_copies(context, |_| {});
+
+        folder.restore_copies();
+
+        assert_eq!(
+            (folder.deletes(), folder.present_locally()),
+            (0, FILES),
+            "(DELETE requests, files as they were on the server)"
+        );
+        assert_eq!(folder.present_remotely(), FILES);
+        let mut kept: Vec<_> = folder
+            .copies()
+            .iter()
+            .map(|c| std::fs::read_to_string(&c.path).ok())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, COPIED.map(copy));
+    });
+}
+
+/// "Keep newest" promises one file and no copy, whichever side is newer.
+#[test]
+fn keep_newest_leaves_only_the_newer_of_the_copy_and_the_server_version() {
+    with_context(|context| {
+        let [newer, older] = COPIED;
+        let folder = with_copies_and_policy(context, ConflictPolicy::KeepNewest, |folder| {
+            let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
+            std::fs::File::options()
+                .write(true)
+                .open(folder.copy_of(older))
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+        });
+
+        folder.restore_copies();
+
+        assert_eq!(
+            (folder.local(newer), folder.remote(newer)),
+            (copy(newer), copy(newer))
+        );
+        let server = Some(format!("data {older}"));
+        assert_eq!(
+            (folder.local(older), folder.remote(older)),
+            (server.clone(), server)
+        );
+        assert_eq!((folder.deletes(), folder.conflicts()), (0, 0));
+    });
+}
+
+#[test]
+fn a_restored_copy_equal_to_the_server_file_transfers_nothing() {
+    with_context(|context| {
+        let date = |path: PathBuf| std::fs::metadata(path).unwrap().modified().unwrap();
+        let folder = with_copies(context, |folder| {
+            for n in COPIED {
+                std::fs::write(folder.copy_of(n), format!("data {n}")).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(folder.copy_of(n))
+                    .unwrap()
+                    .set_modified(date(folder.path(&name(50))))
+                    .unwrap();
+            }
+        });
+
+        folder.restore_copies();
+
+        let log = folder.server.take_log();
+        for n in COPIED {
+            assert!(
+                !log.iter()
+                    .any(|line| !line.starts_with("PROPFIND") && line.ends_with(&name(n))),
+                "{log:?}"
+            );
+        }
+        assert_eq!(
+            (folder.present_locally(), folder.present_remotely()),
+            (FILES, FILES)
+        );
+        assert_eq!(folder.conflicts(), 0);
+    });
+}
+
+/// The copies are promoted off the main thread. Meanwhile the alert can be
+/// answered elsewhere, and a run gets in before the rescan.
+#[test]
+fn a_restored_copy_survives_a_run_that_gets_in_before_the_rescan() {
+    with_context(|context| {
+        let folder = with_copies(context, |folder| {
+            COPIED.iter().for_each(|n| folder.drop_from_server(*n));
+        });
+        let copies = folder.copies();
+        assert!(folder.forget(&copies));
+        for copy in &copies {
+            assert!(keep_remote(copy));
+        }
+
+        folder.answer_elsewhere();
+        folder.scheduler.restore_from_server();
+
+        assert_eq!(COPIED.map(|n| folder.local(n)), COPIED.map(copy));
+        assert_eq!(COPIED.map(|n| folder.remote(n)), COPIED.map(copy));
+    });
+}
+
+/// The same, but the run ends before the copies are promoted: they replace
+/// what it downloaded, and count as an edit of it.
+#[test]
+fn copies_promoted_after_a_run_got_in_are_uploaded() {
+    with_context(|context| {
+        let folder = with_copies(context, |_| {});
+        let copies = folder.copies();
+        assert!(folder.forget(&copies));
+        folder.answer_elsewhere();
+        // The other 10 were approved, so they do go.
+        assert_eq!(
+            (folder.deletes(), folder.present_locally()),
+            (10, FILES - 10)
+        );
+
+        for copy in &copies {
+            assert!(keep_remote(copy));
+        }
+        folder.scheduler.restore_from_server();
+        folder.sync();
+
+        assert_eq!(COPIED.map(|n| folder.local(n)), COPIED.map(copy));
+        assert_eq!(COPIED.map(|n| folder.remote(n)), COPIED.map(copy));
+        // The first run uploaded the copies under their own names, and those
+        // are the only files that go.
+        assert_eq!((folder.deletes(), folder.conflicts()), (COPIED.len(), 0));
+        assert_eq!(folder.present_remotely(), FILES - 10 - COPIED.len());
+    });
+}
+
+#[test]
+fn a_copy_that_cannot_be_promoted_gives_way_to_the_server_version() {
+    with_context(|context| {
+        let [restored, failed] = COPIED;
+        let folder = with_copies(context, |folder| folder.drop_from_server(restored));
+        let copies = folder.copies();
+        assert!(folder.forget(&copies));
+        std::fs::remove_file(folder.copy_of(failed)).unwrap();
+        assert_eq!(copies.iter().filter(|copy| keep_remote(copy)).count(), 1);
 
         folder.rescan();
 
         assert_eq!(
-            (folder.deletes(), folder.present_locally()),
-            (0, FILES - 1),
-            "(DELETE requests, files as they were on the server)"
+            (folder.local(restored), folder.remote(restored)),
+            (copy(restored), copy(restored))
         );
-        assert_eq!(folder.on_server(&name(0)).as_deref(), Some("from the copy"));
+        assert_eq!(folder.local(failed), Some(format!("data {failed}")));
+        assert_eq!((folder.deletes(), folder.present_locally()), (0, FILES - 1));
     });
+}
+
+#[test]
+fn nothing_is_restored_when_the_journal_cannot_be_cleaned() {
+    with_context(|context| {
+        let folder = with_copies(context, |_| {});
+        break_journal(folder.root.path());
+
+        assert!(!folder.forget(&folder.copies()));
+
+        assert!(folder.scheduler.delete_alert().is_some());
+        let shown = folder.scheduler.state().snapshot();
+        assert_eq!(shown.state, AppState::DeleteReview);
+        assert_eq!(shown.message, t(NOT_RESTORED));
+    });
+}
+
+#[test]
+fn nothing_is_restored_once_the_alert_is_gone() {
+    with_context(|context| {
+        let folder = with_copies(context, |_| {});
+        let copies = folder.copies();
+        folder.answer_elsewhere();
+
+        assert!(!folder.forget(&copies));
+    });
+}
+
+fn break_journal(root: &Path) {
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(root.join(format!(".nextsync/state.db{suffix}")));
+    }
+    std::fs::write(root.join(".nextsync/state.db"), "not a database, really").unwrap();
 }
 
 const NOT_RESTORED: &str = "The missing files could not be restored. Nothing was changed.";
@@ -398,12 +684,7 @@ fn stays_blocked(message: &str, break_it: impl FnOnce(&Path)) {
 
 #[test]
 fn an_unreadable_journal_keeps_the_folder_blocked() {
-    stays_blocked(NOT_RESTORED, |root| {
-        for suffix in ["-wal", "-shm"] {
-            let _ = std::fs::remove_file(root.join(format!(".nextsync/state.db{suffix}")));
-        }
-        std::fs::write(root.join(".nextsync/state.db"), "not a database, really").unwrap();
-    });
+    stays_blocked(NOT_RESTORED, break_journal);
 }
 
 /// Symbolic links are not synchronized, so the rescan stops there.
