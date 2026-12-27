@@ -15,6 +15,7 @@ pub mod http;
 mod idle;
 pub mod local;
 pub mod reconcile;
+mod rename;
 pub mod transfer;
 
 pub use db::{DbEntry, StateDb};

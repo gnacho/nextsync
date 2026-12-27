@@ -3,7 +3,7 @@
 use crate::db::DbEntry;
 use crate::http::RemoteEntry;
 use crate::local::LocalEntry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -74,6 +74,11 @@ impl Action {
 
 const MTIME_TOLERANCE: i64 = 2;
 
+/// The engine's own folder inside the synced one. It never takes part in a plan.
+fn in_state_folder(key: &str) -> bool {
+    key == ".nextsync" || key.starts_with(".nextsync/")
+}
+
 /// True when some ancestor of `key` exists locally as a file. The remote side
 /// then describes a subtree that the local side holds as one file, which is a
 /// type mismatch, never a deletion (#271).
@@ -117,6 +122,9 @@ pub fn reconcile(
 
     let mut actions: Vec<Action> = Vec::new();
     let mut moved_remote_old: Vec<String> = Vec::new();
+    // Local edits whose name is gone from the server and that cannot follow
+    // the rename, with their parent directories: they are created again.
+    let mut recreate: HashSet<&str> = HashSet::new();
 
     if remote_scan_complete {
         let mut by_fileid: HashMap<&str, &DbEntry> = HashMap::new();
@@ -138,7 +146,27 @@ pub fn reconcile(
             if old.path == r.path {
                 continue;
             }
-            if rem.contains_key(old.path.as_str()) || !loc.contains_key(old.path.as_str()) {
+            if rem.contains_key(old.path.as_str()) {
+                continue;
+            }
+            let Some(l) = loc.get(old.path.as_str()) else {
+                continue;
+            };
+            // The new name is already taken here, so it is resolved like any
+            // other path. The old one is then a plain deletion, which must not
+            // take an edit that exists nowhere else.
+            if loc.contains_key(r.path.as_str())
+                || shadowed_by_local_file(&r.path, &loc)
+                || in_state_folder(&r.path)
+            {
+                if l.is_dir || l.size != old.size || l.mtime != old.mtime {
+                    let mut path = old.path.as_str();
+                    recreate.insert(path);
+                    while let Some((dir, _)) = path.rsplit_once('/') {
+                        recreate.insert(dir);
+                        path = dir;
+                    }
+                }
                 continue;
             }
             actions.push(Action::MoveLocal {
@@ -166,7 +194,7 @@ pub fn reconcile(
         // The journal lives inside the synced folder. It must never take part
         // in reconciliation: an earlier run could have uploaded it, and with a
         // complete remote listing the engine would then delete the local copy.
-        if key == ".nextsync" || key.starts_with(".nextsync/") {
+        if in_state_folder(key) {
             continue;
         }
         // A local file where the server has a collection shadows every child:
@@ -252,9 +280,13 @@ pub fn reconcile(
                 if !remote_scan_complete || moved_remote_old.iter().any(|o| o == key) {
                     continue;
                 }
-                let _ = l;
-                actions.push(Action::DeleteLocal {
-                    rel: key.to_string(),
+                let rel = key.to_string();
+                actions.push(if !recreate.contains(key) {
+                    Action::DeleteLocal { rel }
+                } else if l.is_dir {
+                    Action::MkdirRemote { rel }
+                } else {
+                    Action::Upload { rel }
                 });
             }
             (None, Some(_r), Some(_)) => {
@@ -326,6 +358,52 @@ pub fn reconcile(
     let _ = budget;
     sort_plan(&mut actions);
     actions
+}
+
+/// Local deletions of `plan` whose file the server still lists (same file id)
+/// under another name that `plan` does not delete there, without a local edit.
+/// If the plan deletes that name too, the two deletions can take the last copy.
+/// Directories never qualify, because deleting one takes whatever it holds. It
+/// does not matter whether the journal already had the new name: a run that
+/// records it but does not get to delete the old one has to be finished by the
+/// next run.
+pub(crate) fn deletes_of_renamed_files<'a>(
+    plan: &'a [Action],
+    local: &[LocalEntry],
+    remote: &[RemoteEntry],
+    db: &[DbEntry],
+) -> HashSet<&'a str> {
+    let loc: HashMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
+    let jr: HashMap<&str, &DbEntry> = db.iter().map(|e| (e.path.as_str(), e)).collect();
+    let leaving: HashSet<&str> = plan
+        .iter()
+        .filter(|a| matches!(a, Action::DeleteRemote { .. }))
+        .map(Action::rel)
+        .collect();
+    let mut listed: HashSet<&str> = remote
+        .iter()
+        .filter(|r| !r.is_dir && !in_state_folder(&r.path))
+        // Deleting a folder there also takes files the plan does not name.
+        .filter(|r| {
+            let mut parents = r.path.match_indices('/').map(|(end, _)| &r.path[..end]);
+            !leaving.contains(r.path.as_str()) && !parents.any(|dir| leaving.contains(dir))
+        })
+        .filter_map(|r| r.fileid.as_deref())
+        .collect();
+    plan.iter()
+        .filter_map(|action| match action {
+            Action::DeleteLocal { rel } => Some(rel.as_str()),
+            _ => None,
+        })
+        .filter(|rel| {
+            let (Some(l), Some(j)) = (loc.get(rel), jr.get(rel)) else {
+                return false;
+            };
+            let untouched = !l.is_dir && !j.is_dir && l.size == j.size && l.mtime == j.mtime;
+            // Each listed file accounts for one deletion only.
+            untouched && j.fileid.as_deref().is_some_and(|id| listed.remove(id))
+        })
+        .collect()
 }
 
 /// Resolve a both-changed path under the configured policy.
@@ -626,6 +704,186 @@ mod tests {
             }]
         );
         assert!(!acts.iter().any(|a| matches!(a, Action::DeleteLocal { .. })));
+    }
+
+    #[test]
+    fn remote_rename_onto_a_local_file_is_a_conflict() {
+        let acts = reconcile(
+            &[loc("old", 10, 100, 1), loc("new", 5, 300, 2)],
+            &[rem("new", "e1", Some("77"))],
+            &[db("old", 10, 100, "e1", Some("77"))],
+            true,
+            crate::ConflictPolicy::KeepBoth,
+        );
+        assert_eq!(
+            acts,
+            vec![
+                Action::Conflict { rel: "new".into() },
+                Action::DeleteLocal { rel: "old".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn only_untouched_files_still_on_the_server_count_as_renamed() {
+        let plan: Vec<Action> = [
+            "moved", "edited", "gone", "unknown", "twin", "dir", "hidden",
+        ]
+        .map(|rel| Action::DeleteLocal { rel: rel.into() })
+        .into();
+        let mut dir_row = db("dir", 0, 0, "e", Some("6"));
+        dir_row.is_dir = true;
+        let mut dir_new = rdir("dir2");
+        dir_new.fileid = Some("6".into());
+        let found = deletes_of_renamed_files(
+            &plan,
+            &[
+                loc("moved", 1, 1, 1),
+                loc("edited", 1, 2, 2),
+                loc("gone", 1, 1, 3),
+                loc("unknown", 1, 1, 4),
+                loc("twin", 1, 1, 5),
+                ldir("dir"),
+                loc("hidden", 1, 1, 7),
+            ],
+            &[
+                rem("moved2", "e", Some("1")),
+                rem("edited2", "e", Some("2")),
+                rem("unknown2", "e", None),
+                dir_new,
+                rem(".nextsync/hidden", "e", Some("7")),
+            ],
+            &[
+                db("moved", 1, 1, "e", Some("1")),
+                db("edited", 1, 1, "e", Some("2")),
+                db("gone", 1, 1, "e", Some("3")),
+                db("unknown", 1, 1, "e", None),
+                db("twin", 1, 1, "e", Some("1")),
+                dir_row,
+                db("hidden", 1, 1, "e", Some("7")),
+            ],
+        );
+        assert_eq!(found, HashSet::from(["moved"]));
+    }
+
+    #[test]
+    fn a_renamed_file_is_recognized_whatever_the_journal_has_at_the_new_name() {
+        for journaled in [
+            None,
+            Some(db("new", 1, 1, "e", Some("2"))),
+            Some(db("new", 1, 1, "e", Some("1"))),
+            Some(db("new", 1, 1, "e", None)),
+        ] {
+            let mut rows = vec![db("old", 1, 1, "e", Some("1"))];
+            rows.extend(journaled.clone());
+            let plan = [Action::DeleteLocal { rel: "old".into() }];
+            let found = deletes_of_renamed_files(
+                &plan,
+                &[loc("old", 1, 1, 1), loc("new", 1, 1, 2)],
+                &[rem("new", "e", Some("1"))],
+                &rows,
+            );
+            assert_eq!(found, HashSet::from(["old"]), "{journaled:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_deleted_on_the_server_takes_files_without_their_own_action() {
+        let row_dir = DbEntry {
+            is_dir: true,
+            ..db("b", 0, 0, "e", Some("9"))
+        };
+        let listed_dir = RemoteEntry {
+            is_dir: true,
+            ..rem("b", "e2", Some("9"))
+        };
+        let local = [loc("a", 1, 1, 1)];
+        let remote = [
+            listed_dir,
+            rem("b/known", "e", Some("8")),
+            rem("b/moved", "e", Some("1")),
+        ];
+        // `c` is what an earlier name of the same file left in the journal.
+        let rows = [
+            db("a", 1, 1, "e", Some("1")),
+            row_dir,
+            db("b/known", 1, 1, "e", Some("8")),
+            db("c", 1, 1, "e", Some("1")),
+        ];
+        let plan = reconcile(
+            &local,
+            &remote,
+            &rows,
+            true,
+            crate::ConflictPolicy::KeepBoth,
+        );
+
+        for rel in ["b", "b/known"] {
+            assert!(plan.contains(&Action::DeleteRemote { rel: rel.into() }));
+        }
+        assert!(plan.contains(&Action::DeleteLocal { rel: "a".into() }));
+        assert!(plan
+            .iter()
+            .any(|a| matches!(a, Action::Download { rel, .. } if rel == "b/moved")));
+        let found = deletes_of_renamed_files(&plan, &local, &remote, &rows);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn a_new_name_that_moves_on_the_server_still_excuses_the_old_one() {
+        // `reconcile` does not plan these moves today.
+        let plan = [
+            Action::MoveRemote {
+                from: "new".into(),
+                to: "third".into(),
+            },
+            Action::DeleteLocal { rel: "old".into() },
+        ];
+        let found = deletes_of_renamed_files(
+            &plan,
+            &[loc("old", 1, 1, 1), loc("third", 1, 1, 2)],
+            &[rem("new", "e", Some("1"))],
+            &[
+                db("new", 1, 1, "e", Some("1")),
+                db("old", 1, 1, "e", Some("1")),
+            ],
+        );
+        assert_eq!(found, HashSet::from(["old"]));
+    }
+
+    #[test]
+    fn an_edit_uploaded_to_the_new_name_still_excuses_the_old_one() {
+        let local = [loc("new", 2, 9, 2), loc("old", 1, 1, 1)];
+        let remote = [rem("new", "e", Some("1"))];
+        let rows = [
+            db("new", 1, 1, "e", Some("1")),
+            db("old", 1, 1, "e", Some("1")),
+        ];
+        let plan = reconcile(
+            &local,
+            &remote,
+            &rows,
+            true,
+            crate::ConflictPolicy::KeepBoth,
+        );
+
+        assert!(plan.contains(&Action::Upload { rel: "new".into() }));
+        let found = deletes_of_renamed_files(&plan, &local, &remote, &rows);
+        assert_eq!(found, HashSet::from(["old"]));
+    }
+
+    #[test]
+    fn remote_rename_into_the_state_folder_is_not_planned() {
+        for to in [".nextsync", ".nextsync/new"] {
+            let acts = reconcile(
+                &[loc("old", 10, 100, 1)],
+                &[rem(to, "e1", Some("77"))],
+                &[db("old", 10, 100, "e1", Some("77"))],
+                true,
+                crate::ConflictPolicy::KeepBoth,
+            );
+            assert!(acts.iter().all(|a| a.rel() == "old"), "{acts:?}");
+        }
     }
 
     #[test]

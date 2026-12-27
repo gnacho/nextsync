@@ -27,11 +27,18 @@ struct Failure {
     left: usize,
 }
 
+struct Hook {
+    method: &'static str,
+    path: String,
+    run: Box<dyn FnOnce() + Send>,
+}
+
 #[derive(Default)]
 struct State {
     nodes: BTreeMap<String, Node>,
     clock: u64,
     failures: Vec<Failure>,
+    hooks: Vec<Hook>,
     log: Vec<String>,
     /// How long each PROPFIND takes, and how many overlapped at most.
     delay: std::time::Duration,
@@ -172,6 +179,13 @@ impl Server {
         format!("e{}", self.state.lock().unwrap().nodes[path].etag)
     }
 
+    /// List `path` with the file id of `other`, as if both were one file.
+    pub fn share_id(&self, path: &str, other: &str) {
+        let mut state = self.state.lock().unwrap();
+        let id = state.nodes[other].id;
+        state.nodes.get_mut(path).unwrap().id = id;
+    }
+
     /// Answer the next `times` requests for `method` on `path` with `status`.
     pub fn fail(&self, method: &'static str, path: &str, status: u16, times: usize) {
         self.state.lock().unwrap().failures.push(Failure {
@@ -179,6 +193,15 @@ impl Server {
             path: path.to_string(),
             status,
             left: times,
+        });
+    }
+
+    /// Call `run` once, when the next `method` on `path` arrives.
+    pub fn on(&self, method: &'static str, path: &str, run: impl FnOnce() + Send + 'static) {
+        self.state.lock().unwrap().hooks.push(Hook {
+            method,
+            path: path.to_string(),
+            run: Box::new(run),
         });
     }
 
@@ -312,6 +335,13 @@ fn respond(
     body: Vec<u8>,
 ) -> (u16, Vec<u8>) {
     state.log.push(format!("{method} {path}"));
+    if let Some(index) = state
+        .hooks
+        .iter()
+        .position(|hook| hook.method == method && hook.path == path)
+    {
+        (state.hooks.remove(index).run)();
+    }
     if let Some(failure) = state
         .failures
         .iter_mut()
@@ -375,6 +405,9 @@ fn respond(
                 && state.nodes.contains_key(path)
             {
                 return (412, Vec::new());
+            }
+            if !state.nodes.contains_key(&parent(path)) {
+                return (409, Vec::new());
             }
             state.put(path, Some(body));
             (201, Vec::new())
