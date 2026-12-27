@@ -642,6 +642,9 @@ mod tests {
                             header.field.equiv("User-Agent") && !header.value.as_str().is_empty()
                         });
                         assert!(has_user_agent, "the initiation must carry a User-Agent");
+                        // An unread chunked body is answered with a second, 400 response.
+                        let mut unread = Vec::new();
+                        let _ = std::io::Read::read_to_end(request.as_reader(), &mut unread);
                         request
                             .respond(
                                 tiny_http::Response::from_string(start_json.clone())
