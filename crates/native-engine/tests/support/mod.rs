@@ -167,6 +167,13 @@ impl Server {
         format!("e{}", self.state.lock().unwrap().nodes[path].etag)
     }
 
+    /// List `path` with the file id of `other`, as if both were one file.
+    pub fn share_id(&self, path: &str, other: &str) {
+        let mut state = self.state.lock().unwrap();
+        let id = state.nodes[other].id;
+        state.nodes.get_mut(path).unwrap().id = id;
+    }
+
     /// Answer the next `times` requests for `method` on `path` with `status`.
     pub fn fail(&self, method: &'static str, path: &str, status: u16, times: usize) {
         self.state.lock().unwrap().failures.push(Failure {

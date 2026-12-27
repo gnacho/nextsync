@@ -16,6 +16,15 @@ fn try_sync(
     root: &Path,
     sink: &dyn ProgressSink,
 ) -> native_engine::Result<SyncSummary> {
+    try_sync_until(server, root, sink, &CancelToken::new())
+}
+
+fn try_sync_until(
+    server: &Server,
+    root: &Path,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> native_engine::Result<SyncSummary> {
     let mut cfg = EngineConfig::new(
         Provider::Nextcloud,
         server.url.clone(),
@@ -25,7 +34,7 @@ fn try_sync(
         "",
     );
     cfg.max_retries = 0;
-    Engine::new(cfg).run(sink, &CancelToken::new())
+    Engine::new(cfg).run(sink, cancel)
 }
 
 fn sync(server: &Server, root: &Path) -> SyncSummary {
@@ -384,5 +393,53 @@ fn a_folder_renamed_to_the_name_of_a_file_is_downloaded_next_to_the_copy() {
     assert_settles(&server, root.path());
     assert_eq!(read(root.path(), "new/a.txt").as_deref(), Some("server a"));
     assert_eq!(copies(root.path())[0].1, "my file");
+    assert!(!root.path().join("old").exists());
+}
+
+/// The server can list one file at two places. Losing one of them is not a
+/// rename, because the other name already had the file.
+#[test]
+fn losing_one_of_two_places_of_the_same_files_is_still_refused() {
+    let server = Server::start();
+    write_folder(&server, "one");
+    write_folder(&server, "two");
+    for n in 0..10 {
+        server.share_id(&format!("two/f{n}.txt"), &format!("one/f{n}.txt"));
+    }
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    server.remove("one");
+    let result = try_sync(&server, root.path(), &NullSink);
+
+    assert!(matches!(result, Err(Error::Safety(_))), "{result:?}");
+    assert_eq!(read(root.path(), "one/f0.txt").as_deref(), Some("one 0"));
+}
+
+#[test]
+fn a_large_folder_collision_that_was_interrupted_can_be_finished() {
+    let server = Server::start();
+    write_folder(&server, "old");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    for n in 0..10 {
+        write_local(root.path(), &format!("new/f{n}.txt"), &format!("mine {n}"));
+    }
+    server.rename("old", "new");
+    let cancel = CancelToken::new();
+    let stop = cancel.clone();
+    server.on("GET", "new/f9.txt", move || stop.cancel());
+    let result = try_sync_until(&server, root.path(), &NullSink, &cancel);
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+
+    assert_settles(&server, root.path());
+    for n in 0..10 {
+        assert_eq!(
+            read(root.path(), &format!("new/f{n}.txt")),
+            Some(format!("old {n}"))
+        );
+    }
+    assert_eq!(copies(&root.path().join("new")).len(), 10);
     assert!(!root.path().join("old").exists());
 }

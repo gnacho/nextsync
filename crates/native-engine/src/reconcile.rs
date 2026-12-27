@@ -374,6 +374,12 @@ pub(crate) fn deletes_of_renamed_files<'a>(
     let mut listed: HashSet<&str> = remote
         .iter()
         .filter(|r| !r.is_dir && !in_state_folder(&r.path))
+        // A name that already held this file is not where it was renamed to. An
+        // unknown id cannot tell, so it does not excuse a deletion either.
+        .filter(|r| {
+            jr.get(r.path.as_str())
+                .is_none_or(|j| j.fileid.is_some() && j.fileid != r.fileid)
+        })
         .filter_map(|r| r.fileid.as_deref())
         .collect();
     plan.iter()
@@ -743,6 +749,27 @@ mod tests {
             ],
         );
         assert_eq!(found, HashSet::from(["moved"]));
+    }
+
+    #[test]
+    fn a_name_that_already_held_the_file_is_not_a_rename() {
+        for (journaled, renamed) in [
+            (None, true),
+            (Some(db("new", 1, 1, "e", Some("2"))), true),
+            (Some(db("new", 1, 1, "e", Some("1"))), false),
+            (Some(db("new", 1, 1, "e", None)), false),
+        ] {
+            let mut rows = vec![db("old", 1, 1, "e", Some("1"))];
+            rows.extend(journaled.clone());
+            let plan = [Action::DeleteLocal { rel: "old".into() }];
+            let found = deletes_of_renamed_files(
+                &plan,
+                &[loc("old", 1, 1, 1), loc("new", 1, 1, 2)],
+                &[rem("new", "e", Some("1"))],
+                &rows,
+            );
+            assert_eq!(found.contains("old"), renamed, "{journaled:?}");
+        }
     }
 
     #[test]
