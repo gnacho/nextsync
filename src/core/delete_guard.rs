@@ -481,9 +481,9 @@ impl DeleteGuard {
             .is_ok()
     }
 
-    /// The files in the engine's journal: the only ones it can delete on the
-    /// server. One that comes back is there as soon as it is downloaded, and
-    /// one that goes missing stays until the server no longer has it.
+    /// The files in the engine's journal. One that comes back is there once the
+    /// run has finished its downloads, and one that goes missing stays until
+    /// the server no longer has it.
     fn journaled_files(&self) -> Option<Vec<ManifestFile>> {
         let journal = self.local_root().join(".nextsync").join("state.db");
         if !journal.is_file() {
