@@ -415,31 +415,68 @@ fn a_move_blocked_at_the_destination_does_not_bring_the_old_folder_back() {
     assert!(!back, "the old folder was created on the server again");
 }
 
-/// Permission bits are the only way to have the removal itself refused, and
-/// root ignores them.
+/// Makes permission bits count for this thread even as root, which only skips
+/// them because of `CAP_DAC_OVERRIDE`. Giving a capability up needs no
+/// privileges.
+fn obey_permissions() {
+    const CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+    const CAP_DAC_OVERRIDE: u32 = 1;
+    #[repr(C)]
+    struct Header {
+        version: u32,
+        pid: i32,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Data {
+        effective: u32,
+        permitted: u32,
+        inheritable: u32,
+    }
+    unsafe extern "C" {
+        fn capget(header: *mut Header, data: *mut Data) -> i32;
+        fn capset(header: *mut Header, data: *const Data) -> i32;
+    }
+    let mut header = Header {
+        version: CAPABILITY_VERSION_3,
+        pid: 0,
+    };
+    let mut data = [Data::default(); 2];
+    // SAFETY: both pointers are valid for the call, and version 3 takes one
+    // header and two data blocks.
+    let read = unsafe { capget(&mut header, data.as_mut_ptr()) };
+    assert_eq!(read, 0, "capget: {}", std::io::Error::last_os_error());
+    data[0].effective &= !(1 << CAP_DAC_OVERRIDE);
+    // SAFETY: as above.
+    let written = unsafe { capset(&mut header, data.as_ptr()) };
+    assert_eq!(written, 0, "capset: {}", std::io::Error::last_os_error());
+}
+
+/// The removal itself is refused, not the look at the file before it.
 #[test]
 fn a_removal_refused_by_the_system_is_retried() {
-    let (server, root) = synced_docs(&["docs/a.txt"]);
-    let root = root.path();
-    let locked = ReadOnly::new(root.join("docs"));
-    if std::fs::write(root.join("docs/probe"), "").is_ok() {
-        use std::io::Write;
-        // Not `eprintln!`, which the test harness hides.
-        let _ = writeln!(
-            std::io::stderr(),
-            "skipped a_removal_refused_by_the_system_is_retried: permissions are not enforced"
+    // In its own thread: the capability is not given back.
+    std::thread::spawn(|| {
+        obey_permissions();
+        let (server, root) = synced_docs(&["docs/a.txt"]);
+        let root = root.path();
+        let locked = ReadOnly::new(root.join("docs"));
+        assert!(
+            std::fs::write(root.join("docs/probe"), "").is_err(),
+            "permissions are not enforced, so no removal can be refused"
         );
-        return;
-    }
-    server.remove("docs/a.txt");
+        server.remove("docs/a.txt");
 
-    for _ in 0..2 {
-        assert_eq!(counts(&sync(&server, root)), (0, 0, 0, 1));
-        assert!(!server.exists("docs/a.txt"));
-    }
+        for _ in 0..2 {
+            assert_eq!(counts(&sync(&server, root)), (0, 0, 0, 1));
+            assert!(!server.exists("docs/a.txt"));
+        }
 
-    drop(locked);
-    assert_eq!(counts(&sync(&server, root)), (0, 1, 0, 0));
+        drop(locked);
+        assert_eq!(counts(&sync(&server, root)), (0, 1, 0, 0));
+    })
+    .join()
+    .unwrap();
 }
 
 struct Events(std::sync::Mutex<Vec<String>>);
