@@ -333,7 +333,9 @@ impl Scheduler {
 
     /// Enable or disable skipping syncs on metered networks (issue #40).
     pub fn set_skip_metered(&self, skip: bool) {
-        self.inner.borrow_mut().skip_metered = skip;
+        self.inner
+            .borrow_mut()
+            .update_gate(|inner| inner.skip_metered = skip);
     }
 
     /// Configure the Wi-Fi SSIDs syncs are restricted to; an empty list
@@ -3212,5 +3214,15 @@ mod tests {
                 assert!(time_in_window(&hhmm(now), &start, &end), "{}", hhmm(now));
             }
         }
+    }
+
+    #[test]
+    fn turning_off_skip_metered_starts_the_held_run() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_metered(true);
+        scheduler.request(Trigger::RemotePush);
+        scheduler.set_skip_metered(false);
+        drain_live(&source);
+        assert_eq!(runner.0.borrow().start_calls, 1);
     }
 }
