@@ -14,10 +14,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-#[cfg(test)]
-#[path = "../../crates/native-engine/tests/support/mod.rs"]
-mod fake_server;
-
 /// Counts the deletions the run applied locally. A failed run returns no
 /// summary, so this is the only signal the deletion guard can use to tell a
 /// local deletion caused by the server from a truncated local scan (#276).
@@ -313,7 +309,7 @@ mod tests {
     /// A synchronized `docs/a.txt` that is then edited here while the server
     /// deletes `docs`. With `rejected`, another file was already being skipped.
     fn kept_after_folder_deletion(rejected: bool) {
-        let server = super::fake_server::Server::start();
+        let server = super::webdav::Server::start();
         server.mkdir("docs");
         server.write("docs/a.txt", "synced");
         let root = tempfile::tempdir().unwrap();
