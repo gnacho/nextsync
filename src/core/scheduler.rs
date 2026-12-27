@@ -603,6 +603,9 @@ impl SchedulerInner {
                 AppState::Offline,
                 t("Synchronization blocked: the server is unreachable"),
             );
+            // The probe is one-shot: it is gone if it fired while something
+            // else held the run.
+            self.schedule_server_probe();
             return;
         }
         if !self.online {
@@ -2992,6 +2995,10 @@ mod tests {
         }
     }
 
+    fn around_now() -> Option<(String, String)> {
+        Some((minutes_from_now(-120), minutes_from_now(120)))
+    }
+
     fn all_day() -> Option<(String, String)> {
         Some(("00:00".to_owned(), "23:59".to_owned()))
     }
@@ -3077,5 +3084,71 @@ mod tests {
         scheduler.set_battery_paused(true);
         scheduler.set_battery_paused(false);
         assert_eq!(scheduler.state().snapshot().state, AppState::PausedUser);
+    }
+
+    /// Like `drain`, but skips the timers cancelled by an earlier one.
+    fn drain_live(source: &Rc<RefCell<FakeTimeoutSource>>) {
+        let ids = source.borrow().ids();
+        for id in ids {
+            if source.borrow().has(id) {
+                fire_timer(source, id);
+            }
+        }
+    }
+
+    fn minutes_from_now(offset: i32) -> String {
+        let now = glib::DateTime::now_local().unwrap();
+        let at = (now.hour() * 60 + now.minute() + offset).rem_euclid(24 * 60);
+        format!("{:02}:{:02}", at / 60, at % 60)
+    }
+
+    fn already_over() -> Option<(String, String)> {
+        Some((minutes_from_now(-120), minutes_from_now(-60)))
+    }
+
+    /// Runs started once the gate has closed and opened again over an
+    /// unreachable server.
+    fn runs_after_gated_probe(close: impl Fn(&Scheduler), open: impl Fn(&Scheduler)) -> usize {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.set_active_ssid(Some("HomeNet".to_owned()));
+        scheduler.request(Trigger::Startup);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::NetworkError);
+        close(&scheduler);
+        drain_live(&source); // the server probe fires behind the gate
+        open(&scheduler);
+        for _ in 0..5 {
+            scheduler.request(Trigger::RemoteInterval);
+            drain_live(&source);
+        }
+        let runs = runner.0.borrow().start_calls;
+        runs
+    }
+
+    #[test]
+    fn the_server_probe_survives_quiet_hours() {
+        let runs = runs_after_gated_probe(
+            |s| s.set_quiet_hours(around_now()),
+            |s| s.set_quiet_hours(None),
+        );
+        assert_eq!(runs, 2, "nothing probes the server again");
+    }
+
+    #[test]
+    fn the_server_probe_survives_the_end_of_quiet_hours() {
+        let runs = runs_after_gated_probe(
+            |s| s.set_quiet_hours(around_now()),
+            |s| s.inner.borrow_mut().quiet_hours = already_over(),
+        );
+        assert_eq!(runs, 2, "nothing probes the server again");
+    }
+
+    #[test]
+    fn the_server_probe_survives_a_wifi_that_is_not_allowed() {
+        let runs = runs_after_gated_probe(
+            |s| s.set_allowed_ssids(vec!["Office".to_owned()]),
+            |s| s.set_allowed_ssids(vec!["HomeNet".to_owned()]),
+        );
+        assert_eq!(runs, 2, "nothing probes the server again");
     }
 }
