@@ -561,6 +561,25 @@ fn settled_deletions_do_not_add_up_after_a_rescan() {
     });
 }
 
+/// Issue #418: a mass deletion approved by the user must reach the engine, so
+/// the files actually leave the server. Today the engine guard aborts the run
+/// anyway and the same review comes back; the fix lets one approval delete the
+/// 30 files of 100.
+#[test]
+fn approving_a_mass_deletion_deletes_the_files_from_the_server() {
+    with_context(|context| {
+        let folder = Fixture::new(context, Provider::Nextcloud);
+        folder.lose(30);
+        folder.alert();
+
+        folder.approve();
+
+        assert_eq!(folder.present_remotely(), FILES - 30);
+        assert_eq!(folder.present_locally(), FILES - 30);
+        assert!(folder.scheduler.delete_alert().is_none());
+    });
+}
+
 /// The approval is for one run. If that run cannot compare with the server,
 /// the files are still missing and it has to be asked again.
 #[test]

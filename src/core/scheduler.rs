@@ -25,7 +25,7 @@ use crate::core::delete_guard::GuardCheck;
 use crate::core::sync_permit::SyncPermit;
 use crate::core::triggers::{manual_only, CoalescingQueue, Trigger, TriggerSettings};
 use crate::state::{AppState, StateController};
-use crate::storage::config::SyncConfig;
+use crate::storage::config::{DeleteGuardConfig, SyncConfig};
 use crate::util::i18n::t;
 
 /// Quiet window before local feedback collapses into a start (ms).
@@ -111,6 +111,10 @@ pub enum SyncOutcome {
     /// Offline for that account only: the machine has a network link but the
     /// specific server does not answer (issue #162).
     NetworkError,
+    /// The engine's own deletion guard stopped the run. The app raises the
+    /// same review it would for a mass local deletion, so the user can approve
+    /// or restore instead of staring at a generic failure (issue #418).
+    DeleteGuardBlocked,
 }
 
 /// What one finished reconciliation produced.
@@ -126,6 +130,22 @@ pub struct SyncResult {
     pub error: Option<String>,
 }
 
+/// A one-time deletion approval handed to the runner for the next run
+/// (issue #418). The runner translates it into the engine guard's exemption.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DeleteApproval {
+    /// No approval: the engine's deletion guard runs as configured.
+    #[default]
+    None,
+    /// Approve only these relative paths for the next run, so later deletions
+    /// are not excused along with the reviewed ones.
+    Paths(Vec<String>),
+    /// Approve every deletion for the next run: the engine guard is disabled.
+    /// Used when the engine itself stopped the run and the exact paths were
+    /// not surfaced to the app.
+    All,
+}
+
 /// Executes a reconciliation. Production uses the native engine runner.
 pub trait SyncRunner {
     /// Begin a reconciliation for the given reasons. `on_finished` must be
@@ -135,6 +155,13 @@ pub trait SyncRunner {
 
     /// Apply fresh synchronization settings to runs started after this call.
     fn update_sync_config(&mut self, _sync: &SyncConfig) {}
+
+    /// Hand a one-time deletion approval to the next run (issue #418).
+    fn set_delete_approval(&mut self, _approval: DeleteApproval) {}
+
+    /// Apply deletion-guard settings to runs started after this call, so a
+    /// change in Settings reaches the engine without a restart (issue #418).
+    fn update_delete_guard(&mut self, _guard: &DeleteGuardConfig) {}
 
     /// Cancel a running reconciliation (best effort).
     fn cancel(&mut self) {}
@@ -245,6 +272,10 @@ struct SchedulerInner {
     /// The alert was cleared meanwhile, which waits for the hold to end.
     clear_requested: bool,
     delete_bypass_once: bool,
+    /// Paths (or the whole run) approved for deletion on the next run. Kept
+    /// separate from the bypass flag so it survives the permit wait and is
+    /// consumed exactly when the engine starts (issue #418).
+    delete_approval: DeleteApproval,
     /// Whether a synchronization has ever completed successfully. Drives the
     /// not-yet-synchronized idle state (issue #59): "Synchronized" is only
     /// truthful after a real successful run.
@@ -328,6 +359,7 @@ impl Scheduler {
             restoring: false,
             clear_requested: false,
             delete_bypass_once: false,
+            delete_approval: DeleteApproval::None,
             ever_synced: false,
             last_outcome: None,
             local_root: None,
@@ -448,6 +480,12 @@ impl Scheduler {
         let mut inner = self.inner.borrow_mut();
         inner.settings = TriggerSettings::from(sync);
         inner.runner.update_sync_config(sync);
+    }
+
+    /// Apply deletion-guard settings to the runner, so a change in Settings
+    /// reaches the engine on the next run without a restart (issue #418).
+    pub fn update_delete_guard(&self, guard: &DeleteGuardConfig) {
+        self.inner.borrow_mut().runner.update_delete_guard(guard);
     }
 
     /// Tell the scheduler whether the account's notify_push channel is ready
@@ -952,7 +990,6 @@ impl SchedulerInner {
                 }
             }
         }
-        self.delete_bypass_once = false;
         self.prepare_sync(reasons, released_turn)
     }
 
@@ -1039,6 +1076,13 @@ impl SchedulerInner {
         // This is the only release for a run: `stop` must not add another,
         // because a cancelled engine keeps working on the folder for a while.
         let permit = self.permit.clone();
+        // Consume the one-time approval only now that the run is really about
+        // to start: if this folder had to wait its turn behind another one,
+        // the approval survives the wait instead of being spent up front
+        // (issue #418).
+        let approval = std::mem::take(&mut self.delete_approval);
+        self.delete_bypass_once = false;
+        self.runner.set_delete_approval(approval);
         self.runner.start(
             &reasons,
             Box::new(move |result| {
@@ -1153,6 +1197,27 @@ impl SchedulerInner {
                     AppState::Offline,
                     t("Synchronization blocked: the server is unreachable"),
                 );
+                (false, false)
+            }
+            SyncOutcome::DeleteGuardBlocked => {
+                // The engine's own deletion guard stopped the run. Offer the
+                // same review the app guard would, so the user can approve the
+                // deletion or restore from the server instead of a bare
+                // failure (issue #418). The exact paths never reached the app,
+                // so the approval is whole-run.
+                self.keyring_locked = false;
+                self.server_unreachable = false;
+                self.set_delete_alert(DeleteAlert {
+                    reason: "engine_guard".to_string(),
+                    message: t(
+                        "An unusual number of files would be deleted. Review them before continuing.",
+                    )
+                    .to_string(),
+                    missing_paths: Vec::new(),
+                    previous_count: 0,
+                    current_count: 0,
+                    can_approve_once: true,
+                });
                 (false, false)
             }
         };
@@ -1519,6 +1584,14 @@ impl SchedulerInner {
         if !alert.can_approve_once {
             return;
         }
+        // The app guard knows the exact paths that went missing; excusing only
+        // those keeps later deletions guarded. When the engine itself stopped
+        // the run the paths never reached the app, so the whole run is excused.
+        self.delete_approval = if alert.reason == "engine_guard" {
+            DeleteApproval::All
+        } else {
+            DeleteApproval::Paths(alert.missing_paths.clone())
+        };
         self.delete_alert = None;
         self.delete_bypass_once = true;
         self.notify_delete_review(false, None);
@@ -1550,6 +1623,7 @@ impl SchedulerInner {
         }
         self.delete_alert = None;
         self.delete_bypass_once = false;
+        self.delete_approval = DeleteApproval::None;
         self.notify_delete_review(false, None);
         self.request(Trigger::Manual);
     }
@@ -1588,6 +1662,7 @@ impl SchedulerInner {
         }
         self.delete_alert = None;
         self.delete_bypass_once = false;
+        self.delete_approval = DeleteApproval::None;
         self.notify_delete_review(false, None);
         self.state
             .set(AppState::IdleNotSynced, t("Not synchronized yet"));
@@ -1606,6 +1681,7 @@ impl SchedulerInner {
         self.queue.clear();
         self.local_dirty = false;
         self.remote_pending = false;
+        self.delete_approval = DeleteApproval::None;
         if self.delete_alert.is_some() {
             self.delete_alert = None;
             self.notify_delete_review(false, None);
@@ -1763,6 +1839,7 @@ mod tests {
         pending: Option<Box<dyn FnOnce(SyncResult)>>,
         cancelled: bool,
         another_sync_needed: bool,
+        approvals: Vec<DeleteApproval>,
     }
 
     impl SyncRunner for FakeRunner {
@@ -1771,6 +1848,10 @@ mod tests {
             state.start_calls += 1;
             state.reasons.push(reasons.to_vec());
             state.pending = Some(on_finished);
+        }
+
+        fn set_delete_approval(&mut self, approval: DeleteApproval) {
+            self.0.borrow_mut().approvals.push(approval);
         }
 
         fn take_another_sync_needed(&mut self) -> bool {
@@ -2289,6 +2370,56 @@ mod tests {
         assert_eq!(source_second.borrow().pending(), 1);
         run_idle(&source_second);
         assert_eq!(runner_second.0.borrow().start_calls, 1);
+    }
+
+    /// Issue #418: a deletion approval is consumed when the engine starts, not
+    /// when the run is first attempted. If this folder has to wait its turn
+    /// behind another one, the approval survives the wait and reaches the
+    /// runner instead of being spent up front and asking for the review again.
+    #[test]
+    fn a_deletion_approval_survives_waiting_for_the_permit() {
+        let permit = SyncPermit::try_new(1).unwrap();
+        let (first, source_first, runner_first) = make_scheduler(Some(permit.clone()));
+        let (second, source_second, runner_second) = make_scheduler(Some(permit));
+        let guard = FakeGuard::default();
+        guard.0.borrow_mut().alert = Some(DeleteAlert {
+            reason: "mass_local_deletion".to_string(),
+            message: "Many files were removed".to_string(),
+            missing_paths: vec!["a.txt".to_string(), "b.txt".to_string()],
+            previous_count: 4,
+            current_count: 2,
+            can_approve_once: true,
+        });
+        second.set_guard(Some(Box::new(guard.clone())));
+
+        // The first folder holds the only permit slot.
+        first.request(Trigger::Manual);
+        run_idle(&source_first);
+        assert_eq!(runner_first.0.borrow().start_calls, 1);
+
+        // The second folder blocks on its guard, then the user approves.
+        second.request(Trigger::Manual);
+        run_idle(&source_second);
+        assert_eq!(runner_second.0.borrow().start_calls, 0);
+        assert_eq!(second.state().snapshot().state, AppState::DeleteReview);
+        second.approve_delete_once();
+
+        // The approved run queues behind the permit; the approval is not spent.
+        run_idle(&source_second);
+        assert_eq!(runner_second.0.borrow().start_calls, 0);
+        assert!(runner_second.0.borrow().approvals.is_empty());
+
+        // Once the first folder finishes, the second runs and gets the approval.
+        finish(&runner_first, SyncOutcome::Success);
+        run_idle(&source_second);
+        assert_eq!(runner_second.0.borrow().start_calls, 1);
+        assert_eq!(
+            runner_second.0.borrow().approvals,
+            vec![DeleteApproval::Paths(vec![
+                "a.txt".to_string(),
+                "b.txt".to_string()
+            ])]
+        );
     }
 
     /// Issue #169: only the head of the wait queue names the folder it is
