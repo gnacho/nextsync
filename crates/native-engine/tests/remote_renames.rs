@@ -542,10 +542,12 @@ fn deleting_the_new_names_does_not_excuse_the_old_ones() {
     assert_eq!(server.read("b/f0.txt").as_deref(), Some("a 0"));
 }
 
-/// Deleting a folder on the server also takes the files that moved into it and
-/// were never seen here, so those do not excuse the old names either.
+/// Files that moved into a folder the user deleted here are not taken with it:
+/// the folder is not deleted recursively, the files survive on the server and
+/// are downloaded (#412). The guard does not trip, because it is no longer a
+/// mass deletion.
 #[test]
-fn files_moved_into_a_deleted_folder_do_not_excuse_the_old_ones() {
+fn files_moved_into_a_deleted_folder_are_not_taken_with_it() {
     let server = Server::start();
     for dir in ["a", "other", "rest"] {
         write_folder(&server, dir);
@@ -567,9 +569,10 @@ fn files_moved_into_a_deleted_folder_do_not_excuse_the_old_ones() {
     std::fs::remove_dir_all(root.path().join("c")).unwrap();
     let result = try_sync(&server, root.path(), &NullSink);
 
-    assert!(matches!(result, Err(Error::Safety(_))), "{result:?}");
-    assert_eq!(read(root.path(), "a/f0.txt").as_deref(), Some("a 0"));
+    assert!(result.is_ok(), "{result:?}");
     assert_eq!(server.read("b/f0.txt").as_deref(), Some("a 0"));
+    assert_eq!(read(root.path(), "b/f0.txt").as_deref(), Some("a 0"));
+    assert!(!server.exists("b/first.txt"));
 }
 
 /// After repeated refusals the download is skipped for a while (#416). The

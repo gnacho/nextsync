@@ -575,10 +575,65 @@ fn a_file_edited_or_touched_wins_over_a_server_deletion() {
     for f in ["edited", "touched", "same"] {
         server.remove(&format!("docs/{f}"));
     }
-    assert_eq!(counts(&sync(&server, root)), (0, 1, 0, 0));
-    assert_eq!(counts(&sync(&server, root)), (2, 0, 0, 0));
+    // The edited and touched files are uploaded again in the same run, the
+    // untouched one is deleted (#412).
+    assert_eq!(counts(&sync(&server, root)), (2, 1, 0, 0));
+    assert_eq!(counts(&sync(&server, root)), (0, 0, 0, 0));
     assert_eq!(server.read("docs/edited").as_deref(), Some("a longer edit"));
     assert!(server.exists("docs/touched") && !server.exists("docs/same"));
+}
+
+/// A file deleted here but uploaded again on the server must not be deleted
+/// from the server: the newer version wins and is downloaded (#412).
+#[test]
+fn a_local_deletion_does_not_take_a_newer_server_version() {
+    let (server, root) = synced_tree(&["docs/a"]);
+    let root = root.path();
+    std::fs::remove_file(root.join("docs/a")).unwrap();
+    server.write("docs/a", "newer version");
+
+    let summary = sync(&server, root);
+
+    assert_eq!(summary.downloaded, 1);
+    assert_eq!(summary.deleted_remote, 0);
+    assert_eq!(summary.errors, 0);
+    assert_eq!(read(root, "docs/a").as_deref(), Some("newer version"));
+    assert_eq!(server.read("docs/a").as_deref(), Some("newer version"));
+}
+
+/// A file someone added to a folder deleted here survives: the folder is not
+/// deleted recursively, the file is downloaded, and no request gets a 404.
+#[test]
+fn a_new_server_file_in_a_locally_deleted_folder_survives() {
+    let (server, root) = synced_tree(&["docs/a"]);
+    let root = root.path();
+    std::fs::remove_dir_all(root.join("docs")).unwrap();
+    server.write("docs/new.txt", "new");
+
+    let summary = sync(&server, root);
+
+    assert_eq!(summary.downloaded, 1);
+    assert_eq!(summary.errors, 0);
+    assert!(!server.exists("docs/a"));
+    assert_eq!(server.read("docs/new.txt").as_deref(), Some("new"));
+    assert_eq!(read(root, "docs/new.txt").as_deref(), Some("new"));
+}
+
+/// A hidden file on the server is dropped from the listing, so only the folder
+/// ETag moving says the folder still has content. It must not be deleted with
+/// the folder (#412).
+#[test]
+fn a_hidden_server_file_keeps_a_locally_deleted_folder() {
+    let (server, root) = synced_tree(&["docs/a"]);
+    let root = root.path();
+    std::fs::remove_dir_all(root.join("docs")).unwrap();
+    server.write("docs/.secret", "hidden");
+
+    let summary = sync(&server, root);
+
+    assert_eq!(summary.errors, 0);
+    assert!(!server.exists("docs/a"));
+    assert_eq!(server.read("docs/.secret").as_deref(), Some("hidden"));
 }
 
 #[test]
