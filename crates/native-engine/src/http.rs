@@ -66,6 +66,17 @@ fn bare_etag(etag: &str) -> &str {
     etag.strip_suffix("-gzip").unwrap_or(etag)
 }
 
+/// The ETag an upload answer carries, unquoted. Most uploads do not include
+/// one, in which case this is `None` and the caller falls back to comparing
+/// the listed size and date with what it sent.
+pub(crate) fn response_etag(resp: &ureq::http::Response<ureq::Body>) -> Option<String> {
+    resp.headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty())
+}
+
 impl HttpClient {
     pub fn new(opts: &HttpOptions) -> Result<Self> {
         static INIT: std::sync::Once = std::sync::Once::new();
@@ -261,7 +272,7 @@ impl HttpClient {
         mtime: Option<i64>,
         checksum: Option<&str>,
         create: bool,
-    ) -> Result<u16> {
+    ) -> Result<Option<String>> {
         let file = std::fs::File::open(path)?;
         let mtime_s = mtime.map(|m| m.to_string()).unwrap_or_default();
         let mut headers: Vec<(&str, &str)> = Vec::new();
@@ -287,7 +298,9 @@ impl HttpClient {
             .body(&file)
             .map_err(|e| Error::Config(format!("body: {e}")))?;
         let resp = self.send(req)?;
-        self.check(&resp, url)
+        let etag = response_etag(&resp);
+        self.check(&resp, url)?;
+        Ok(etag)
     }
 
     pub fn put_bytes(&self, url: &str, bytes: &[u8], extra: &[(&str, &str)]) -> Result<u16> {

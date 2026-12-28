@@ -33,7 +33,10 @@ fn failure_signature(
     local: &BTreeMap<&str, &LocalEntry>,
     remote: &BTreeMap<&str, &RemoteEntry>,
 ) -> String {
-    if crate::transfer::retryable(error) {
+    // A transfer the server or connection may simply allow later does not
+    // count, and neither does a file that changed here while it was being
+    // transferred: the next run re-plans it as a conflict (#413, #416).
+    if crate::transfer::retryable(error) || matches!(error, Error::LocalChanged(_)) {
         String::new()
     } else {
         signature_for(action, local, remote)
@@ -366,8 +369,9 @@ struct Outcome<'a> {
     root_etag: Option<&'a str>,
     /// Directories whose remote content the run changed.
     changed: &'a BTreeSet<String>,
-    /// Files the run uploaded.
-    uploaded: &'a BTreeSet<String>,
+    /// Files the run uploaded, with the ETag the upload itself returned
+    /// (`None` when the server did not send one).
+    uploaded: &'a BTreeMap<String, Option<String>>,
 }
 
 struct Endpoints {
@@ -516,10 +520,13 @@ impl Engine {
         let mut processed = 0u32;
         // Directories whose remote content this run changed.
         let mut refresh: BTreeSet<String> = BTreeSet::new();
-        let mut uploaded: BTreeSet<String> = BTreeSet::new();
+        let mut uploaded: BTreeMap<String, Option<String>> = BTreeMap::new();
         let mut download_jobs: Vec<&Action> = Vec::new();
         let mut upload_jobs: Vec<&Action> = Vec::new();
         let mut deletions = LocalDeletions::default();
+        // A download skipped its target because the file changed here during
+        // the run: the next run resolves it as a conflict.
+        let local_changed = std::sync::atomic::AtomicBool::new(false);
 
         for action in &plan {
             if cancel.is_cancelled() {
@@ -595,7 +602,8 @@ impl Engine {
             let next = std::sync::atomic::AtomicUsize::new(0);
             let done = std::sync::atomic::AtomicU32::new(0);
             let failures = std::sync::Mutex::new(Vec::<String>::new());
-            let ok_paths = std::sync::Mutex::new(Vec::<String>::new());
+            let ok_paths =
+                std::sync::Mutex::new(Vec::<(String, crate::transfer::DownloadedMeta)>::new());
             let failed_paths = std::sync::Mutex::new(Vec::<(String, String, String)>::new());
             std::thread::scope(|scope| {
                 for _ in 0..workers {
@@ -607,11 +615,12 @@ impl Engine {
                         let Some(action) = download_jobs.get(index) else {
                             break;
                         };
-                        match self.run_download(&http, &endpoints, action, &rem, sink, cancel) {
-                            Ok(()) => {
+                        match self.run_download(&http, &endpoints, action, &loc, &rem, sink, cancel)
+                        {
+                            Ok(meta) => {
                                 done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                 if let Ok(mut paths) = ok_paths.lock() {
-                                    paths.push(action.rel().to_string());
+                                    paths.push((action.rel().to_string(), meta));
                                 }
                             }
                             Err(Error::Auth(m)) => {
@@ -621,6 +630,12 @@ impl Engine {
                                 break;
                             }
                             Err(Error::Cancelled) => break,
+                            // The file changed here while it was downloaded:
+                            // it is kept for the next run, which plans it as a
+                            // conflict. Nothing failed and nothing is skipped.
+                            Err(Error::LocalChanged(_)) => {
+                                local_changed.store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
                             Err(e) => {
                                 eprintln!("{} failed: {e}", action.rel());
                                 if let Ok(mut paths) = failed_paths.lock() {
@@ -640,9 +655,9 @@ impl Engine {
             });
             summary.downloaded += done.load(std::sync::atomic::Ordering::SeqCst);
             if let Ok(paths) = ok_paths.into_inner() {
-                for path in paths {
+                for (path, meta) in paths {
                     if let Some(entry) = rem.get(path.as_str()) {
-                        self.record_download(&db, entry)?;
+                        self.record_download(&db, entry, &meta)?;
                     }
                     let _ = db.clear_failure(&path);
                 }
@@ -676,7 +691,7 @@ impl Engine {
             let done = std::sync::atomic::AtomicU32::new(0);
             let failures = std::sync::Mutex::new(Vec::<String>::new());
             let dirs = std::sync::Mutex::new(BTreeSet::<String>::new());
-            let ok_paths = std::sync::Mutex::new(Vec::<String>::new());
+            let ok_paths = std::sync::Mutex::new(Vec::<(String, Option<String>)>::new());
             let failed_paths = std::sync::Mutex::new(Vec::<(String, String, String)>::new());
             std::thread::scope(|scope| {
                 for _ in 0..workers {
@@ -689,10 +704,10 @@ impl Engine {
                             break;
                         };
                         match self.run_upload(&http, &endpoints, action, &loc, &rem, sink, cancel) {
-                            Ok(dir) => {
+                            Ok((dir, etag)) => {
                                 done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                 if let Ok(mut paths) = ok_paths.lock() {
-                                    paths.push(action.rel().to_string());
+                                    paths.push((action.rel().to_string(), etag));
                                 }
                                 if let Ok(mut dirs) = dirs.lock() {
                                     dirs.insert(dir);
@@ -724,9 +739,9 @@ impl Engine {
             });
             summary.uploaded += done.load(std::sync::atomic::Ordering::SeqCst);
             if let Ok(paths) = ok_paths.into_inner() {
-                for path in paths {
+                for (path, etag) in paths {
                     let _ = db.clear_failure(&path);
-                    uploaded.insert(path);
+                    uploaded.insert(path, etag);
                 }
             }
             if let Ok(entries) = failed_paths.into_inner() {
@@ -776,7 +791,9 @@ impl Engine {
 
         // Not after a new failure: a deletion that cannot be applied would ask
         // for a run again and again. Skipped files do not repeat anything.
-        summary.another_sync_needed = (held_under_deletions || deletions.left_to_upload)
+        summary.another_sync_needed = (held_under_deletions
+            || deletions.left_to_upload
+            || local_changed.load(std::sync::atomic::Ordering::SeqCst))
             && summary.errors == blacklisted as u32;
         summary.exit = if summary.errors > 0 {
             ExitState::Failed
@@ -810,15 +827,17 @@ impl Engine {
         check_delete_guard(&self.cfg.delete_guard, &counted, local.len(), db.count()?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_download(
         &self,
         http: &HttpClient,
         ep: &Endpoints,
         action: &Action,
+        loc: &BTreeMap<&str, &LocalEntry>,
         rem: &BTreeMap<&str, &RemoteEntry>,
         sink: &dyn ProgressSink,
         cancel: &CancelToken,
-    ) -> Result<()> {
+    ) -> Result<crate::transfer::DownloadedMeta> {
         let Action::Download {
             rel,
             etag,
@@ -839,6 +858,7 @@ impl Engine {
         let url = self.url(ep, rel);
         let dest = self.local_path(rel);
         let total = rem.get(rel.as_str()).map(|r| r.size).unwrap_or(0);
+        let scanned = loc.get(rel.as_str()).map(|e| (e.size, e.mtime));
         crate::transfer::download(
             http,
             &url,
@@ -853,6 +873,7 @@ impl Engine {
             rel,
             self.cfg.multipart_threshold,
             self.cfg.multipart_streams,
+            scanned,
         )
     }
 
@@ -866,7 +887,7 @@ impl Engine {
         rem: &BTreeMap<&str, &RemoteEntry>,
         sink: &dyn ProgressSink,
         cancel: &CancelToken,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<String>)> {
         let Action::Upload { rel } = action else {
             return Err(Error::Config("not an upload action".into()));
         };
@@ -882,7 +903,7 @@ impl Engine {
         };
         let url = self.url(ep, rel);
         let path = self.local_path(rel);
-        crate::transfer::upload(
+        let etag = crate::transfer::upload(
             http,
             &path,
             &url,
@@ -897,7 +918,7 @@ impl Engine {
             sink,
             rel,
         )?;
-        Ok(parent_dir(rel))
+        Ok((parent_dir(rel), etag))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -952,7 +973,8 @@ impl Engine {
                 let url = self.url(ep, rel);
                 let dest = self.local_path(rel);
                 let total = rem.get(rel.as_str()).map(|r| r.size).unwrap_or(0);
-                crate::transfer::download(
+                let scanned = loc.get(rel.as_str()).map(|e| (e.size, e.mtime));
+                let meta = crate::transfer::download(
                     http,
                     &url,
                     &dest,
@@ -966,9 +988,10 @@ impl Engine {
                     rel,
                     self.cfg.multipart_threshold,
                     self.cfg.multipart_streams,
+                    scanned,
                 )?;
                 match rem.get(rel.as_str()) {
-                    Some(entry) => self.record_download(db, entry),
+                    Some(entry) => self.record_download(db, entry, &meta),
                     None => Ok(()),
                 }
             }
@@ -1072,7 +1095,7 @@ impl Engine {
                     std::fs::create_dir_all(&dest)?;
                     return Ok(());
                 }
-                crate::transfer::download(
+                let meta = crate::transfer::download(
                     http,
                     &url,
                     &dest,
@@ -1086,9 +1109,12 @@ impl Engine {
                     rel,
                     self.cfg.multipart_threshold,
                     self.cfg.multipart_streams,
+                    // The path was just vacated above: nothing may have
+                    // appeared there since.
+                    None,
                 )?;
                 match rem.get(rel.as_str()) {
-                    Some(entry) => self.record_download(db, entry),
+                    Some(entry) => self.record_download(db, entry, &meta),
                     None => Ok(()),
                 }
             }
@@ -1250,17 +1276,23 @@ impl Engine {
     }
 
     /// Journal a file that was just downloaded, with the ETag it was planned
-    /// from. If the server moved on meanwhile, the next run sees a newer ETag.
-    fn record_download(&self, db: &StateDb, remote: &RemoteEntry) -> Result<()> {
-        let meta = std::fs::symlink_metadata(self.local_path(&remote.path))?;
+    /// from and the size, date and inode read from disk right after the
+    /// download. If the server moved on meanwhile, the next run sees a newer
+    /// ETag.
+    fn record_download(
+        &self,
+        db: &StateDb,
+        remote: &RemoteEntry,
+        meta: &crate::transfer::DownloadedMeta,
+    ) -> Result<()> {
         db.upsert(&DbEntry {
             path: remote.path.clone(),
             is_dir: false,
-            size: meta.len(),
-            mtime: mtime_of_meta(&meta).unwrap_or(remote.mtime.unwrap_or(0)),
+            size: meta.size,
+            mtime: meta.mtime,
             etag: remote.etag.clone(),
             fileid: remote.fileid.clone(),
-            inode: inode_of_meta(Some(&meta)),
+            inode: meta.inode,
         })
     }
 
@@ -1338,7 +1370,7 @@ impl Engine {
             };
 
             for entry in &listing {
-                if entry.is_dir || !run.uploaded.contains(&entry.path) {
+                if entry.is_dir || !run.uploaded.contains_key(&entry.path) {
                     continue;
                 }
                 // The scanned size and mtime, not the current ones: an edit
@@ -1346,16 +1378,26 @@ impl Engine {
                 let Some(local) = run.local.get(entry.path.as_str()) else {
                     continue;
                 };
+                // Prefer the ETag the upload itself returned: the listing below
+                // may already show a newer version saved by someone else, and
+                // taking its ETag would record their version as ours (#413).
+                // Without one, only trust the listed ETag while the size still
+                // matches what we sent.
+                let etag = match run.uploaded.get(&entry.path).and_then(|e| e.clone()) {
+                    Some(uploaded) if !uploaded.is_empty() => uploaded,
+                    _ if entry.size == local.size => entry.etag.clone(),
+                    _ => continue,
+                };
                 db.upsert(&DbEntry {
                     path: entry.path.clone(),
                     is_dir: false,
                     size: local.size,
                     mtime: local.mtime,
-                    etag: entry.etag.clone(),
+                    etag: etag.clone(),
                     fileid: entry.fileid.clone(),
                     inode: local.inode,
                 })?;
-                journal.insert(entry.path.clone(), (false, entry.etag.clone()));
+                journal.insert(entry.path.clone(), (false, etag));
             }
 
             let settled = !etag.is_empty()
@@ -1675,19 +1717,6 @@ fn mtime_of_meta(meta: &std::fs::Metadata) -> Option<i64> {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
-}
-
-fn inode_of_meta(meta: Option<&std::fs::Metadata>) -> u64 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        meta.map(|m| m.ino()).unwrap_or(0)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        0
-    }
 }
 
 /// Names the remote folder a journal describes: provider, server, user, space

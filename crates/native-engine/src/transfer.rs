@@ -62,6 +62,14 @@ impl<'a> ProgressReporter<'a> {
     }
 }
 
+/// What a finished download left on disk, read before the rename so a later
+/// move or deletion cannot make the journal record the wrong thing.
+pub struct DownloadedMeta {
+    pub size: u64,
+    pub mtime: i64,
+    pub inode: u64,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn download(
     client: &HttpClient,
@@ -77,7 +85,11 @@ pub fn download(
     path: &str,
     multipart_threshold: u64,
     multipart_streams: u32,
-) -> Result<()> {
+    // What the local scan saw at `dest`: `Some((size, mtime))` when the file
+    // existed, `None` when it did not. The download is only renamed over it
+    // while it still matches, so an edit made during the run is kept.
+    scanned: Option<(u64, i64)>,
+) -> Result<DownloadedMeta> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -118,15 +130,30 @@ pub fn download(
                     }
                 }
                 set_mtime(&tmp, mtime)?;
-                if std::fs::rename(&tmp, dest).is_err() {
-                    let _ = std::fs::remove_file(dest);
-                    std::fs::rename(&tmp, dest)?;
+                // The plan came from the scan at the start of the run. Refuse
+                // to replace a file that changed on disk since: the next run
+                // resolves it as a conflict instead of losing the edit.
+                if !dest_unchanged(dest, scanned) {
+                    discard_part(&tmp);
+                    return Err(Error::LocalChanged(
+                        "changed on disk since it was scanned".into(),
+                    ));
                 }
+                // Read what the download wrote before the rename, so a later
+                // move or deletion cannot make the journal read stale or
+                // missing metadata.
+                let meta = std::fs::symlink_metadata(&tmp)?;
+                let downloaded = DownloadedMeta {
+                    size: meta.len(),
+                    mtime: mtime_of(&meta),
+                    inode: inode_of(&meta),
+                };
+                replace_file(&tmp, dest)?;
                 // The download is finished: the range bookkeeping is stale
                 // and, left behind, it would upload as a stray file (#272).
                 let _ = std::fs::remove_file(ranges_sidecar(&tmp));
                 let _ = std::fs::remove_file(version_sidecar(&tmp));
-                return Ok(());
+                return Ok(downloaded);
             }
             Err(e) => {
                 // The bytes that arrived are good: the next attempt, in this
@@ -353,7 +380,7 @@ pub fn upload(
     cancel: &CancelToken,
     sink: &dyn ProgressSink,
     path: &str,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let size = std::fs::metadata(local)?.len();
     let mut reporter = ProgressReporter::new(sink, "upload", path, size);
     if size >= threshold {
@@ -399,9 +426,9 @@ pub fn upload(
                 None
             };
             match client.put_file(dest_url, local, Some(mtime), cs.as_deref(), create) {
-                Ok(_) => {
+                Ok(etag) => {
                     reporter.finish();
-                    return Ok(());
+                    return Ok(etag);
                 }
                 Err(e) => {
                     let retry = retryable(&e);
@@ -470,6 +497,50 @@ fn temp_path(dest: &Path) -> PathBuf {
     let mut name = dest.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
     dest.with_file_name(name)
+}
+
+/// Whether the file at `dest` is still the one the run scanned, so renaming
+/// the download over it cannot take an edit made since. `scanned` is the size
+/// and date the local scan saw, or `None` when there was no file at scan time.
+fn dest_unchanged(dest: &Path, scanned: Option<(u64, i64)>) -> bool {
+    let meta = match std::fs::symlink_metadata(dest) {
+        Ok(meta) => meta,
+        // Gone now: fine only when there was nothing to begin with.
+        Err(_) => return scanned.is_none(),
+    };
+    match scanned {
+        // Something exists where the scan saw nothing.
+        None => false,
+        Some((size, mtime)) => meta.is_file() && meta.len() == size && mtime_of(&meta) == mtime,
+    }
+}
+
+/// Move the finished download over `dest` without ever deleting `dest` first:
+/// if the second attempt fails too, the copy that was there must survive.
+fn replace_file(tmp: &Path, dest: &Path) -> Result<()> {
+    if std::fs::rename(tmp, dest).is_err() {
+        std::fs::rename(tmp, dest)?;
+    }
+    Ok(())
+}
+
+fn mtime_of(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(unix)]
+fn inode_of(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.ino()
+}
+
+#[cfg(not(unix))]
+fn inode_of(_meta: &std::fs::Metadata) -> u64 {
+    0
 }
 
 #[cfg(unix)]
@@ -547,7 +618,7 @@ fn chunked_v2(
     max_retries: u32,
     cancel: &CancelToken,
     reporter: &mut ProgressReporter,
-) -> Result<()> {
+) -> Result<Option<String>> {
     // A deterministic id keeps the same server-side upload folder across
     // attempts, so a retry can skip the chunks that already landed instead of
     // starting over.
@@ -628,6 +699,7 @@ fn chunked_v2(
         ],
         None,
     )?;
+    let etag = crate::http::response_etag(&moved);
     let status = moved.status().as_u16();
     if !(200..=299).contains(&status) {
         // Without this check a failed MOVE reported a successful upload and
@@ -639,7 +711,7 @@ fn chunked_v2(
         });
     }
     reporter.finish();
-    Ok(())
+    Ok(etag)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -652,7 +724,7 @@ fn tus(
     max_retries: u32,
     cancel: &CancelToken,
     reporter: &mut ProgressReporter,
-) -> Result<()> {
+) -> Result<Option<String>> {
     // The destination URL is percent-encoded, but reva uses the decoded value
     // in Upload-Metadata as the file path inside the space (#420).
     let rel = crate::http::percent_decode(
@@ -774,6 +846,7 @@ fn tus(
         }
         let mut buf = vec![0u8; TUS_CHUNK as usize];
         let mut failed = None;
+        let mut etag: Option<String> = None;
         while offset < size {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -807,6 +880,7 @@ fn tus(
                 Ok(r) if (200..=299).contains(&r.status().as_u16()) => {
                     offset += read as u64;
                     reporter.add(read as u64);
+                    etag = crate::http::response_etag(&r);
                 }
                 Ok(r) => {
                     let status = r.status().as_u16();
@@ -828,7 +902,7 @@ fn tus(
         }
         if failed.is_none() && offset >= size {
             reporter.finish();
-            return Ok(());
+            return Ok(etag);
         }
         last = failed;
         if attempt == max_retries {
@@ -909,6 +983,22 @@ mod tests {
             absolute("https://h:9200/dav/spaces/x", "https://o/p"),
             "https://o/p"
         );
+    }
+
+    #[test]
+    fn a_failed_rename_never_deletes_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("a.txt");
+        // A directory at the destination makes every rename fail.
+        std::fs::create_dir(&dest).unwrap();
+        let tmp = dir.path().join("a.txt.part");
+        std::fs::write(&tmp, b"new").unwrap();
+
+        let result = replace_file(&tmp, &dest);
+
+        assert!(result.is_err(), "the rename onto a directory must fail");
+        assert!(dest.is_dir(), "the destination must survive the failure");
+        assert!(tmp.exists(), "the downloaded part must survive too");
     }
 }
 
