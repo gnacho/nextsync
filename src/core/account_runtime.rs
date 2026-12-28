@@ -670,20 +670,26 @@ pub struct ActivitySink {
 
 /// One activity-log line for a finished run: a human readable account label
 /// (`login@host`) and the folder's local path instead of the internal SHA-256
-/// ids, so the Recent tab rows read naturally (issue #33).
+/// ids, so the Recent tab rows read naturally (issue #33). A failed run also
+/// carries the engine's error text so the log names the cause (issue #373).
 pub fn activity_line(
     login_name: &str,
     server_url: &str,
     local_root: &str,
-    outcome: &crate::core::scheduler::SyncOutcome,
+    result: &crate::core::scheduler::SyncResult,
 ) -> String {
-    format!(
+    let mut line = format!(
         "{}@{} · {}: {}",
         login_name,
         crate::util::url::server_host(server_url),
         local_root,
-        outcome_log_line(outcome)
-    )
+        outcome_log_line(&result.outcome)
+    );
+    if let Some(error) = &result.error {
+        line.push(' ');
+        line.push_str(error);
+    }
+    line
 }
 
 impl AccountRuntime {
@@ -805,19 +811,19 @@ impl AccountRuntime {
         let activity = activity.clone();
         runtime
             .scheduler()
-            .set_on_completed(Some(Box::new(move |outcome| {
+            .set_on_completed(Some(Box::new(move |result| {
                 activity.logger.append(&activity_line(
                     &login_name,
                     &server_url,
                     &folder_path,
-                    outcome,
+                    result,
                 ));
                 if let Some(notifier) = activity.notifier.as_ref() {
                     crate::core::notifications::notify_for_outcome(
                         notifier,
                         activity.notifications_enabled,
                         &folder_path,
-                        outcome,
+                        &result.outcome,
                     );
                 }
             })));
@@ -1500,7 +1506,7 @@ mod tests {
         fn start(
             &mut self,
             _reasons: &[Trigger],
-            _on_finished: Box<dyn FnOnce(crate::core::scheduler::SyncOutcome, u64) + 'static>,
+            _on_finished: Box<dyn FnOnce(crate::core::scheduler::SyncResult) + 'static>,
         ) {
         }
 
@@ -2551,7 +2557,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct Engines(Rc<RefCell<EnginesState>>);
 
-    type EngineEnd = Box<dyn FnOnce(crate::core::scheduler::SyncOutcome, u64)>;
+    type EngineEnd = Box<dyn FnOnce(crate::core::scheduler::SyncResult)>;
 
     #[derive(Default)]
     struct EnginesState {
@@ -2570,7 +2576,13 @@ mod tests {
             let index = state.alive.iter().position(|(id, _)| id == name);
             let (_, on_finished) = state.alive.remove(index.expect("engine alive"));
             drop(state);
-            on_finished(crate::core::scheduler::SyncOutcome::Failed, 0);
+            // Success: these tests exercise permit turn-passing, not the
+            // failure retry, so a clean end must not queue a self-retry (#373).
+            on_finished(crate::core::scheduler::SyncResult {
+                outcome: crate::core::scheduler::SyncOutcome::Success,
+                deleted_local: 0,
+                error: None,
+            });
         }
     }
 
@@ -2912,13 +2924,16 @@ mod tests {
 
     #[test]
     fn activity_line_uses_readable_account_and_folder_identifiers() {
-        use crate::core::scheduler::SyncOutcome;
+        use crate::core::scheduler::{SyncOutcome, SyncResult};
         crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
         let line = activity_line(
             "alice",
             "https://cloud.example.com/",
             "/home/alice/Nextcloud",
-            &SyncOutcome::Success,
+            &SyncResult {
+                outcome: SyncOutcome::Success,
+                ..SyncResult::default()
+            },
         );
         assert_eq!(
             line,
@@ -2927,6 +2942,29 @@ mod tests {
         assert!(
             !line.contains("  "),
             "single spaces only, no double separator"
+        );
+        crate::util::i18n::reset_locale();
+    }
+
+    /// Issue #373: a failed run's activity line names the cause instead of the
+    /// generic "view the log".
+    #[test]
+    fn activity_line_includes_the_failure_reason() {
+        use crate::core::scheduler::{SyncOutcome, SyncResult};
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let line = activity_line(
+            "alice",
+            "https://cloud.example.com/",
+            "/home/alice/Nextcloud",
+            &SyncResult {
+                outcome: SyncOutcome::Failed,
+                error: Some("safety abort: mass delete".to_string()),
+                ..SyncResult::default()
+            },
+        );
+        assert_eq!(
+            line,
+            "alice@cloud.example.com · /home/alice/Nextcloud: Synchronization failed — view the log safety abort: mass delete"
         );
         crate::util::i18n::reset_locale();
     }
