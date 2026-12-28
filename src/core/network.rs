@@ -13,7 +13,6 @@
 //! [`Trigger::NetworkRestored`]: crate::core::triggers::Trigger::NetworkRestored
 
 use std::cell::RefCell;
-use std::ffi::OsStr;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -45,66 +44,155 @@ pub trait NetworkProbe {
     fn unsubscribe(&self, id: u64);
 }
 
-/// Parse `nmcli -t -f IN-USE,SSID dev wifi` output into the active SSID.
-/// Lines look like `*:HomeNet` / ` :Other`; only the `*` row matters. Terse
-/// mode writes `:` and `\` inside a value as `\:` and `\\`.
-pub fn parse_active_ssid(output: &str) -> Option<String> {
-    output.lines().find_map(|line| {
-        let (used, ssid) = line.split_once(':')?;
-        let ssid = unescape_terse(ssid.trim());
-        (used == "*" && !ssid.is_empty()).then_some(ssid)
-    })
-}
+/// NetworkManager D-Bus service, object and interfaces used to read the
+/// active Wi-Fi name (issue #435). Reading over D-Bus works inside the
+/// Flatpak sandbox once the manifest grants `--system-talk-name`, unlike
+/// spawning `nmcli`, which is not present in the runtime.
+const NM_BUS_NAME: &str = "org.freedesktop.NetworkManager";
+const NM_OBJECT_PATH: &str = "/org/freedesktop/NetworkManager";
+const NM_INTERFACE: &str = "org.freedesktop.NetworkManager";
+const NM_DEVICE_INTERFACE: &str = "org.freedesktop.NetworkManager.Device";
+const NM_WIRELESS_INTERFACE: &str = "org.freedesktop.NetworkManager.Device.Wireless";
+const NM_ACCESS_POINT_INTERFACE: &str = "org.freedesktop.NetworkManager.AccessPoint";
+const DBUS_PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
 
-fn unescape_terse(value: &str) -> String {
-    let mut chars = value.chars();
-    let mut plain = String::with_capacity(value.len());
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => plain.extend(chars.next()),
-            c => plain.push(c),
-        }
-    }
-    plain
-}
+/// `NMDeviceType` value for a Wi-Fi (802.11) device.
+const NM_DEVICE_TYPE_WIFI: u32 = 2;
 
-/// The list NetworkManager already has: a rescan can take seconds.
-const SSID_COMMAND: [&str; 9] = [
-    "nmcli",
-    "-t",
-    "-f",
-    "IN-USE,SSID",
-    "dev",
-    "wifi",
-    "list",
-    "--rescan",
-    "no",
-];
+/// The object path NetworkManager uses for "no such object".
+const NO_OBJECT: &str = "/";
 
-/// Longest wait for `nmcli`, which normally answers well within a second.
+/// Longest wait for the NetworkManager query, which normally answers in well
+/// under a second.
 const SSID_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn spawn_lookup(command: &[&str]) -> Option<gio::Subprocess> {
-    let argv: Vec<&OsStr> = command.iter().map(OsStr::new).collect();
-    let flags = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE;
-    gio::Subprocess::newv(&argv, flags).ok()
+/// Decode the raw SSID bytes NetworkManager reports into a name. SSIDs are
+/// arbitrary bytes, so a hidden or non-UTF-8 network has no usable name.
+fn decode_ssid(bytes: &[u8]) -> Option<String> {
+    let name = String::from_utf8(bytes.to_vec()).ok()?;
+    (!name.is_empty()).then_some(name)
 }
 
-/// Read the network name from a running lookup, killing it after `timeout`.
-async fn read_ssid(process: gio::Subprocess, timeout: Duration) -> Option<String> {
-    match glib::future_with_timeout(timeout, process.communicate_future(None)).await {
-        Ok(output) => parse_active_ssid(&String::from_utf8_lossy(&output.ok()?.0?)),
-        Err(_) => {
-            // GLib reaps the child by itself, so this leaves no zombie.
-            process.force_exit();
-            None
-        }
-    }
+/// Whether `object` is a real D-Bus object path (not the `/` placeholder).
+fn is_object(object: &str) -> bool {
+    object != NO_OBJECT
+}
+
+/// Snapshot of one device as reported by NetworkManager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeviceState {
+    device_type: u32,
+    active_connection: String,
+    active_access_point: String,
+}
+
+/// Access point of the first Wi-Fi device with an active connection, or
+/// `None` when no Wi-Fi device is connected.
+fn active_access_point(devices: &[DeviceState]) -> Option<&str> {
+    devices
+        .iter()
+        .find(|device| {
+            device.device_type == NM_DEVICE_TYPE_WIFI
+                && is_object(&device.active_connection)
+                && is_object(&device.active_access_point)
+        })
+        .map(|device| device.active_access_point.as_str())
+}
+
+/// Read one NetworkManager property over D-Bus as `T`, or `None` on any
+/// error. The reply is a `(v)` tuple: a single variant holding the value.
+async fn read_property<T: FromVariant>(
+    connection: &gio::DBusConnection,
+    interface: &str,
+    path: &str,
+    property: &str,
+) -> Option<T> {
+    let reply = connection
+        .call_future(
+            Some(NM_BUS_NAME),
+            path,
+            DBUS_PROPERTIES_INTERFACE,
+            "Get",
+            Some(&(interface, property).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            SSID_LOOKUP_TIMEOUT.as_millis() as i32,
+        )
+        .await
+        .ok()?;
+    reply.try_child_value(0)?.as_variant()?.get()
 }
 
 /// Ask NetworkManager for the active Wi-Fi network without blocking a thread.
 async fn query_active_ssid() -> Option<String> {
-    read_ssid(spawn_lookup(&SSID_COMMAND)?, SSID_LOOKUP_TIMEOUT).await
+    glib::future_with_timeout(SSID_LOOKUP_TIMEOUT, query_active_ssid_inner())
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The actual D-Bus walk: list devices, pick the active Wi-Fi device, and
+/// read its access point SSID.
+async fn query_active_ssid_inner() -> Option<String> {
+    let connection = gio::bus_get_future(gio::BusType::System).await.ok()?;
+
+    let reply = connection
+        .call_future(
+            Some(NM_BUS_NAME),
+            NM_OBJECT_PATH,
+            NM_INTERFACE,
+            "GetDevices",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            SSID_LOOKUP_TIMEOUT.as_millis() as i32,
+        )
+        .await
+        .ok()?;
+    let device_paths: Vec<String> = reply.try_child_value(0)?.get()?;
+
+    let mut devices = Vec::with_capacity(device_paths.len());
+    for path in device_paths {
+        // A device can disappear mid-query (unplugged, deactivated); skip it
+        // instead of losing the name of the active network.
+        let Some(device_type) =
+            read_property::<u32>(&connection, NM_DEVICE_INTERFACE, &path, "DeviceType").await
+        else {
+            continue;
+        };
+        let Some(active_connection) =
+            read_property::<String>(&connection, NM_DEVICE_INTERFACE, &path, "ActiveConnection")
+                .await
+        else {
+            continue;
+        };
+        let active_access_point = if device_type == NM_DEVICE_TYPE_WIFI {
+            let Some(access_point) = read_property::<String>(
+                &connection,
+                NM_WIRELESS_INTERFACE,
+                &path,
+                "ActiveAccessPoint",
+            )
+            .await
+            else {
+                continue;
+            };
+            access_point
+        } else {
+            NO_OBJECT.to_owned()
+        };
+        devices.push(DeviceState {
+            device_type,
+            active_connection,
+            active_access_point,
+        });
+    }
+
+    let access_point = active_access_point(&devices)?;
+    let ssid =
+        read_property::<Vec<u8>>(&connection, NM_ACCESS_POINT_INTERFACE, access_point, "Ssid")
+            .await?;
+    decode_ssid(&ssid)
 }
 
 /// Parse the raw `network.allowed_ssids` config value (comma separated).
@@ -152,7 +240,8 @@ impl NetworkProbe for GioNetworkProbe {
 
     fn wifi_ssid(&self) -> Option<String> {
         // GLib exposes availability and metering but not the network name;
-        // NetworkManager is the source of truth on Linux desktops.
+        // NetworkManager is the source of truth on Linux desktops, read over
+        // D-Bus so it also works from the Flatpak sandbox.
         glib::MainContext::new().block_on(query_active_ssid())
     }
 
@@ -396,26 +485,57 @@ mod tests {
     }
 
     #[test]
-    fn parse_active_ssid_finds_the_in_use_row() {
-        assert_eq!(
-            parse_active_ssid(" :CoffeeShop\n*:HomeNet\n :Other\n"),
-            Some("HomeNet".to_owned())
-        );
-        assert_eq!(parse_active_ssid(" :CoffeeShop\n :Other\n"), None);
-        assert_eq!(parse_active_ssid("*:\n"), None);
-        assert_eq!(parse_active_ssid(""), None);
+    fn decode_ssid_turns_bytes_into_the_network_name() {
+        assert_eq!(decode_ssid(b"HomeNet"), Some("HomeNet".to_owned()));
+        // The name is arbitrary bytes, so characters the old nmcli parser had
+        // to unescape come through untouched.
+        assert_eq!(decode_ssid(b"Home:5G"), Some("Home:5G".to_owned()));
     }
 
     #[test]
-    fn parse_active_ssid_undoes_the_terse_escaping() {
-        assert_eq!(
-            parse_active_ssid("*:Home\\:5G\n"),
-            Some("Home:5G".to_owned())
-        );
-        assert_eq!(
-            parse_active_ssid("*:back\\\\slash\n"),
-            Some("back\\slash".to_owned())
-        );
+    fn decode_ssid_rejects_empty_and_non_utf8() {
+        assert_eq!(decode_ssid(b""), None);
+        assert_eq!(decode_ssid(b"\xff\xfe"), None);
+    }
+
+    #[test]
+    fn active_access_point_prefers_the_connected_wifi_device() {
+        let devices = vec![
+            DeviceState {
+                device_type: 1,
+                active_connection: "/ac/eth".to_owned(),
+                active_access_point: "/ap/eth".to_owned(),
+            },
+            DeviceState {
+                device_type: NM_DEVICE_TYPE_WIFI,
+                active_connection: NO_OBJECT.to_owned(),
+                active_access_point: "/ap/1".to_owned(),
+            },
+            DeviceState {
+                device_type: NM_DEVICE_TYPE_WIFI,
+                active_connection: "/ac/wifi".to_owned(),
+                active_access_point: "/ap/2".to_owned(),
+            },
+        ];
+        assert_eq!(active_access_point(&devices), Some("/ap/2"));
+    }
+
+    #[test]
+    fn active_access_point_is_none_without_a_connected_wifi_device() {
+        let devices = vec![
+            DeviceState {
+                device_type: NM_DEVICE_TYPE_WIFI,
+                active_connection: NO_OBJECT.to_owned(),
+                active_access_point: "/ap/1".to_owned(),
+            },
+            DeviceState {
+                device_type: NM_DEVICE_TYPE_WIFI,
+                active_connection: "/ac/wifi".to_owned(),
+                active_access_point: NO_OBJECT.to_owned(),
+            },
+        ];
+        assert_eq!(active_access_point(&devices), None);
+        assert_eq!(active_access_point(&[]), None);
     }
 
     #[test]
@@ -426,25 +546,5 @@ mod tests {
         );
         assert!(parse_allowed_ssids("").is_empty());
         assert!(parse_allowed_ssids(" , ").is_empty());
-    }
-
-    fn read(command: &[&str], timeout: Duration) -> (gio::Subprocess, Option<String>) {
-        let process = spawn_lookup(command).unwrap();
-        let ssid = glib::MainContext::new().block_on(read_ssid(process.clone(), timeout));
-        process.wait(gio::Cancellable::NONE).unwrap();
-        (process, ssid)
-    }
-
-    #[test]
-    fn a_lookup_reads_the_name_from_the_command_output() {
-        let (_, ssid) = read(&["printf", " :Other\n*:HomeNet\n"], Duration::from_secs(60));
-        assert_eq!(ssid.as_deref(), Some("HomeNet"));
-    }
-
-    #[test]
-    fn a_lookup_that_hangs_is_killed_and_has_no_name() {
-        let (process, ssid) = read(&["sleep", "20"], Duration::from_millis(50));
-        assert_eq!(ssid, None);
-        assert!(process.has_signaled(), "the command was left running");
     }
 }

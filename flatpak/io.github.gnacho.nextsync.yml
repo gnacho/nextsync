@@ -19,6 +19,10 @@ finish-args:
   # Desktop notifications and the StatusNotifier tray item.
   - --talk-name=org.freedesktop.Notifications
   - --talk-name=org.kde.StatusNotifierWatcher
+  # NetworkManager (active Wi-Fi name) and login1 (resume from suspend) live
+  # on the system bus; talk to just these two names.
+  - --system-talk-name=org.freedesktop.NetworkManager
+  - --system-talk-name=org.freedesktop.login1
 
 modules:
   - name: nextsync
