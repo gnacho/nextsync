@@ -153,19 +153,31 @@ async fn query_active_ssid_inner() -> Option<String> {
 
     let mut devices = Vec::with_capacity(device_paths.len());
     for path in device_paths {
-        let device_type =
-            read_property::<u32>(&connection, NM_DEVICE_INTERFACE, &path, "DeviceType").await?;
-        let active_connection =
+        // A device can disappear mid-query (unplugged, deactivated); skip it
+        // instead of losing the name of the active network.
+        let Some(device_type) =
+            read_property::<u32>(&connection, NM_DEVICE_INTERFACE, &path, "DeviceType").await
+        else {
+            continue;
+        };
+        let Some(active_connection) =
             read_property::<String>(&connection, NM_DEVICE_INTERFACE, &path, "ActiveConnection")
-                .await?;
+                .await
+        else {
+            continue;
+        };
         let active_access_point = if device_type == NM_DEVICE_TYPE_WIFI {
-            read_property::<String>(
+            let Some(access_point) = read_property::<String>(
                 &connection,
                 NM_WIRELESS_INTERFACE,
                 &path,
                 "ActiveAccessPoint",
             )
-            .await?
+            .await
+            else {
+                continue;
+            };
+            access_point
         } else {
             NO_OBJECT.to_owned()
         };
