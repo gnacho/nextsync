@@ -49,6 +49,16 @@ pub const KEYRING_WATCH_INTERVAL_MS: u64 = 60_000;
 /// server-unreachable (issue #179). Kept short so recovery is noticed quickly
 /// without hammering the network.
 pub const SERVER_PROBE_INTERVAL_MS: u64 = 30_000;
+/// Issue #373: minimum delay (s) before a failed sync retries on its own. The
+/// backoff table starts at 0 for the first two failures (fine when external
+/// triggers queue work), but a self-retry must wait so a permanent failure
+/// does not spin on the 4s cooldown.
+pub const FAILURE_RETRY_MIN_SECONDS: u64 = 10;
+/// Issue #373: budget of automatic self-retries after a failed sync before the
+/// folder parks in the error state. A permanent failure (the deletion guard, a
+/// full disk) must not rescan and notify every minute; a transient one
+/// recovers within this budget.
+pub const FAILURE_RETRY_MAX: u32 = 5;
 
 /// Return the delay (seconds) before the next run after `consecutive`
 /// failing syncs, mirroring the official client's `scheduleFolder` backoff
@@ -80,9 +90,10 @@ enum StartAttempt {
 }
 
 /// How a finished reconciliation turned out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SyncOutcome {
     /// Synchronization completed without conflicts.
+    #[default]
     Success,
     /// Synchronization completed but produced conflicted copies.
     Conflict,
@@ -102,16 +113,25 @@ pub enum SyncOutcome {
     NetworkError,
 }
 
+/// What one finished reconciliation produced.
+#[derive(Debug, Clone, Default)]
+pub struct SyncResult {
+    /// How the run ended.
+    pub outcome: SyncOutcome,
+    /// Local deletions the run applied. A failed run returns no summary, so
+    /// this is the only signal the deletion guard can use (issue #276).
+    pub deleted_local: u64,
+    /// Engine error text for a failed run; `None` for a clean end. Surfaced
+    /// in the activity log so a failure names its cause (issue #373).
+    pub error: Option<String>,
+}
+
 /// Executes a reconciliation. Production uses the native engine runner.
 pub trait SyncRunner {
     /// Begin a reconciliation for the given reasons. `on_finished` must be
     /// invoked exactly once when the run ends, and never synchronously from
     /// inside `start`.
-    fn start(
-        &mut self,
-        reasons: &[Trigger],
-        on_finished: Box<dyn FnOnce(SyncOutcome, u64) + 'static>,
-    );
+    fn start(&mut self, reasons: &[Trigger], on_finished: Box<dyn FnOnce(SyncResult) + 'static>);
 
     /// Apply fresh synchronization settings to runs started after this call.
     fn update_sync_config(&mut self, _sync: &SyncConfig) {}
@@ -168,8 +188,8 @@ pub struct Scheduler {
     inner: Rc<RefCell<SchedulerInner>>,
 }
 
-/// Callback invoked once per finished run with its outcome.
-type CompletedCallback = Box<dyn Fn(&SyncOutcome) + 'static>;
+/// Callback invoked once per finished run with its result.
+type CompletedCallback = Box<dyn Fn(&SyncResult) + 'static>;
 
 /// Callback fired when the deletion guard raises (`true`) or clears (`false`)
 /// a review, carrying the alert when raised. See `Scheduler::set_on_delete_review`.
@@ -229,6 +249,11 @@ struct SchedulerInner {
     /// not-yet-synchronized idle state (issue #59): "Synchronized" is only
     /// truthful after a real successful run.
     ever_synced: bool,
+    /// The last finished outcome when it is one the idle row must keep
+    /// surfacing (a failure or a conflict), cleared on success (issue #373).
+    /// Without it, a failed or conflicted run flips back to IdleOk or
+    /// IdleNotSynced when the cooldown ends with an empty queue.
+    last_outcome: Option<SyncOutcome>,
     /// Canonical local root this scheduler reconciles (issue #35): drives
     /// the overlap-aware permit acquisition.
     local_root: Option<std::path::PathBuf>,
@@ -304,6 +329,7 @@ impl Scheduler {
             clear_requested: false,
             delete_bypass_once: false,
             ever_synced: false,
+            last_outcome: None,
             local_root: None,
             skip_metered: true,
             metered: false,
@@ -702,6 +728,13 @@ impl SchedulerInner {
         } else if trigger == Trigger::LocalInotify {
             self.schedule_debounce();
         } else {
+            // Issue #373: a manual sync overrides a pending backoff/wait timer,
+            // so "Sync Now" runs immediately instead of waiting out the delay
+            // (the timer occupies `start_source` and `schedule_start` would
+            // otherwise bail out).
+            if trigger == Trigger::Manual {
+                self.cancel_start_source();
+            }
             self.schedule_start();
         }
     }
@@ -818,11 +851,15 @@ impl SchedulerInner {
         self.start_source = Some(id);
     }
 
-    /// Seconds to wait before re-running after repeated failures (issue
-    /// #184), mirroring the official client's delay from
-    /// `consecutiveFailingSyncs`. Zero means no backoff (schedule now).
-    fn failure_backoff(&self) -> u64 {
-        failure_backoff_seconds(self.consecutive_failing_syncs)
+    /// Seconds to wait before re-running after the cooldown. Zero means
+    /// schedule now. A folder with recent failures applies a minimum wait
+    /// (issue #373): the backoff table starts at 0 for the first two failures,
+    /// but a self-retry must not re-run on the 4s cooldown alone.
+    fn failure_retry_delay(&self) -> u64 {
+        if self.consecutive_failing_syncs == 0 {
+            return 0;
+        }
+        FAILURE_RETRY_MIN_SECONDS.max(failure_backoff_seconds(self.consecutive_failing_syncs))
     }
 
     /// Re-arm `start` after `seconds`, using the same timeout source as the
@@ -846,6 +883,15 @@ impl SchedulerInner {
             }),
         );
         self.start_source = Some(id);
+    }
+
+    /// Cancel a pending start/backoff timer (issue #373). Used by a manual
+    /// request so "Sync Now" runs immediately instead of waiting out a backoff
+    /// delay that occupies `start_source`.
+    fn cancel_start_source(&mut self) {
+        if let Some(id) = self.start_source.take() {
+            self.source.borrow_mut().cancel(id);
+        }
     }
 
     fn start(&mut self) -> StartAttempt {
@@ -995,9 +1041,9 @@ impl SchedulerInner {
         let permit = self.permit.clone();
         self.runner.start(
             &reasons,
-            Box::new(move |outcome, deleted_local| {
+            Box::new(move |result| {
                 if let Some(inner) = weak.upgrade() {
-                    inner.borrow_mut().finished(outcome, deleted_local);
+                    inner.borrow_mut().finished(result);
                 }
                 if let Some(permit) = permit {
                     permit.release();
@@ -1007,10 +1053,12 @@ impl SchedulerInner {
         StartAttempt::Ran
     }
 
-    fn finished(&mut self, outcome: SyncOutcome, deleted_local: u64) {
+    fn finished(&mut self, result: SyncResult) {
         if self.stopped {
             return;
         }
+        let outcome = result.outcome;
+        let deleted_local = result.deleted_local;
         // `conflicted` marks a run that ended with conflicted copies: the row
         // carries the "review the log" message and the sync stays parked until
         // the user addresses the conflict (issue #165), instead of re-running
@@ -1023,6 +1071,7 @@ impl SchedulerInner {
                 self.server_unreachable = false;
                 self.consecutive_failing_syncs = 0;
                 self.ever_synced = true;
+                self.last_outcome = None;
                 self.set_idle_state();
                 (true, false)
             }
@@ -1033,6 +1082,7 @@ impl SchedulerInner {
                 self.server_unreachable = false;
                 self.consecutive_failing_syncs = 0;
                 self.ever_synced = true;
+                self.last_outcome = Some(SyncOutcome::Conflict);
                 self.state.set(
                     AppState::IdleOk,
                     t("Synchronized with conflicts — review the log"),
@@ -1083,6 +1133,7 @@ impl SchedulerInner {
             SyncOutcome::Failed => {
                 self.keyring_locked = false;
                 self.consecutive_failing_syncs += 1;
+                self.last_outcome = Some(SyncOutcome::Failed);
                 self.state
                     .set(AppState::Error, t("Synchronization failed — view the log"));
                 (true, false)
@@ -1130,7 +1181,7 @@ impl SchedulerInner {
             }
         }
         if let Some(callback) = &self.on_completed {
-            callback(&outcome);
+            callback(&result);
         }
         self.running = false;
         // The run is over: clear the shared run-active flag BEFORE the
@@ -1149,6 +1200,16 @@ impl SchedulerInner {
             // retry on their own cadence.
             self.queue.discard(Trigger::LocalInotify);
             self.state.set_progress(None);
+            // Issue #373: a failed run queues a self-retry so a transient
+            // failure (server hiccup, dropped connection) recovers without
+            // waiting for the next external trigger. The retry is budgeted: a
+            // permanent failure parks in the error state instead of rescanning
+            // and notifying forever.
+            if matches!(outcome, SyncOutcome::Failed)
+                && self.consecutive_failing_syncs <= FAILURE_RETRY_MAX
+            {
+                self.queue.add(Trigger::Retry);
+            }
             let weak = self.self_ref.clone();
             self.debounce().begin_cooldown(move || {
                 if let Some(inner) = weak.upgrade() {
@@ -1189,7 +1250,7 @@ impl SchedulerInner {
         // (schedule_start aborts on in_cooldown) and must start now
         // (issue #127).
         if !self.queue.is_empty() && self.online && !self.paused() {
-            let delay = self.failure_backoff();
+            let delay = self.failure_retry_delay();
             if delay == 0 {
                 self.schedule_start();
             } else {
@@ -1400,6 +1461,17 @@ impl SchedulerInner {
             self.state.set(
                 AppState::IdleManualOnly,
                 t("Automatic synchronization is off"),
+            );
+        } else if self.last_outcome == Some(SyncOutcome::Failed) {
+            // Issue #373: the last run failed; keep the error visible instead
+            // of painting the folder green (or "not synchronized yet") when
+            // the cooldown ends with an empty queue.
+            self.state
+                .set(AppState::Error, t("Synchronization failed — view the log"));
+        } else if self.last_outcome == Some(SyncOutcome::Conflict) {
+            self.state.set(
+                AppState::IdleOk,
+                t("Synchronized with conflicts — review the log"),
             );
         } else if !self.ever_synced {
             self.state
@@ -1688,13 +1760,13 @@ mod tests {
     struct FakeRunnerState {
         start_calls: usize,
         reasons: Vec<Vec<Trigger>>,
-        pending: Option<Box<dyn FnOnce(SyncOutcome, u64)>>,
+        pending: Option<Box<dyn FnOnce(SyncResult)>>,
         cancelled: bool,
         another_sync_needed: bool,
     }
 
     impl SyncRunner for FakeRunner {
-        fn start(&mut self, reasons: &[Trigger], on_finished: Box<dyn FnOnce(SyncOutcome, u64)>) {
+        fn start(&mut self, reasons: &[Trigger], on_finished: Box<dyn FnOnce(SyncResult)>) {
             let mut state = self.0.borrow_mut();
             state.start_calls += 1;
             state.reasons.push(reasons.to_vec());
@@ -1756,14 +1828,32 @@ mod tests {
 
     fn finish(runner: &FakeRunner, outcome: SyncOutcome) {
         let callback = runner.0.borrow_mut().pending.take().unwrap();
-        callback(outcome, 0);
+        callback(SyncResult {
+            outcome,
+            deleted_local: 0,
+            error: None,
+        });
     }
 
     /// Completes the pending run with a deletion count, covering a run that
     /// failed after applying local deletions (issue #276).
     fn finish_after_deleting(runner: &FakeRunner, outcome: SyncOutcome, deleted_local: u64) {
         let callback = runner.0.borrow_mut().pending.take().unwrap();
-        callback(outcome, deleted_local);
+        callback(SyncResult {
+            outcome,
+            deleted_local,
+            error: None,
+        });
+    }
+
+    /// Completes the pending run with an engine error text (issue #373).
+    fn finish_with_error(runner: &FakeRunner, outcome: SyncOutcome, error: &str) {
+        let callback = runner.0.borrow_mut().pending.take().unwrap();
+        callback(SyncResult {
+            outcome,
+            deleted_local: 0,
+            error: Some(error.to_owned()),
+        });
     }
 
     #[test]
@@ -1797,13 +1887,20 @@ mod tests {
         runner.0.borrow_mut().another_sync_needed = true;
         finish(&runner, SyncOutcome::Failed);
         run_idle(&source); // cooldown
-        run_idle(&source); // start
+        run_idle(&source); // start (the extra pass)
 
         assert_eq!(runner.0.borrow().start_calls, 2);
+        // The extra pass fails again with no further work left: the work-left
+        // mechanism does not loop, and the failure self-retry (issue #373) is
+        // queued instead of a third immediate run.
         finish(&runner, SyncOutcome::Failed);
-        run_idle(&source); // cooldown
-        assert_eq!(source.borrow().pending(), 0);
-        assert_eq!(runner.0.borrow().start_calls, 2);
+        run_idle(&source); // cooldown -> schedules the failure self-retry
+        assert_eq!(source.borrow().pending(), 1, "the self-retry is armed");
+        assert_eq!(
+            runner.0.borrow().start_calls,
+            2,
+            "the self-retry has not run"
+        );
     }
 
     #[test]
@@ -2512,6 +2609,148 @@ mod tests {
         assert_eq!(scheduler.state().snapshot().state, AppState::Error);
     }
 
+    /// Issue #373: a conflicted run must keep the "with conflicts" message once
+    /// the cooldown ends with an empty queue, instead of repainting IdleOk
+    /// "Synchronized".
+    #[test]
+    fn conflicted_folder_keeps_the_conflict_message_after_the_cooldown() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::Conflict);
+        run_idle(&source); // cooldown -> set_idle_state
+        assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
+        assert_eq!(
+            scheduler.state().snapshot().message,
+            "Synchronized with conflicts — review the log"
+        );
+    }
+
+    /// Issue #373: a failed run that exhausts its self-retry budget keeps the
+    /// error visible when the cooldown ends with an empty queue, instead of
+    /// flipping back to IdleOk (the folder synced before) or IdleNotSynced.
+    #[test]
+    fn failed_folder_that_exhausts_its_retries_stays_in_error() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        // A folder that synced once: the buggy idle state would repaint IdleOk.
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::Success);
+        run_idle(&source); // cooldown -> IdleOk
+
+        // Fail FAILURE_RETRY_MAX + 1 times. Each failure within the budget
+        // queues a self-retry; the last one exhausts it and parks.
+        scheduler.request(Trigger::Manual);
+        run_idle(&source); // start the first failure
+        for _ in 0..FAILURE_RETRY_MAX {
+            finish(&runner, SyncOutcome::Failed);
+            run_idle(&source); // cooldown -> schedules the retry
+            run_idle(&source); // retry timer -> start the next run
+        }
+        // The last run (consecutive = FAILURE_RETRY_MAX + 1) exhausts the
+        // budget, so its cooldown finishes into set_idle_state.
+        finish(&runner, SyncOutcome::Failed);
+        assert_eq!(scheduler.state().snapshot().state, AppState::Error);
+        run_idle(&source); // cooldown -> set_idle_state (must keep the error)
+        assert_eq!(
+            scheduler.state().snapshot().state,
+            AppState::Error,
+            "the error must survive the cooldown once the retries are exhausted"
+        );
+    }
+
+    /// Issue #373: a failed run queues a self-retry so a transient failure
+    /// recovers without waiting for the next external trigger. The retry is
+    /// armed with a minimum delay (not the 0s first-tier backoff).
+    #[test]
+    fn failed_sync_queues_a_self_retry() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::Failed);
+        assert_eq!(runner.0.borrow().start_calls, 1);
+        // The cooldown is armed, not a start: the retry waits for it.
+        run_idle(&source); // cooldown -> schedules the failure retry
+        assert!(
+            source.borrow().pending() >= 1,
+            "a failed run must queue a self-retry"
+        );
+        // Firing it re-enters the engine; a success then clears the failure.
+        run_idle(&source); // retry timer -> start
+        assert_eq!(runner.0.borrow().start_calls, 2);
+        finish(&runner, SyncOutcome::Success);
+        run_idle(&source); // cooldown
+        assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
+    }
+
+    /// Issue #373: a manual "Sync Now" overrides a pending failure backoff, so
+    /// it runs immediately instead of waiting out the delayed timer that
+    /// occupies `start_source`.
+    #[test]
+    fn manual_sync_overrides_a_pending_failure_backoff() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+        // Two failures settle and re-run; the third leaves a 10s backoff armed.
+        for _ in 0..2 {
+            finish(&runner, SyncOutcome::Failed);
+            run_idle(&source); // cooldown -> schedules the backoff retry
+            run_idle(&source); // retry timer -> start the next run
+        }
+        finish(&runner, SyncOutcome::Failed); // consecutive reaches 3
+        run_idle(&source); // cooldown -> schedule_after(10)
+        let backoff_id = source.borrow().only_id();
+        assert!(
+            source.borrow().has(backoff_id),
+            "the backoff timer is armed"
+        );
+
+        // A manual request cancels the backoff and starts immediately.
+        scheduler.request(Trigger::Manual);
+        assert!(
+            !source.borrow().has(backoff_id),
+            "the manual sync must cancel the pending backoff timer"
+        );
+        run_idle(&source); // the freshly scheduled start
+        assert_eq!(runner.0.borrow().start_calls, 4, "the manual sync ran now");
+    }
+
+    /// Issue #373: the engine error text travels with the result to the
+    /// completion callback, so the log can name the failure cause.
+    #[test]
+    fn on_completed_reports_the_error_text() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let source = fake_source();
+        let source_dyn: Rc<RefCell<dyn TimeoutSource>> = source.clone();
+        let runner = FakeRunner::default();
+        let completed = Rc::new(RefCell::new(Vec::new()));
+        let scheduler = Scheduler::new(
+            StateController::new(AppState::IdleOk),
+            auto_settings(),
+            Box::new(runner.clone()),
+            source_dyn,
+            None,
+            Some(Box::new({
+                let completed = Rc::clone(&completed);
+                move |result: &SyncResult| {
+                    completed
+                        .borrow_mut()
+                        .push((result.outcome, result.error.clone()))
+                }
+            })),
+        );
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+        finish_with_error(&runner, SyncOutcome::Failed, "safety abort: mass delete");
+        assert_eq!(
+            *completed.borrow(),
+            vec![(
+                SyncOutcome::Failed,
+                Some("safety abort: mass delete".to_string())
+            )]
+        );
+    }
+
     /// Issue #162: an unreachable server (transport failure) marks the folder
     /// Offline instead of Connected, and does not arm the credential gate or
     /// leave the account spinning. The scheduler keeps retrying on the next
@@ -2671,7 +2910,7 @@ mod tests {
             None,
             Some(Box::new({
                 let completed = Rc::clone(&completed);
-                move |outcome: &SyncOutcome| completed.borrow_mut().push(*outcome)
+                move |result: &SyncResult| completed.borrow_mut().push(result.outcome)
             })),
         );
         scheduler.request(Trigger::Manual);
@@ -2696,12 +2935,12 @@ mod tests {
             None,
             Some(Box::new({
                 let first = Rc::clone(&first);
-                move |outcome: &SyncOutcome| first.borrow_mut().push(*outcome)
+                move |result: &SyncResult| first.borrow_mut().push(result.outcome)
             })),
         );
         scheduler.set_on_completed(Some(Box::new({
             let second = Rc::clone(&second);
-            move |outcome: &SyncOutcome| second.borrow_mut().push(*outcome)
+            move |result: &SyncResult| second.borrow_mut().push(result.outcome)
         })));
         scheduler.request(Trigger::Manual);
         run_idle(&source);
@@ -3704,7 +3943,18 @@ mod tests {
             finish(&runner_failing, SyncOutcome::Failed);
             assert_eq!(failing.state().snapshot().state, AppState::Error);
             drain_live(&source_failing); // cooldown
-            assert_eq!(source_failing.borrow().pending(), 0, "no retry of its own");
+                                         // Issue #373: a failed run queues its own retry while the budget
+                                         // lasts, then parks (no timer) once it is exhausted.
+            let self_retry = if n <= FAILURE_RETRY_MAX as usize {
+                1
+            } else {
+                0
+            };
+            assert_eq!(
+                source_failing.borrow().pending(),
+                self_retry,
+                "the self-retry is armed only within the budget"
+            );
             drain_live(&source_other);
             assert_eq!(runner_other.0.borrow().start_calls, n);
             finish(&runner_other, SyncOutcome::Success);

@@ -3,7 +3,7 @@
 //! Runs the reconciliation in-process against the provider's WebDAV API; the
 //! app no longer shells out to an external sync binary.
 
-use crate::core::scheduler::{SyncOutcome, SyncRunner};
+use crate::core::scheduler::{SyncOutcome, SyncResult, SyncRunner};
 use crate::nextcloud::credentials::{CredentialLookup, CredentialSource, KeyringCredentialSource};
 use crate::nextcloud::sync_progress::SyncProgress;
 use crate::storage::config::{AccountConfig, ConfigStore, FolderConfig, NetworkConfig};
@@ -138,7 +138,7 @@ impl SyncRunner for NativeEngineRunner {
     fn start(
         &mut self,
         _reasons: &[crate::core::triggers::Trigger],
-        on_finished: Box<dyn FnOnce(SyncOutcome, u64) + 'static>,
+        on_finished: Box<dyn FnOnce(SyncResult) + 'static>,
     ) {
         // Two pairs on one local folder would copy the files of each remote
         // to the other. Read on every pass, so that removing one is enough
@@ -146,33 +146,62 @@ impl SyncRunner for NativeEngineRunner {
         if let Some(store) = &self.config_store {
             let refused = match store.is_configured_twice(&self.folder.local_root) {
                 Ok(false) => None,
-                Ok(true) => Some(SyncOutcome::ConfiguredTwice),
+                Ok(true) => Some((SyncOutcome::ConfiguredTwice, None)),
                 Err(error) => {
                     eprintln!("sync: could not check the configured folders: {error}");
-                    Some(SyncOutcome::Failed)
+                    Some((SyncOutcome::Failed, Some(error.to_string())))
                 }
             };
-            if let Some(outcome) = refused {
-                glib::spawn_future_local(async move { on_finished(outcome, 0) });
+            if let Some((outcome, error)) = refused {
+                let result = SyncResult {
+                    outcome,
+                    deleted_local: 0,
+                    error,
+                };
+                glib::spawn_future_local(async move { on_finished(result) });
                 return;
             }
         }
         let Some(source) = self.credentials.clone() else {
-            glib::spawn_future_local(async move { on_finished(SyncOutcome::Failed, 0) });
+            glib::spawn_future_local(async move {
+                on_finished(SyncResult {
+                    outcome: SyncOutcome::Failed,
+                    deleted_local: 0,
+                    error: None,
+                })
+            });
             return;
         };
         let password = match source.lookup(&self.account) {
             CredentialLookup::Found(p) => p,
             CredentialLookup::Missing => {
-                glib::spawn_future_local(async move { on_finished(SyncOutcome::NoCredentials, 0) });
+                glib::spawn_future_local(async move {
+                    on_finished(SyncResult {
+                        outcome: SyncOutcome::NoCredentials,
+                        deleted_local: 0,
+                        error: None,
+                    })
+                });
                 return;
             }
             CredentialLookup::Locked => {
-                glib::spawn_future_local(async move { on_finished(SyncOutcome::KeyringLocked, 0) });
+                glib::spawn_future_local(async move {
+                    on_finished(SyncResult {
+                        outcome: SyncOutcome::KeyringLocked,
+                        deleted_local: 0,
+                        error: None,
+                    })
+                });
                 return;
             }
             CredentialLookup::Unavailable => {
-                glib::spawn_future_local(async move { on_finished(SyncOutcome::Failed, 0) });
+                glib::spawn_future_local(async move {
+                    on_finished(SyncResult {
+                        outcome: SyncOutcome::Failed,
+                        deleted_local: 0,
+                        error: None,
+                    })
+                });
                 return;
             }
         };
@@ -200,28 +229,33 @@ impl SyncRunner for NativeEngineRunner {
                 );
                 another_sync_needed.set(summary.another_sync_needed);
             }
-            let outcome = match result {
+            let (outcome, error) = match result {
                 Ok(Ok(summary)) => match summary.exit {
-                    ExitState::Success => SyncOutcome::Success,
-                    ExitState::Conflict => SyncOutcome::Conflict,
-                    ExitState::AuthFailed => SyncOutcome::AuthFailed,
-                    ExitState::Failed => SyncOutcome::Failed,
+                    ExitState::Success => (SyncOutcome::Success, None),
+                    ExitState::Conflict => (SyncOutcome::Conflict, None),
+                    ExitState::AuthFailed => (SyncOutcome::AuthFailed, None),
+                    ExitState::Failed => (SyncOutcome::Failed, None),
                 },
-                Ok(Err(native_engine::Error::Auth(_))) => SyncOutcome::AuthFailed,
-                Ok(Err(native_engine::Error::Cancelled)) => SyncOutcome::Failed,
                 Ok(Err(e)) => {
-                    eprintln!("native engine failed: {e}");
-                    SyncOutcome::Failed
+                    let (outcome, error) = classify_error(&e);
+                    if error.is_some() {
+                        eprintln!(
+                            "native engine failed: {}",
+                            error.as_deref().unwrap_or_default()
+                        );
+                    }
+                    (outcome, error)
                 }
                 Err(e) => {
                     eprintln!("native engine task failed: {e:?}");
-                    SyncOutcome::Failed
+                    (SyncOutcome::Failed, Some(format!("{e:?}")))
                 }
             };
-            on_finished(
+            on_finished(SyncResult {
                 outcome,
-                deleted_local.load(std::sync::atomic::Ordering::Relaxed),
-            );
+                deleted_local: deleted_local.load(std::sync::atomic::Ordering::Relaxed),
+                error,
+            });
         });
     }
 
@@ -235,6 +269,25 @@ impl SyncRunner for NativeEngineRunner {
 
     fn cancel(&mut self) {
         self.cancel.cancel();
+    }
+}
+
+/// Classify an engine error into an outcome plus, for a real failure, the
+/// error text to surface (issue #373).
+///
+/// Transport failures and reverse-proxy 502/503/504 answers are transient:
+/// the account server is unreachable, so they become [`SyncOutcome::NetworkError`]
+/// and the scheduler's recovery probe takes over. Everything else is a genuine
+/// failure that carries the engine's error text (redacted later by the log).
+fn classify_error(error: &native_engine::Error) -> (SyncOutcome, Option<String>) {
+    match error {
+        native_engine::Error::Auth(_) => (SyncOutcome::AuthFailed, None),
+        native_engine::Error::Cancelled => (SyncOutcome::Failed, None),
+        native_engine::Error::Transport(_) => (SyncOutcome::NetworkError, None),
+        native_engine::Error::Http { status, .. } if matches!(*status, 502..=504) => {
+            (SyncOutcome::NetworkError, None)
+        }
+        other => (SyncOutcome::Failed, Some(other.to_string())),
     }
 }
 
@@ -295,7 +348,7 @@ mod tests {
                 let slot = Rc::clone(&done);
                 runner.start(
                     &[],
-                    Box::new(move |outcome, _| *slot.borrow_mut() = Some(outcome)),
+                    Box::new(move |result| *slot.borrow_mut() = Some(result.outcome)),
                 );
                 while done.borrow().is_none() {
                     context.iteration(true);
@@ -508,7 +561,7 @@ mod tests {
                 .with_config_store(store.clone());
                 let outcome = std::rc::Rc::new(std::cell::Cell::new(None));
                 let done = outcome.clone();
-                runner.start(&[], Box::new(move |result, _| done.set(Some(result))));
+                runner.start(&[], Box::new(move |result| done.set(Some(result.outcome))));
                 while outcome.get().is_none() {
                     context.iteration(true);
                 }
@@ -589,5 +642,51 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "a");
         assert!(!root.join("b.txt").exists() && !root.join("c.txt").exists());
+    }
+
+    /// Issue #373: transport failures and reverse-proxy 502/503/504 answers are
+    /// transient (the server is unreachable), so they map to `NetworkError`;
+    /// every other engine error stays a `Failed` carrying its error text.
+    #[test]
+    fn engine_errors_map_to_network_error_or_a_failed_result_with_text() {
+        let http = |status| native_engine::Error::Http {
+            status,
+            url: "https://cloud.example.com/".to_string(),
+            body: String::new(),
+        };
+        assert_eq!(
+            classify_error(&native_engine::Error::Transport("timeout".into())),
+            (SyncOutcome::NetworkError, None)
+        );
+        assert_eq!(
+            classify_error(&http(502)),
+            (SyncOutcome::NetworkError, None)
+        );
+        assert_eq!(
+            classify_error(&http(503)),
+            (SyncOutcome::NetworkError, None)
+        );
+        assert_eq!(
+            classify_error(&http(504)),
+            (SyncOutcome::NetworkError, None)
+        );
+
+        // A plain 500 is a real failure, not a gateway answer.
+        let (outcome, error) = classify_error(&http(500));
+        assert_eq!(outcome, SyncOutcome::Failed);
+        assert_eq!(
+            error.as_deref(),
+            Some("http 500 for https://cloud.example.com/: ")
+        );
+
+        // A safety abort (the deletion guard) is a permanent failure with text.
+        let (outcome, error) = classify_error(&native_engine::Error::Safety("mass delete".into()));
+        assert_eq!(outcome, SyncOutcome::Failed);
+        assert_eq!(error.as_deref(), Some("safety abort: mass delete"));
+
+        assert_eq!(
+            classify_error(&native_engine::Error::Auth("bad".into())),
+            (SyncOutcome::AuthFailed, None)
+        );
     }
 }
