@@ -246,10 +246,14 @@ impl Walk {
                 found.pending.extend(listing.pending);
                 found.complete &= listing.complete;
             }
-            // 403 on one directory is about that directory; anywhere else a
-            // rejection is about the account and ends the run.
-            Err(Error::Auth(m)) if prefix.is_empty() || !m.starts_with("403") => {
-                found.fatal = Some(Error::Auth(m));
+            // A 403 on one directory is about that directory: it is recorded as
+            // unlisted and the run goes on. A 403 on the root is a rejection of
+            // the account, and a 401 anywhere is too (#415).
+            Err(Error::Auth(m)) => found.fatal = Some(Error::Auth(m)),
+            Err(Error::Http {
+                status: 403, url, ..
+            }) if prefix.is_empty() => {
+                found.fatal = Some(Error::Auth(format!("403 {url}")));
             }
             Err(e) => {
                 log::warn!("propfind /{prefix}: {e}");
@@ -766,6 +770,13 @@ impl Engine {
                     .iter()
                     .find_map(|f| f.strip_prefix("auth:").map(str::to_string))
                 {
+                    // The settle below never runs: record the uploads that
+                    // already finished, or the next run reads them as files
+                    // that never reached the server and plans them as
+                    // conflicts (#415).
+                    for (path, etag) in &uploaded {
+                        let _ = self.journal_upload(&db, path, etag.as_deref(), &loc, &rem);
+                    }
                     return Err(Error::Auth(message));
                 }
             }
@@ -1318,6 +1329,32 @@ impl Engine {
         })
     }
 
+    /// Journal a file this run uploaded, with the ETag the upload returned.
+    /// The full settle re-lists the server to trust that ETag, but a run that
+    /// ends with a rejection half way cannot re-list; recording the finished
+    /// uploads here stops the next run re-planning them as conflicts (#415).
+    fn journal_upload(
+        &self,
+        db: &StateDb,
+        rel: &str,
+        etag: Option<&str>,
+        loc: &BTreeMap<&str, &LocalEntry>,
+        rem: &BTreeMap<&str, &RemoteEntry>,
+    ) -> Result<()> {
+        let Some(l) = loc.get(rel) else {
+            return Ok(());
+        };
+        db.upsert(&DbEntry {
+            path: rel.to_string(),
+            is_dir: false,
+            size: l.size,
+            mtime: l.mtime,
+            etag: etag.unwrap_or_default().to_string(),
+            fileid: rem.get(rel).and_then(|r| r.fileid.clone()),
+            inode: l.inode,
+        })
+    }
+
     /// Decide which directory ETags the next run may trust.
     ///
     /// A directory ETag in the journal lets discovery skip the subtree, so it
@@ -1498,10 +1535,18 @@ impl Engine {
         };
         for seg in segments {
             current = format!("{current}/{}", percent_encode_path(seg));
-            match http.mkcol(&current) {
+            // PROPFIND first: in a space where folders cannot be created, a
+            // blind MKCOL gets a 403 before the server checks whether the
+            // folder exists, so an existing subfolder would never sync (#415).
+            match http.propfind(&current, "0") {
                 Ok(_) => {}
+                Err(Error::NotFound(_)) => match http.mkcol(&current) {
+                    Ok(_) => {}
+                    Err(Error::Auth(m)) => return Err(Error::Auth(m)),
+                    Err(e) => log::warn!("mkcol {current}: {e}"),
+                },
                 Err(Error::Auth(m)) => return Err(Error::Auth(m)),
-                Err(e) => log::warn!("mkcol {current}: {e}"),
+                Err(e) => log::warn!("propfind {current}: {e}"),
             }
         }
         Ok(())

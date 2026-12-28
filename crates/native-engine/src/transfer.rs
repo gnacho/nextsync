@@ -833,8 +833,18 @@ fn tus(
                 }
             };
             let status = resp.status().as_u16();
-            if status == 401 || status == 403 {
+            // A 401 means the account was rejected; a 403 means this one upload
+            // is not allowed where it was sent, not that the credentials failed
+            // (#415).
+            if status == 401 {
                 return Err(Error::Auth(format!("tus create {status}")));
+            }
+            if status == 403 {
+                return Err(Error::Http {
+                    status,
+                    url: space_root.to_string(),
+                    body: "tus create".into(),
+                });
             }
             if !(200..=299).contains(&status) {
                 let e = Error::Http {
@@ -945,6 +955,11 @@ fn tus(
                 }
                 Ok(r) => {
                     let status = r.status().as_u16();
+                    // A 401 half way through the upload is a lost session, not
+                    // a chunk problem: it ends the run as a rejection (#415).
+                    if status == 401 {
+                        return Err(Error::Auth(format!("tus patch {status}")));
+                    }
                     if matches!(status, 403 | 404 | 410) {
                         location = None;
                     }

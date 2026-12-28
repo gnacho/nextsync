@@ -438,10 +438,11 @@ impl Fixture {
         (self.scheduler.delete_alert().is_some(), self.deletes())
     }
 
-    /// The same, but the server cannot be listed: neither the root ETag nor
-    /// the directory.
+    /// The same, but the server cannot be listed: the existence probe, the root
+    /// ETag and the directory listing all fail (three PROPFINDs since #415 made
+    /// the engine check the remote folder with a PROPFIND before the MKCOL).
     fn answer_unlisted(&self) -> (bool, usize) {
-        self.server.fail("PROPFIND", self.base, 503, 2);
+        self.server.fail("PROPFIND", self.base, 503, 3);
         self.answer()
     }
 
@@ -588,7 +589,7 @@ fn an_approved_run_that_fails_does_not_end_the_rescan() {
         let folder = after_a_failed_rescan(context, FILES);
         folder.remove(50..62);
         assert_eq!(folder.answer(), (true, 0));
-        folder.server.fail("PROPFIND", folder.base, 503, 2);
+        folder.server.fail("PROPFIND", folder.base, 503, 3);
         let before = folder.runs.get();
         folder.scheduler.approve_delete_once();
         folder.pump("the approved run", || folder.runs.get() > before);

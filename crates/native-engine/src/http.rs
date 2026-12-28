@@ -180,7 +180,10 @@ impl HttpClient {
         let status = resp.status().as_u16();
         match status {
             200..=299 => Ok(status),
-            401 | 403 => Err(Error::Auth(format!("{status} {url}"))),
+            // A 403 says this one path is not allowed, not that the account was
+            // rejected: it falls through to a plain Http error and the caller
+            // decides whether it is a per-item failure or a rejection (#415).
+            401 => Err(Error::Auth(format!("{status} {url}"))),
             404 => Err(Error::NotFound(url.to_string())),
             _ => {
                 // Honour the server's pacing hint before the caller applies
