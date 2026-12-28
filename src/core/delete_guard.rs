@@ -16,7 +16,7 @@
 //! [`DeleteAlert`]: crate::core::scheduler::DeleteAlert
 
 use gio::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -462,10 +462,16 @@ impl DeleteGuard {
         None
     }
 
-    /// Scan the current tree and store it as the new baseline. Returns whether
-    /// the manifest could be written.
+    /// Record the baseline after a run ended (issue #375).
+    ///
+    /// The engine's journal knows what the run did and did not delete: a file
+    /// that disappeared from the disk while the run was in flight is still
+    /// journaled, so it stays in the baseline and the next run raises the
+    /// review instead of silently deleting it on the server. An entry whose
+    /// deletion reached the server is gone from the journal, so it is dropped
+    /// here and small deletions never add up to a false review.
     pub fn record_current(&self) -> bool {
-        self.record(false)
+        self.record_after_run()
     }
 
     /// After a rescan the journal already lacks what the run deleted, and
@@ -474,10 +480,52 @@ impl DeleteGuard {
         self.manifest.load().is_some_and(|m| m.rescanned) || self.record_current()
     }
 
+    /// A plain disk scan (used when the journal is not the source of truth,
+    /// e.g. right after a rescan: `record(true)`).
     fn record(&self, rescanned: bool) -> bool {
         let files = scan_local_files_with_meta(&self.local_root(), &self.matcher);
         self.manifest
             .write(&self.fingerprint, &self.local_root, &files, rescanned)
+            .is_ok()
+    }
+
+    /// Build the post-run baseline from the disk scan plus every previous
+    /// entry that is missing on disk but still journaled: those disappeared
+    /// mid-run and must still trip the guard (issue #375). Entries the run
+    /// deleted reached the server and are gone from the journal, so they are
+    /// not kept.
+    fn record_after_run(&self) -> bool {
+        let root = self.local_root();
+        let current = scan_local_files_with_meta(&root, &self.matcher);
+        let Some(journaled) = self.journaled_files() else {
+            // First sync, or a run without a journal: the disk is the baseline.
+            return self
+                .manifest
+                .write(&self.fingerprint, &root, &current, false)
+                .is_ok();
+        };
+        let manifest = self.manifest.load();
+        let rescanned = manifest.as_ref().is_some_and(|m| m.rescanned);
+        let previous: Vec<ManifestFile> = if rescanned {
+            // The journal is the baseline until a run ends well (#370).
+            journaled.clone()
+        } else {
+            manifest
+                .filter(|m| m.account_fingerprint == self.fingerprint)
+                .map(|m| m.files)
+                .unwrap_or_default()
+        };
+        let on_disk: HashSet<String> = current.iter().map(|file| file.path.clone()).collect();
+        let journaled_paths: HashSet<String> =
+            journaled.iter().map(|file| file.path.clone()).collect();
+        let mut baseline = current;
+        for file in previous {
+            if !on_disk.contains(&file.path) && journaled_paths.contains(&file.path) {
+                baseline.push(file);
+            }
+        }
+        self.manifest
+            .write(&self.fingerprint, &root, &baseline, false)
             .is_ok()
     }
 
@@ -1146,6 +1194,103 @@ mod tests {
         fs::remove_file(dir.path().join("a.txt")).expect("remove");
         assert!(guard.check().is_some());
         assert_eq!(guard.restore_from_server().expect("restore"), 0);
+        assert!(guard.check().is_none());
+    }
+
+    // ---- issue #375: the post-run baseline comes from the journal ------------
+
+    /// Write the engine's journal for `files`, as a synced folder would have it.
+    fn journal(base: &Path, files: &[String]) {
+        let db = native_engine::StateDb::open(&base.join(".nextsync").join("state.db"))
+            .expect("journal opens");
+        for path in files {
+            db.upsert(&native_engine::DbEntry {
+                path: path.clone(),
+                is_dir: false,
+                size: 1,
+                mtime: 1_000,
+                etag: "\"e\"".into(),
+                fileid: Some("1".into()),
+                inode: 42,
+            })
+            .expect("upsert");
+        }
+    }
+
+    fn named(count: usize) -> Vec<String> {
+        (0..count).map(|i| format!("file{i:03}.txt")).collect()
+    }
+
+    fn refs(files: &[String]) -> Vec<&str> {
+        files.iter().map(String::as_str).collect()
+    }
+
+    /// Like [`guard_for`], but the engine's own `.nextsync` state directory is
+    /// excluded so the disk scan matches what the engine sees (its journal
+    /// never lists the state directory).
+    fn guard_excluding_state_dir(base: &Path, config: DeleteGuardConfig) -> (DeleteGuard, TempDir) {
+        let manifest_dir = root();
+        let guard = DeleteGuard::new(
+            "test-fingerprint".to_string(),
+            base,
+            vec!["*.swp".to_string(), ".nextsync".to_string()],
+            true,
+            config,
+            DeleteGuardManifest::new(manifest_dir.path().join("guard.json")),
+        );
+        (guard, manifest_dir)
+    }
+
+    /// Issue #375: files removed while a run is in flight are still journaled
+    /// when it ends, so the new baseline keeps them and the next request shows
+    /// the review instead of silently deleting them on the server.
+    #[test]
+    fn files_removed_during_a_run_are_kept_in_the_next_baseline() {
+        let dir = root();
+        let files = named(100);
+        write_files(dir.path(), &refs(&files));
+        let (guard, _manifest_dir) = guard_excluding_state_dir(dir.path(), guard_config(10, 60));
+        journal(dir.path(), &files);
+        assert!(guard.record_current());
+
+        // 15 files disappear while a run is in flight. The engine planned its
+        // actions from the start-of-run scan, so the journal still has all 100.
+        for name in &files[..15] {
+            fs::remove_file(dir.path().join(name)).expect("remove");
+        }
+        assert!(guard.record_current());
+
+        let alert = guard.check().expect("the review");
+        assert_eq!(alert.reason, "mass_local_deletion");
+        assert_eq!(alert.missing_paths.len(), 15);
+        assert_eq!(alert.previous_count, 100);
+        assert_eq!(alert.current_count, 85);
+        assert!(alert.can_approve_once);
+    }
+
+    /// Issue #375: an entry whose deletion reached the server is dropped from
+    /// the baseline, so small synced deletions never add up to a false review.
+    #[test]
+    fn a_synced_small_deletion_is_dropped_from_the_baseline() {
+        let dir = root();
+        let files = named(10);
+        write_files(dir.path(), &refs(&files));
+        let (guard, manifest_dir) = guard_excluding_state_dir(dir.path(), guard_config(10, 60));
+        journal(dir.path(), &files);
+        assert!(guard.record_current());
+
+        // One file deleted and synced: the engine also dropped it from the
+        // journal, so the baseline must not carry it over.
+        fs::remove_file(dir.path().join(&files[0])).expect("remove");
+        let db = native_engine::StateDb::open(&dir.path().join(".nextsync").join("state.db"))
+            .expect("journal opens");
+        db.remove(&files[0]).expect("remove");
+        assert!(guard.record_current());
+
+        let manifest = DeleteGuardManifest::new(manifest_dir.path().join("guard.json"))
+            .load()
+            .expect("manifest");
+        assert_eq!(manifest.files.len(), 9, "the synced deletion is not kept");
         assert!(guard.check().is_none());
     }
 }

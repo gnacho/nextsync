@@ -82,6 +82,8 @@ struct Fixture {
     scheduler: Scheduler,
     runs: Rc<Cell<usize>>,
     policy: ConflictPolicy,
+    /// How many synced files the folder starts with.
+    files: usize,
 }
 
 const FILES: usize = 100;
@@ -104,6 +106,17 @@ impl Fixture {
         provider: Provider,
         policy: ConflictPolicy,
     ) -> Self {
+        Self::with_files(context, provider, policy, FILES)
+    }
+
+    /// A folder with `files` synced files, for tests that need a larger tree
+    /// than the default (issue #375: a deletion below the engine guard's 20 %).
+    fn with_files(
+        context: &glib::MainContext,
+        provider: Provider,
+        policy: ConflictPolicy,
+        files: usize,
+    ) -> Self {
         let server = Server::start();
         // The fake server only answers below the Nextcloud WebDAV prefix, so
         // an OpenCloud account gets that prefix as part of its server address.
@@ -120,7 +133,7 @@ impl Fixture {
             dir = format!("{dir}/{part}").trim_matches('/').to_string();
             server.mkdir(&dir);
         }
-        for n in 0..FILES {
+        for n in 0..files {
             server.write(&format!("{base}/{}", name(n)), &format!("data {n}"));
         }
 
@@ -176,9 +189,10 @@ impl Fixture {
             scheduler,
             runs,
             policy,
+            files,
         };
         fixture.sync();
-        assert_eq!(fixture.present_locally(), FILES);
+        assert_eq!(fixture.present_locally(), files);
         fixture.server.take_log();
         fixture
     }
@@ -240,7 +254,7 @@ impl Fixture {
     }
 
     fn present_locally(&self) -> usize {
-        (0..FILES)
+        (0..self.files)
             .filter(|n| {
                 std::fs::read_to_string(self.path(&name(*n))).ok() == Some(format!("data {n}"))
             })
@@ -248,7 +262,7 @@ impl Fixture {
     }
 
     fn present_remotely(&self) -> usize {
-        (0..FILES)
+        (0..self.files)
             .filter(|n| self.on_server(&name(*n)) == Some(format!("data {n}")))
             .count()
     }
@@ -1274,5 +1288,56 @@ fn renames_to_taken_names_are_not_losses_after_a_rescan() {
         assert_eq!(folder.answer(), (false, 0));
         (50..62).for_each(|n| std::fs::remove_file(folder.path(&taken(n))).unwrap());
         assert_eq!(folder.answer(), (true, 0), "real losses are still asked");
+    });
+}
+
+/// Issue #375: files removed locally while a run is uploading must be noticed
+/// by the next run. Today the post-run baseline is scanned from the disk as it
+/// is, so the removal is silently deleted on the server the next time.
+///
+/// The folder has 200 files, so 30 deletions stay below the engine guard's 20 %
+/// and only the app guard (threshold 10 files) can stop them: the exact gap the
+/// issue is about.
+#[test]
+fn files_removed_during_an_upload_are_reviewed_before_deleting() {
+    const LOST: usize = 30;
+    with_context(|context| {
+        let folder =
+            Fixture::with_files(context, Provider::Nextcloud, ConflictPolicy::KeepBoth, 200);
+        // One new file, so the next run uploads something while the removal
+        // below happens (the hook fires when that PUT reaches the server).
+        std::fs::write(folder.path("new.txt"), "new").unwrap();
+        let root = folder.root.path().to_path_buf();
+        folder.server.on("PUT", "docs/new.txt", move || {
+            for n in 0..LOST {
+                std::fs::remove_file(root.join(name(n))).unwrap();
+            }
+        });
+        folder.sync();
+
+        // The run ended cleanly: new.txt is on the server, nothing was deleted,
+        // and the 30 files are still in the journal but gone from the disk.
+        assert_eq!(folder.on_server("new.txt").as_deref(), Some("new"));
+        assert_eq!(folder.present_locally(), 200 - LOST);
+        assert_eq!(folder.present_remotely(), 200);
+        assert!(folder.scheduler.delete_alert().is_none());
+
+        // The next request must raise the app guard's review, not sync the 30
+        // deletions through.
+        folder.alert();
+        assert_eq!(
+            folder
+                .scheduler
+                .delete_alert()
+                .as_ref()
+                .map(|a| a.reason.as_str()),
+            Some("mass_local_deletion")
+        );
+        assert_eq!(folder.deletes(), 0);
+
+        // Approving deletes exactly those 30 files on the server.
+        folder.approve();
+        assert_eq!(folder.deletes(), LOST);
+        assert_eq!(folder.present_remotely(), 200 - LOST);
     });
 }
