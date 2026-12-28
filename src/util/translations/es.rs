@@ -68,6 +68,8 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Cancel", "Cancelar"),
     ("Cancel the browser sign-in", "Cancelar el inicio de sesión en el navegador"),
     ("Canceled unlocks now remain separate from invalid Nextcloud credentials without repeated automatic prompts.", "Las cancelaciones del desbloqueo ahora se distinguen de credenciales inválidas de Nextcloud, sin diálogos automáticos repetidos."),
+    ("Cannot monitor changes in {folder}: {reason}", "No se pueden supervisar los cambios en {folder}: {reason}"),
+    ("Change monitoring was interrupted for {folder}: {reason}", "Se interrumpió la supervisión de cambios en {folder}: {reason}"),
     ("Changed", "Modificado"),
     ("Check for Updates", "Buscar actualización"),
     ("Checking account…", "Comprobando la cuenta…"),

@@ -47,6 +47,18 @@ pub enum WatcherError {
     Io(String),
 }
 
+impl WatcherError {
+    /// A human-readable description of the failure, for the activity log.
+    pub fn reason(&self) -> &str {
+        match self {
+            WatcherError::Overflow => "event queue overflow",
+            WatcherError::WatchLimit(reason)
+            | WatcherError::Unavailable(reason)
+            | WatcherError::Io(reason) => reason,
+        }
+    }
+}
+
 impl From<notify::Error> for WatcherError {
     fn from(error: notify::Error) -> Self {
         match error.kind {

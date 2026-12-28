@@ -2866,3 +2866,11 @@ msgstr "No se han podido resolver algunos conflictos. No se ha borrado ningún a
 
 msgid "Some files could not be moved to the trash. Nothing was deleted."
 msgstr "No se han podido mover algunos archivos a la papelera. No se ha borrado nada."
+
+#: src/core/account_runtime.rs
+msgid "Cannot monitor changes in {folder}: {reason}"
+msgstr "No se pueden supervisar los cambios en {folder}: {reason}"
+
+#: src/core/account_runtime.rs
+msgid "Change monitoring was interrupted for {folder}: {reason}"
+msgstr "Se interrumpió la supervisión de cambios en {folder}: {reason}"
