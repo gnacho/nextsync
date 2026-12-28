@@ -276,27 +276,51 @@ pub fn reconcile(
                     });
                 }
             }
-            (Some(l), None, Some(_)) => {
+            (Some(l), None, Some(j)) => {
                 if !remote_scan_complete || moved_remote_old.iter().any(|o| o == key) {
                     continue;
                 }
                 let rel = key.to_string();
-                actions.push(if !recreate.contains(key) {
-                    Action::DeleteLocal { rel }
-                } else if l.is_dir {
-                    Action::MkdirRemote { rel }
+                if recreate.contains(key) {
+                    actions.push(if l.is_dir {
+                        Action::MkdirRemote { rel }
+                    } else {
+                        Action::Upload { rel }
+                    });
+                } else if !l.is_dir && (l.size != j.size || l.mtime != j.mtime) {
+                    // The local copy changed since the last sync and the server
+                    // lost its: upload it instead of taking the edit away (#412).
+                    actions.push(Action::Upload { rel });
                 } else {
-                    Action::Upload { rel }
-                });
+                    actions.push(Action::DeleteLocal { rel });
+                }
             }
-            (None, Some(_r), Some(_)) => {
+            (None, Some(r), Some(j)) => {
                 // Never delete a remote entry whose path is shadowed locally by
                 // a file: a type mismatch (file here, directory there) says the
                 // two sides disagree, not that the user deleted anything (#271).
                 if remote_scan_complete && !shadowed_by_local_file(key, &loc) {
-                    actions.push(Action::DeleteRemote {
-                        rel: key.to_string(),
-                    });
+                    if !r.is_dir && r.etag != j.etag {
+                        // Someone uploaded a newer version since the local
+                        // delete: keep it instead of taking it away (#412).
+                        actions.push(Action::Download {
+                            rel: key.to_string(),
+                            etag: r.etag.clone(),
+                            size: r.size,
+                            mtime: r.mtime,
+                            checksum: r.checksum.clone(),
+                        });
+                    } else if r.is_dir && remote_dir_has_survivors(key, &r.etag, &j.etag, &rem, &jr)
+                    {
+                        // The folder changed on the server (new, edited or
+                        // hidden entries): a recursive DELETE would take them.
+                        // Its children are handled one by one, so the folder
+                        // itself stays (#412).
+                    } else {
+                        actions.push(Action::DeleteRemote {
+                            rel: key.to_string(),
+                        });
+                    }
                 }
             }
             (None, None, Some(_)) => {
@@ -358,6 +382,37 @@ pub fn reconcile(
     let _ = budget;
     sort_plan(&mut actions);
     actions
+}
+
+/// Whether a remote directory about to be deleted here still holds entries a
+/// recursive DELETE would take with it: files or folders that are new (no
+/// journal row) or changed since the last sync, or hidden/excluded entries that
+/// the listing dropped without a trace. The latter only show up as the
+/// directory's own ETag having moved, because both Nextcloud and OpenCloud bump
+/// the ETag of every ancestor when anything below changes (#412).
+fn remote_dir_has_survivors(
+    dir: &str,
+    remote_etag: &str,
+    journal_etag: &str,
+    rem: &BTreeMap<&str, &RemoteEntry>,
+    jr: &BTreeMap<&str, &DbEntry>,
+) -> bool {
+    if !journal_etag.is_empty() && remote_etag != journal_etag {
+        return true;
+    }
+    // Visible new or changed descendants also survive a recursive delete.
+    let prefix = format!("{dir}/");
+    for (path, r) in rem
+        .range(prefix.as_str()..)
+        .take_while(|(p, _)| p.starts_with(&prefix))
+    {
+        match jr.get(*path) {
+            None => return true,
+            Some(j) if !j.is_dir && j.etag != r.etag => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Local deletions of `plan` whose file the server still lists (same file id)
@@ -656,11 +711,88 @@ mod tests {
         let acts = reconcile(
             &[],
             &[rem("a", "e9", None)],
-            &[db("a", 1, 1, "e", None)],
+            &[db("a", 1, 1, "e9", None)],
             true,
             crate::ConflictPolicy::KeepBoth,
         );
         assert_eq!(acts, vec![Action::DeleteRemote { rel: "a".into() }]);
+    }
+
+    #[test]
+    fn missing_remote_with_a_changed_local_file_uploads_it() {
+        let acts = reconcile(
+            &[loc("a", 10, 200, 1)],
+            &[],
+            &[db("a", 10, 100, "e", None)],
+            true,
+            crate::ConflictPolicy::KeepBoth,
+        );
+        assert_eq!(acts, vec![Action::Upload { rel: "a".into() }]);
+    }
+
+    #[test]
+    fn missing_local_with_a_changed_remote_file_downloads_it() {
+        let acts = reconcile(
+            &[],
+            &[rem("a", "e2", None)],
+            &[db("a", 1, 1, "e1", None)],
+            true,
+            crate::ConflictPolicy::KeepBoth,
+        );
+        assert!(matches!(acts[0], Action::Download { .. }));
+    }
+
+    #[test]
+    fn a_folder_with_a_new_remote_file_is_not_deleted() {
+        let row_dir = DbEntry {
+            is_dir: true,
+            ..db("b", 0, 0, "d1", Some("9"))
+        };
+        let listed_dir = RemoteEntry {
+            is_dir: true,
+            ..rem("b", "d2", Some("9"))
+        };
+        let acts = reconcile(
+            &[],
+            &[
+                listed_dir,
+                rem("b/new", "n1", Some("10")),
+                rem("b/known", "k1", Some("8")),
+            ],
+            &[row_dir, db("b/known", 1, 1, "k1", Some("8"))],
+            true,
+            crate::ConflictPolicy::KeepBoth,
+        );
+        // The folder stays: a recursive delete would take the new file.
+        assert!(!acts.contains(&Action::DeleteRemote { rel: "b".into() }));
+        assert!(acts.contains(&Action::DeleteRemote {
+            rel: "b/known".into()
+        }));
+        assert!(acts
+            .iter()
+            .any(|a| matches!(a, Action::Download { rel, .. } if rel == "b/new")));
+    }
+
+    #[test]
+    fn a_folder_whose_etag_moved_is_not_deleted() {
+        // Hidden or excluded entries are dropped from the listing, so the only
+        // trace of them is the directory ETag moving.
+        let row_dir = DbEntry {
+            is_dir: true,
+            ..db("b", 0, 0, "d1", Some("9"))
+        };
+        let listed_dir = RemoteEntry {
+            is_dir: true,
+            ..rem("b", "d2", Some("9"))
+        };
+        let acts = reconcile(
+            &[],
+            &[listed_dir],
+            &[row_dir],
+            true,
+            crate::ConflictPolicy::KeepBoth,
+        );
+        assert!(!acts.contains(&Action::DeleteRemote { rel: "b".into() }));
     }
 
     #[test]
@@ -788,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_deleted_on_the_server_takes_files_without_their_own_action() {
+    fn a_folder_with_a_new_name_is_not_deleted_so_the_old_name_is_excused() {
         let row_dir = DbEntry {
             is_dir: true,
             ..db("b", 0, 0, "e", Some("9"))
@@ -818,15 +950,20 @@ mod tests {
             crate::ConflictPolicy::KeepBoth,
         );
 
-        for rel in ["b", "b/known"] {
-            assert!(plan.contains(&Action::DeleteRemote { rel: rel.into() }));
-        }
+        // The folder holds a new file (`b/moved`), so it is not recursively
+        // deleted: that would take it with the folder (#412). The unchanged
+        // sibling is still deleted, the new file downloaded.
+        assert!(!plan.contains(&Action::DeleteRemote { rel: "b".into() }));
+        assert!(plan.contains(&Action::DeleteRemote {
+            rel: "b/known".into()
+        }));
         assert!(plan.contains(&Action::DeleteLocal { rel: "a".into() }));
         assert!(plan
             .iter()
             .any(|a| matches!(a, Action::Download { rel, .. } if rel == "b/moved")));
+        // With the folder kept, the new name excuses the old one in the guard.
         let found = deletes_of_renamed_files(&plan, &local, &remote, &rows);
-        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(found, HashSet::from(["a"]));
     }
 
     #[test]
