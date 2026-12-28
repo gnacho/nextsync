@@ -46,6 +46,10 @@ struct State {
     empty_patch_count: usize,
     patch_fail_after: Option<usize>,
     truncate_on_post: Option<PathBuf>,
+    /// Answer the next TUS creation POST with this status (failure injection).
+    post_status: Option<u16>,
+    /// Answer every TUS PATCH with this status (failure injection).
+    patch_status: Option<u16>,
 }
 
 impl Default for State {
@@ -61,6 +65,8 @@ impl Default for State {
             empty_patch_count: 0,
             patch_fail_after: None,
             truncate_on_post: None,
+            post_status: None,
+            patch_status: None,
         }
     }
 }
@@ -276,6 +282,14 @@ impl OpenCloudServer {
         self.state.lock().unwrap().patch_fail_after = Some(bytes);
     }
 
+    fn fail_post(&self, status: u16) {
+        self.state.lock().unwrap().post_status = Some(status);
+    }
+
+    fn fail_patch(&self, status: u16) {
+        self.state.lock().unwrap().patch_status = Some(status);
+    }
+
     fn truncate_local_on_post(&self, path: PathBuf) {
         self.state.lock().unwrap().truncate_on_post = Some(path);
     }
@@ -415,6 +429,9 @@ fn respond(
                 None => Response::empty(404),
             },
             "PATCH" => {
+                if let Some(status) = state.patch_status {
+                    return Response::empty(status);
+                }
                 let Some(expected) = headers
                     .get("upload-offset")
                     .and_then(|value| value.parse::<usize>().ok())
@@ -509,6 +526,9 @@ fn respond(
             Response::empty(201)
         }
         "POST" => {
+            if let Some(status) = state.post_status {
+                return Response::empty(status);
+            }
             if headers.get("tus-resumable").map(String::as_str) != Some("1.0.0") {
                 return Response::empty(412);
             }
@@ -822,4 +842,57 @@ fn tus_chunks_respect_the_server_limit() {
     assert_eq!(chunks, vec![SERVER_MAX_CHUNK, 1]);
     assert!(chunks.iter().all(|&length| length <= SERVER_MAX_CHUNK));
     assert_eq!(server.size("big.bin"), Some(size));
+}
+
+/// #415: a 403 on the TUS creation POST means this one upload is not allowed,
+/// not that the account was rejected.
+#[test]
+fn a_forbidden_tus_create_is_a_per_item_failure() {
+    let server = OpenCloudServer::start();
+    server.fail_post(403);
+    let temp = tempfile::tempdir().unwrap();
+    let local = temp.path().join("f.bin");
+    std::fs::write(&local, b"abc").unwrap();
+
+    let result = direct_upload(&server, &local, "f.bin", MODIFIED_EPOCH, 0);
+
+    match result {
+        Err(native_engine::Error::Http { status: 403, .. }) => {}
+        other => panic!("expected a 403 per-item failure, got {other:?}"),
+    }
+}
+
+/// #415: a 401 on the TUS creation POST is a rejection.
+#[test]
+fn an_unauthorized_tus_create_is_a_rejection() {
+    let server = OpenCloudServer::start();
+    server.fail_post(401);
+    let temp = tempfile::tempdir().unwrap();
+    let local = temp.path().join("f.bin");
+    std::fs::write(&local, b"abc").unwrap();
+
+    let result = direct_upload(&server, &local, "f.bin", MODIFIED_EPOCH, 0);
+
+    assert!(
+        matches!(result, Err(native_engine::Error::Auth(_))),
+        "{result:?}"
+    );
+}
+
+/// #415: a 401 in a later TUS PATCH is a lost session, so it must end the run
+/// as a rejection instead of being retried as an ordinary chunk error.
+#[test]
+fn an_unauthorized_tus_patch_is_a_rejection() {
+    let server = OpenCloudServer::start();
+    server.fail_patch(401);
+    let temp = tempfile::tempdir().unwrap();
+    let local = temp.path().join("f.bin");
+    std::fs::write(&local, b"abc").unwrap();
+
+    let result = direct_upload(&server, &local, "f.bin", MODIFIED_EPOCH, 0);
+
+    assert!(
+        matches!(result, Err(native_engine::Error::Auth(_))),
+        "{result:?}"
+    );
 }

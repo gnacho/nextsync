@@ -442,3 +442,121 @@ fn the_wait_after_repeated_failures_grows_up_to_a_day() {
         .collect();
     assert_eq!(hours, [0, 1, 2, 4, 8, 16, 24, 24]);
 }
+
+/// #415: a 403 on one upload is about that file, not the account. The run goes
+/// on and transfers the other pending files instead of ending with an auth
+/// error.
+#[test]
+fn a_forbidden_upload_fails_alone_and_the_rest_is_transferred() {
+    let server = Server::start();
+    let root = tempfile::tempdir().unwrap();
+    write_local(root.path(), "a.txt", "a", MODIFIED_EPOCH);
+    write_local(root.path(), "b.txt", "b", MODIFIED_EPOCH);
+    server.fail("PUT", "a.txt", 403, usize::MAX);
+
+    let summary = sync(&server, root.path());
+
+    assert_eq!((summary.uploaded, summary.errors), (1, 1));
+    assert_eq!(server.read("a.txt"), None);
+    assert_eq!(server.read("b.txt").as_deref(), Some("b"));
+}
+
+/// #415: a 403 on one folder creation is about that folder. The run reports it
+/// and transfers the rest instead of ending with an auth error.
+#[test]
+fn a_forbidden_folder_creation_fails_alone_and_other_files_transfer() {
+    let server = Server::start();
+    let root = tempfile::tempdir().unwrap();
+    write_local(root.path(), "new/a.txt", "a", MODIFIED_EPOCH);
+    write_local(root.path(), "other.txt", "other", MODIFIED_EPOCH);
+    server.fail("MKCOL", "new", 403, usize::MAX);
+    server.fail("PUT", "new/a.txt", 409, 1);
+
+    let summary = sync(&server, root.path());
+
+    assert_eq!(summary.errors, 2);
+    assert_eq!(server.read("other.txt").as_deref(), Some("other"));
+    assert_eq!(server.read("new/a.txt"), None);
+}
+
+/// #415: a 401 on the account root is still a rejection.
+#[test]
+fn a_401_on_the_account_root_is_still_a_rejection() {
+    let server = Server::start();
+    let root = tempfile::tempdir().unwrap();
+    server.fail("PROPFIND", "", 401, usize::MAX);
+
+    let result = Engine::new(config(&server, root.path())).run(&NullSink, &CancelToken::new());
+
+    assert!(
+        matches!(result, Err(native_engine::Error::Auth(_))),
+        "{result:?}"
+    );
+}
+
+/// #415: a 403 on the account root is also a rejection, not a per-item failure.
+#[test]
+fn a_403_on_the_account_root_is_still_a_rejection() {
+    let server = Server::start();
+    let root = tempfile::tempdir().unwrap();
+    server.fail("PROPFIND", "", 403, usize::MAX);
+
+    let result = Engine::new(config(&server, root.path())).run(&NullSink, &CancelToken::new());
+
+    assert!(
+        matches!(result, Err(native_engine::Error::Auth(_))),
+        "{result:?}"
+    );
+}
+
+/// #415: a rejection half way through a run must not lose the uploads that
+/// already finished, or the next run re-plans them as conflicts.
+#[test]
+fn a_rejection_mid_run_does_not_lose_finished_uploads() {
+    let server = Server::start();
+    let root = tempfile::tempdir().unwrap();
+    // A different mtime than the server reports makes a lost journal row read
+    // as a conflict on the next run.
+    write_local(root.path(), "a.txt", "a", MODIFIED_EPOCH + 1000);
+    write_local(root.path(), "b.txt", "b", MODIFIED_EPOCH + 1000);
+    server.fail("PUT", "b.txt", 401, 1);
+
+    let result = Engine::new(config(&server, root.path())).run(&NullSink, &CancelToken::new());
+    assert!(
+        matches!(result, Err(native_engine::Error::Auth(_))),
+        "{result:?}"
+    );
+    assert_eq!(server.read("a.txt").as_deref(), Some("a"));
+    assert_eq!(server.read("b.txt"), None);
+
+    // The next run uploads b.txt and leaves the finished a.txt alone.
+    let second = sync(&server, root.path());
+    assert_eq!((second.uploaded, second.conflicts), (1, 0));
+    assert_eq!(server.read("a.txt").as_deref(), Some("a"));
+    assert_eq!(server.read("b.txt").as_deref(), Some("b"));
+    assert_idle(&server, root.path());
+}
+
+/// #415: an existing remote folder must not be recreated when MKCOL is refused
+/// (a space where folders cannot be created): PROPFIND first, MKCOL after 404.
+#[test]
+fn an_existing_remote_folder_is_not_recreated_when_mkcol_is_forbidden() {
+    let server = Server::start();
+    server.mkdir("Docs");
+    server.write("Docs/a.txt", "remote");
+    server.fail("MKCOL", "Docs", 403, usize::MAX);
+    let root = tempfile::tempdir().unwrap();
+
+    let mut cfg = config(&server, root.path());
+    cfg.remote_path = "Docs".to_string();
+
+    let summary = Engine::new(cfg)
+        .run(&NullSink, &CancelToken::new())
+        .unwrap();
+
+    assert_eq!((summary.downloaded, summary.errors), (1, 0));
+    assert_eq!(read(root.path(), "a.txt").as_deref(), Some("remote"));
+    // PROPFIND first: the existing folder is never MKCOL'd.
+    let log = server.take_log();
+    assert!(!log.iter().any(|l| l == "MKCOL Docs"), "{log:?}");
+}
