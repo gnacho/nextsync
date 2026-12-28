@@ -557,7 +557,7 @@ fn tus_metadata_matches_the_opencloud_layout() {
     let mut parts = meta.split(", ");
     let first = parts.next().unwrap();
     let second = parts.next().unwrap();
-    assert_eq!(second, "mtime 1700000000");
+    assert_eq!(second, "mtime MTcwMDAwMDAwMA==");
     let encoded = first.strip_prefix("filename ").unwrap();
     // base64 of the relative path, not of the absolute one: the space must be
     // encoded, and the value must not contain the separator.
@@ -572,7 +572,7 @@ fn tus_metadata_matches_the_opencloud_layout() {
 fn tus_metadata_survives_awkward_names() {
     let meta = native_engine::transfer::tus_metadata("a,b/c d.txt", 42);
     assert_eq!(meta.matches(", ").count(), 1);
-    assert!(meta.ends_with("mtime 42"));
+    assert!(meta.ends_with("mtime NDI="));
 }
 
 /// A conflict must never move a directory tree aside (Fotos, 6-Nov-2026).

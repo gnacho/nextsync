@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const CHUNK: u64 = 10 * 1024 * 1024;
+/// OpenCloud announces a maximum TUS chunk of 10,000,000 bytes by default.
+const TUS_CHUNK: u64 = 10_000_000;
 const CHECKSUM_LIMIT: u64 = 100 * 1024 * 1024;
 
 /// Emits byte-level progress at most every 250 ms so the UI can show how much
@@ -486,12 +488,28 @@ fn set_mtime(_path: &Path, _mtime: Option<i64>) -> Result<()> {
 
 /// The `Upload-Metadata` header OpenCloud expects: comma-separated
 /// `key base64value` pairs, as built by the official client
-/// (`oc-desktop src/libsync/propagateuploadtus.cpp:88`).
+/// (`opencloud-desktop src/libsync/propagateuploadtus.cpp:70-77`).
 pub fn tus_metadata(rel: &str, mtime: i64) -> String {
-    format!(
-        "filename {}, mtime {mtime}",
+    tus_metadata_with_checksum(rel, mtime, None)
+}
+
+fn tus_metadata_with_checksum(rel: &str, mtime: i64, checksum: Option<&str>) -> String {
+    let mut parts = vec![format!(
+        "filename {}",
         crate::http::base64_encode(rel.as_bytes())
-    )
+    )];
+    if let Some(checksum) = checksum {
+        parts.push(format!(
+            "checksum {}",
+            crate::http::base64_encode(checksum.as_bytes())
+        ));
+    }
+    let mtime = mtime.to_string();
+    parts.push(format!(
+        "mtime {}",
+        crate::http::base64_encode(mtime.as_bytes())
+    ));
+    parts.join(", ")
 }
 
 pub fn sha1_hex_bytes(data: &[u8]) -> String {
@@ -635,28 +653,111 @@ fn tus(
     cancel: &CancelToken,
     reporter: &mut ProgressReporter,
 ) -> Result<()> {
-    let rel = dest_url
-        .strip_prefix(space_root.trim_end_matches('/'))
-        .unwrap_or(dest_url)
-        .trim_start_matches('/');
+    // The destination URL is percent-encoded, but reva uses the decoded value
+    // in Upload-Metadata as the file path inside the space (#420).
+    let rel = crate::http::percent_decode(
+        dest_url
+            .strip_prefix(space_root.trim_end_matches('/'))
+            .unwrap_or(dest_url)
+            .trim_start_matches('/'),
+    );
     let size = std::fs::metadata(local)?.len();
-    let meta = tus_metadata(rel, mtime);
+    let checksum = if size < CHECKSUM_LIMIT {
+        Some(format!("SHA1 {}", sha1_hex(local)?))
+    } else {
+        None
+    };
+    let meta = tus_metadata_with_checksum(&rel, mtime, checksum.as_deref());
     let len = size.to_string();
     let mut last = None;
+    let mut location: Option<String> = None;
     for attempt in 0..=max_retries {
-        let resp = client.request_raw(
-            "POST",
-            space_root,
-            &[
-                ("Tus-Resumable", "1.0.0"),
-                ("Upload-Length", &len),
-                ("Upload-Metadata", &meta),
-                ("Content-Length", "0"),
-            ],
-            None,
-        );
-        let resp = match resp {
-            Ok(r) => r,
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if location.is_none() {
+            let resp = client.request_raw(
+                "POST",
+                space_root,
+                &[
+                    ("Tus-Resumable", "1.0.0"),
+                    ("Upload-Length", &len),
+                    ("Upload-Metadata", &meta),
+                    ("Content-Length", "0"),
+                ],
+                None,
+            );
+            let resp = match resp {
+                Ok(r) => r,
+                Err(e) => {
+                    let retry = retryable(&e);
+                    last = Some(e);
+                    if !retry || attempt == max_retries {
+                        break;
+                    }
+                    backoff(attempt);
+                    continue;
+                }
+            };
+            let status = resp.status().as_u16();
+            if status == 401 || status == 403 {
+                return Err(Error::Auth(format!("tus create {status}")));
+            }
+            if !(200..=299).contains(&status) {
+                let e = Error::Http {
+                    status,
+                    url: space_root.to_string(),
+                    body: "tus create".into(),
+                };
+                let retry = retryable(&e);
+                last = Some(e);
+                if !retry || attempt == max_retries {
+                    break;
+                }
+                backoff(attempt);
+                continue;
+            }
+            let Some(created) = resp
+                .headers()
+                .get("Location")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+            else {
+                return Err(Error::Transport("tus: missing Location".into()));
+            };
+            location = Some(absolute(space_root, &created));
+        }
+        let location_url = location.clone().unwrap();
+        let mut offset = match head_offset(client, &location_url) {
+            Ok((status, offset)) if (200..=299).contains(&status) => offset.unwrap_or(0),
+            Ok((status, _)) if matches!(status, 403 | 404 | 410) => {
+                // The upload URL expired or was discarded: start a new one.
+                location = None;
+                last = Some(Error::Http {
+                    status,
+                    url: location_url,
+                    body: "tus head".into(),
+                });
+                if attempt == max_retries {
+                    break;
+                }
+                backoff(attempt);
+                continue;
+            }
+            Ok((status, _)) => {
+                let e = Error::Http {
+                    status,
+                    url: location_url,
+                    body: "tus head".into(),
+                };
+                let retry = retryable(&e);
+                last = Some(e);
+                if !retry || attempt == max_retries {
+                    break;
+                }
+                backoff(attempt);
+                continue;
+            }
             Err(e) => {
                 let retry = retryable(&e);
                 last = Some(e);
@@ -667,50 +768,25 @@ fn tus(
                 continue;
             }
         };
-        let status = resp.status().as_u16();
-        if status == 401 || status == 403 {
-            return Err(Error::Auth(format!("tus create {status}")));
-        }
-        if !(200..=299).contains(&status) {
-            let e = Error::Http {
-                status,
-                url: space_root.to_string(),
-                body: "tus create".into(),
-            };
-            let retry = retryable(&e);
-            last = Some(e);
-            if !retry || attempt == max_retries {
-                break;
-            }
-            backoff(attempt);
-            continue;
-        }
-        let location = resp
-            .headers()
-            .get("Location")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let Some(location) = location else {
-            return Err(Error::Transport("tus: missing Location".into()));
-        };
-        let location = absolute(space_root, &location);
-        let mut offset = head_offset(client, &location).unwrap_or(0);
         let mut f = std::fs::File::open(local)?;
         if offset > 0 {
             std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(offset))?;
         }
-        let mut buf = vec![0u8; CHUNK as usize];
+        let mut buf = vec![0u8; TUS_CHUNK as usize];
         let mut failed = None;
         while offset < size {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let want = std::cmp::min(CHUNK, size - offset) as usize;
+            let want = std::cmp::min(TUS_CHUNK, size - offset) as usize;
             let mut read = 0;
             while read < want {
                 let n = f.read(&mut buf[read..want])?;
                 if n == 0 {
-                    break;
+                    return Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "file changed while uploading",
+                    )));
                 }
                 read += n;
             }
@@ -718,7 +794,7 @@ fn tus(
             let cl = read.to_string();
             let res = client.request_raw(
                 "PATCH",
-                &location,
+                &location_url,
                 &[
                     ("Tus-Resumable", "1.0.0"),
                     ("Upload-Offset", &off),
@@ -733,9 +809,13 @@ fn tus(
                     reporter.add(read as u64);
                 }
                 Ok(r) => {
+                    let status = r.status().as_u16();
+                    if matches!(status, 403 | 404 | 410) {
+                        location = None;
+                    }
                     failed = Some(Error::Http {
-                        status: r.status().as_u16(),
-                        url: location.clone(),
+                        status,
+                        url: location_url.clone(),
                         body: "tus patch".into(),
                     });
                     break;
@@ -747,6 +827,7 @@ fn tus(
             }
         }
         if failed.is_none() && offset >= size {
+            reporter.finish();
             return Ok(());
         }
         last = failed;
@@ -758,17 +839,18 @@ fn tus(
     Err(last.unwrap_or_else(|| Error::Transport("tus upload failed".into())))
 }
 
-fn head_offset(client: &HttpClient, url: &str) -> Result<u64> {
+fn head_offset(client: &HttpClient, url: &str) -> Result<(u16, Option<u64>)> {
     let resp = client.request_raw("HEAD", url, &[("Tus-Resumable", "1.0.0")], None)?;
-    if !(200..=299).contains(&resp.status().as_u16()) {
-        return Ok(0);
+    let status = resp.status().as_u16();
+    if !(200..=299).contains(&status) {
+        return Ok((status, None));
     }
-    Ok(resp
+    let offset = resp
         .headers()
         .get("Upload-Offset")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0))
+        .and_then(|v| v.parse().ok());
+    Ok((status, offset))
 }
 
 fn absolute(base: &str, location: &str) -> String {
