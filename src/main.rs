@@ -113,11 +113,10 @@ fn main() {
             let mut account_manager = AccountManager::new(source);
             account_manager.start(&config);
             let aggregate = account_manager.aggregate_state();
-            // Start the per-folder filesystem watchers and progress forwarders
-            // (main-loop consumers, production only).
-            account_manager.connect_all_glue();
             // Feed the activity/recent log from every folder's finished runs
-            // and raise desktop notifications for problem outcomes.
+            // and raise desktop notifications for problem outcomes. This runs
+            // before the filesystem watchers are wired so the watcher can write
+            // its own start-up failures to the log (issue #378).
             let notifier: std::rc::Rc<dyn nextsync::core::notifications::DesktopNotifier> =
                 std::rc::Rc::new(nextsync::core::notifications::FreedesktopNotifier);
             let notifications_enabled = config.general.show_notifications;
@@ -126,6 +125,9 @@ fn main() {
                 notifier: Some(notifier.clone()),
                 notifications_enabled,
             });
+            // Start the per-folder filesystem watchers and progress forwarders
+            // (main-loop consumers, production only).
+            account_manager.connect_all_glue();
 
             // Show the server's own notifications (shares, comments, mentions)
             // as desktop notifications when the preference is on (issue #31).

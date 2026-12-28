@@ -23,13 +23,14 @@ use crate::core::debounce::TimeoutSource;
 use crate::core::delete_guard::DeleteGuard;
 use crate::core::engine_writes::EngineWrites;
 use crate::core::exclusions::ExclusionMatcher;
+use crate::core::log::LogBuffer;
 use crate::core::network::NetworkWatcher;
 use crate::core::power::PowerWatcher;
 use crate::core::scheduler::{DeleteAlert, Scheduler, SyncRunner};
 use crate::core::suspend::SuspendWatcher;
 use crate::core::sync_permit::SyncPermit;
 use crate::core::triggers::Trigger;
-use crate::core::watcher::{FsWatcher, WatcherEvent};
+use crate::core::watcher::{FsWatcher, WatcherError, WatcherEvent};
 use crate::nextcloud::push::{
     push_suppresses_interval_poll, remote_push_supported, NotifyPushClient,
 };
@@ -321,6 +322,40 @@ impl Clone for FolderRuntime {
     }
 }
 
+/// Initial delay before retrying a failed filesystem watch, doubling on every
+/// failure up to [`WATCHER_RETRY_MAX`] so a permanently broken backend cannot
+/// spin the loop (issue #378).
+const WATCHER_RETRY_INITIAL: Duration = Duration::from_secs(1);
+const WATCHER_RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// How the consumer reacts to a degraded watcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DegradedReaction {
+    /// Re-register immediately: the event history is incomplete (overflow).
+    Rescan,
+    /// Warn, request one run and re-register later with a growing delay.
+    BackOff,
+}
+
+/// Only an [`WatcherError::Overflow`] re-registers immediately. A watch limit,
+/// an unavailable backend or an I/O error would fail again right away and spin
+/// the loop, so those back off and retry with a growing delay instead
+/// (issue #378).
+fn react_to_degraded(error: &WatcherError) -> DegradedReaction {
+    match error {
+        WatcherError::Overflow => DegradedReaction::Rescan,
+        WatcherError::WatchLimit(_) | WatcherError::Unavailable(_) | WatcherError::Io(_) => {
+            DegradedReaction::BackOff
+        }
+    }
+}
+
+/// The next retry delay after a failed watch: exponential backoff capped at
+/// [`WATCHER_RETRY_MAX`].
+fn next_retry_delay(previous: Duration) -> Duration {
+    (previous * 2).min(WATCHER_RETRY_MAX)
+}
+
 impl FolderRuntime {
     /// Build the runtime for one folder pair.
     ///
@@ -370,27 +405,46 @@ impl FolderRuntime {
     /// enabled, and forward its events to the scheduler on the main loop.
     ///
     /// Must be called once from the thread owning the main context (the app
-    /// startup, never inside unit tests). `local_root` must exist; when it
-    /// does not, the watcher is skipped (the scheduler still works through
-    /// intervals/push/manual). `Change` events request a [`Trigger::LocalInotify`]
-    /// sync; a degraded watcher is rebuilt through [`FsWatcher::rescan`], which
-    /// re-registers the tree and emits a [`WatcherEvent::Rescan`].
-    pub fn connect_watcher(&mut self, account: &AccountConfig) {
-        if !account.sync.local_inotify_enabled {
+    /// startup, never inside unit tests). When the watcher cannot start, the
+    /// reason is written to the activity log and the task retries with a
+    /// growing delay (issue #378). `Change` events request a
+    /// [`Trigger::LocalInotify`] sync; a degraded watcher is rebuilt through
+    /// [`FsWatcher::rescan`], which re-registers the tree and emits a
+    /// [`WatcherEvent::Rescan`].
+    pub fn connect_watcher(&mut self, account: &AccountConfig, logger: Option<LogBuffer>) {
+        if !account.sync.local_inotify_enabled || self.watcher_task.is_some() {
             return;
         }
+        let root = std::path::PathBuf::from(&self.folder.local_root);
         let matcher = ExclusionMatcher::new(
             account.sync.exclude_patterns.clone(),
             account.sync.exclude_patterns_enabled,
         );
-        let Ok((watcher, receiver)) = FsWatcher::start(&self.folder.local_root, matcher) else {
-            // Folder not present yet (or backend unavailable): skip silently;
-            // the scheduler still runs through the other triggers.
-            return;
-        };
         let scheduler = self.scheduler.clone();
         let task = glib::spawn_future_local(async move {
-            let mut watcher = watcher;
+            // Start the watcher, retrying with a growing delay while the
+            // backend stays unavailable (folder on an unmounted disk, no
+            // watches left). Each failure is written to the activity log so
+            // the user knows why local changes wait for the poll (issue #378).
+            let mut start_delay = WATCHER_RETRY_INITIAL;
+            let (mut watcher, receiver) = loop {
+                match FsWatcher::start(&root, matcher.clone()) {
+                    Ok(pair) => break pair,
+                    Err(error) => {
+                        if let Some(logger) = &logger {
+                            let folder = root.display().to_string();
+                            logger.append(
+                                &t("Cannot monitor changes in {folder}: {reason}")
+                                    .replace("{folder}", &folder)
+                                    .replace("{reason}", error.reason()),
+                            );
+                        }
+                        glib::timeout_future(start_delay).await;
+                        start_delay = next_retry_delay(start_delay);
+                    }
+                }
+            };
+            let mut retry_delay = WATCHER_RETRY_INITIAL;
             while let Ok(event) = receiver.recv().await {
                 // An overflow may have been flagged while the buffer was full
                 // (issue #134): it cannot be delivered through the full
@@ -408,13 +462,50 @@ impl FolderRuntime {
                     WatcherEvent::Rescan => {
                         scheduler.request(Trigger::LocalInotify);
                     }
-                    WatcherEvent::Degraded(_) => {
-                        watcher.rescan();
-                    }
+                    WatcherEvent::Degraded(error) => match react_to_degraded(&error) {
+                        DegradedReaction::Rescan => watcher.rescan(),
+                        DegradedReaction::BackOff => {
+                            // Re-registering right away would fail again and
+                            // spin the loop (issue #378): warn, ask for one run
+                            // so the missed events reconcile, and retry later.
+                            if let Some(logger) = &logger {
+                                let folder = root.display().to_string();
+                                logger.append(
+                                    &t("Change monitoring was interrupted for {folder}: {reason}")
+                                        .replace("{folder}", &folder)
+                                        .replace("{reason}", error.reason()),
+                                );
+                            }
+                            scheduler.request(Trigger::LocalInotify);
+                            glib::timeout_future(retry_delay).await;
+                            watcher.rescan();
+                            retry_delay = next_retry_delay(retry_delay);
+                        }
+                    },
                 }
             }
         });
         self.watcher_task = Some(task);
+    }
+
+    /// Abort the filesystem watcher task, if one is running, and forget it.
+    ///
+    /// Aborting (not dropping) the [`glib::JoinHandle`] stops the task: a
+    /// dropped handle detaches it and a removed folder would keep its inotify
+    /// watches until the app closes (issue #378).
+    fn abort_watcher(&mut self) {
+        if let Some(task) = self.watcher_task.take() {
+            task.abort();
+        }
+    }
+
+    /// Reconcile the filesystem watcher with the current sync settings: create
+    /// it when local inotify is enabled, abort it otherwise, applying any new
+    /// exclusion patterns. Must be called from the main-loop thread (production)
+    /// like [`connect_watcher`](Self::connect_watcher).
+    pub fn reconcile_watcher(&mut self, account: &AccountConfig, logger: Option<LogBuffer>) {
+        self.abort_watcher();
+        self.connect_watcher(account, logger);
     }
 
     /// Forward parsed progress events to `state` on the GLib main loop.
@@ -533,10 +624,13 @@ impl FolderRuntime {
         self.scheduler.credentials_renewed();
     }
 
-    /// Stop the scheduler, cancelling pending work and timers.
+    /// Stop the scheduler, cancelling pending work and timers, and abort the
+    /// filesystem watcher so a removed folder drops its inotify watches
+    /// (issue #378).
     pub fn stop(&mut self) {
         self.scheduler.stop();
         self.timers.stop();
+        self.abort_watcher();
     }
 }
 
@@ -983,8 +1077,12 @@ impl AccountRuntime {
     /// this, so they stay deterministic without a GLib loop.
     pub fn connect_glue(&mut self) {
         let account = self.account.clone();
+        let logger = self
+            .activity
+            .as_ref()
+            .map(|activity| activity.logger.clone());
         for runtime in self.folders.values_mut() {
-            runtime.connect_watcher(&account);
+            runtime.connect_watcher(&account, logger.clone());
             runtime.connect_progress();
         }
         self.glue_connected = true;
@@ -1084,6 +1182,17 @@ impl AccountRuntime {
         self.account = account.clone();
         for runtime in self.folders.values_mut() {
             runtime.reconfigure(account);
+            // Reconcile the filesystem watcher with the new settings ("Monitor
+            // filesystem changes" and the exclusion patterns). Only in
+            // production (the main-loop thread): the tests drive the runtimes
+            // without GLib, so the watcher task is left untouched there.
+            if self.glue_connected {
+                let logger = self
+                    .activity
+                    .as_ref()
+                    .map(|activity| activity.logger.clone());
+                runtime.reconcile_watcher(account, logger);
+            }
         }
         self.sync_folders();
         if push_was_enabled != account.sync.remote_push_enabled {
@@ -1164,7 +1273,11 @@ impl AccountRuntime {
         // The app wires the folders it starts with once, at startup. One added
         // later has to be wired here, before its first run (#356).
         if self.glue_connected {
-            runtime.connect_watcher(&self.account);
+            let logger = self
+                .activity
+                .as_ref()
+                .map(|activity| activity.logger.clone());
+            runtime.connect_watcher(&self.account, logger);
             runtime.connect_progress();
         }
         if let Some(activity) = &self.activity {
@@ -2992,6 +3105,143 @@ mod tests {
             "alice@cloud.example.com · /home/alice/Nextcloud: Synchronization failed — view the log safety abort: mass delete"
         );
         crate::util::i18n::reset_locale();
+    }
+
+    // ---- filesystem watcher lifecycle (issue #378) -------------------------
+
+    /// Build a folder runtime whose local root is `root` and whose local
+    /// inotify switch follows `enabled`.
+    fn watcher_runtime(root: &str, enabled: bool) -> (FolderRuntime, AccountConfig) {
+        let mut account = sample_account(false);
+        account.sync.local_inotify_enabled = enabled;
+        let folder = FolderConfig {
+            id: "watcher-folder".to_string(),
+            local_root: root.to_string(),
+            remote_path: "/docs".to_string(),
+            space_id: None,
+            size_confirmed: false,
+        };
+        let runtime = FolderRuntime::new(
+            &account,
+            folder,
+            &NetworkConfig::default(),
+            Box::new(SyncConfigRecorder::default()),
+            fake_source(),
+            None,
+            None,
+        );
+        (runtime, account)
+    }
+
+    fn offline_logger() -> LogBuffer {
+        LogBuffer::with_options(crate::core::log::LogBufferOptions {
+            save_to_disk: false,
+            ..crate::core::log::LogBufferOptions::default()
+        })
+    }
+
+    /// Only an overflow re-registers immediately; a watch limit, an unavailable
+    /// backend or an I/O error would fail again right away and spin the loop
+    /// (issue #378).
+    #[test]
+    fn only_an_overflow_re_registers_immediately() {
+        assert_eq!(
+            react_to_degraded(&WatcherError::Overflow),
+            DegradedReaction::Rescan
+        );
+        assert_eq!(
+            react_to_degraded(&WatcherError::WatchLimit("too many watches".to_string())),
+            DegradedReaction::BackOff
+        );
+        assert_eq!(
+            react_to_degraded(&WatcherError::Unavailable("not a directory".to_string())),
+            DegradedReaction::BackOff
+        );
+        assert_eq!(
+            react_to_degraded(&WatcherError::Io("permission denied".to_string())),
+            DegradedReaction::BackOff
+        );
+    }
+
+    #[test]
+    fn the_retry_delay_grows_and_caps() {
+        assert_eq!(
+            next_retry_delay(WATCHER_RETRY_INITIAL),
+            Duration::from_secs(2)
+        );
+        assert_eq!(next_retry_delay(Duration::from_secs(32)), WATCHER_RETRY_MAX);
+        assert_eq!(next_retry_delay(WATCHER_RETRY_MAX), WATCHER_RETRY_MAX);
+    }
+
+    /// A watcher that cannot start (the local root does not exist) writes the
+    /// reason to the activity log instead of failing silently (issue #378).
+    #[test]
+    fn a_watcher_that_cannot_start_logs_the_reason() {
+        let logger = offline_logger();
+        let (mut runtime, account) = watcher_runtime("/nonexistent-nxs-watch-root", true);
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                runtime.connect_watcher(&account, Some(logger.clone()));
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    context.iteration(false);
+                    if logger
+                        .recent_lines(10)
+                        .iter()
+                        .any(|line| line.contains("Cannot monitor changes in"))
+                    {
+                        break;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the watcher failure was not written to the log"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                runtime.stop();
+            })
+            .unwrap();
+    }
+
+    /// Turning "Monitor filesystem changes" on starts the watcher, turning it
+    /// off aborts it, and `stop` aborts it too, so a removed folder does not
+    /// keep its inotify watches (issue #378).
+    #[test]
+    fn monitoring_creates_aborts_and_stop_aborts_the_watcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let (mut runtime, account) = watcher_runtime(&root, true);
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                runtime.connect_watcher(&account, None);
+                assert!(
+                    runtime.watcher_task.is_some(),
+                    "enabling monitoring must start the watcher"
+                );
+
+                let mut disabled = account.clone();
+                disabled.sync.local_inotify_enabled = false;
+                runtime.reconcile_watcher(&disabled, None);
+                assert!(
+                    runtime.watcher_task.is_none(),
+                    "disabling monitoring must abort the watcher"
+                );
+
+                runtime.reconcile_watcher(&account, None);
+                assert!(
+                    runtime.watcher_task.is_some(),
+                    "re-enabling monitoring must restart the watcher"
+                );
+
+                runtime.stop();
+                assert!(
+                    runtime.watcher_task.is_none(),
+                    "stop must abort the watcher"
+                );
+            })
+            .unwrap();
     }
 }
 
