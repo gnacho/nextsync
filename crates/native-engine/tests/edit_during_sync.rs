@@ -196,3 +196,46 @@ fn a_version_saved_by_someone_else_after_our_upload_is_not_recorded_as_ours() {
     assert_eq!(server.read("a.txt").as_deref(), Some("theirs"));
     assert_eq!(read(root.path(), "a.txt").as_deref(), Some("theirs"));
 }
+
+/// Writes a newer version on the server the moment our upload of `a.txt`
+/// starts, after the listing but before the PUT goes out (#414).
+struct WriteBeforeUpload<'a>(&'a Server);
+
+impl ProgressSink for WriteBeforeUpload<'_> {
+    fn event(&self, p: Progress) {
+        if p.action == "upload"
+            && p.path == "a.txt"
+            && p.bytes_done == 0
+            && self.0.read("a.txt").as_deref() == Some("base")
+        {
+            self.0.write("a.txt", "theirs");
+        }
+    }
+}
+
+/// #414: the upload of an already-synchronized file is guarded by the listed
+/// ETag, so a version another client saved after the listing survives.
+#[test]
+fn a_version_saved_after_the_listing_but_before_the_upload_is_not_overwritten() {
+    let server = Server::start();
+    server.write("a.txt", "base");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+
+    // A local edit queues an upload of the already-synchronized file.
+    std::fs::write(root.path().join("a.txt"), "mine").unwrap();
+    let summary = Engine::new(config(&server, root.path()))
+        .run(&WriteBeforeUpload(&server), &CancelToken::new())
+        .unwrap();
+
+    // The other version survives: our upload was refused, never recorded done.
+    assert_eq!(summary.uploaded, 0);
+    assert_eq!(summary.errors, 1);
+    assert_eq!(server.read("a.txt").as_deref(), Some("theirs"));
+
+    // The next run sees both sides and keeps both.
+    let second = sync(&server, root.path());
+    assert_eq!(second.conflicts, 1);
+    assert_eq!(server.read("a.txt").as_deref(), Some("theirs"));
+    assert_eq!(conflicted_copy(root.path()).as_deref(), Some("mine"));
+}

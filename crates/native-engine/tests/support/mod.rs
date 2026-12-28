@@ -408,6 +408,17 @@ fn respond(
             {
                 return (412, Vec::new());
             }
+            // If-Match: refuse to replace a version that changed since the
+            // listing (#414). The client sends the ETag with quotes.
+            if let Some(expected) = headers.get("if-match") {
+                let current = state
+                    .nodes
+                    .get(path)
+                    .map(|node| format!("\"e{}\"", node.etag));
+                if current.as_deref() != Some(expected.as_str()) {
+                    return (412, Vec::new());
+                }
+            }
             if !state.nodes.contains_key(&parent(path)) {
                 return (409, Vec::new());
             }
