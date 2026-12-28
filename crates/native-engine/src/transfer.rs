@@ -373,8 +373,10 @@ pub fn upload(
     upload_root: &str,
     space_root: &str,
     mtime: i64,
-    // The listing did not show this path: refuse to replace anything there.
-    create: bool,
+    // The ETag the listing showed for this path, `None` when the path was not
+    // listed. Sent as a precondition so the upload cannot replace a version
+    // another client saved after the listing (#414).
+    listed_etag: Option<&str>,
     threshold: u64,
     max_retries: u32,
     cancel: &CancelToken,
@@ -383,6 +385,10 @@ pub fn upload(
 ) -> Result<Option<String>> {
     let size = std::fs::metadata(local)?.len();
     let mut reporter = ProgressReporter::new(sink, "upload", path, size);
+    // A new file was not listed; a known ETag guards an existing one. An empty
+    // ETag is unknown and carries no condition (#414).
+    let create = listed_etag.is_none();
+    let if_match = quoted_etag(listed_etag);
     if size >= threshold {
         // Neither chunked v2 nor TUS takes the plain PUT precondition, so ask.
         if create && exists(client, dest_url)? {
@@ -399,6 +405,7 @@ pub fn upload(
                 upload_root,
                 dest_url,
                 mtime,
+                if_match.as_deref(),
                 max_retries,
                 cancel,
                 &mut reporter,
@@ -409,12 +416,22 @@ pub fn upload(
                 space_root,
                 dest_url,
                 mtime,
+                if_match.as_deref(),
                 max_retries,
                 cancel,
                 &mut reporter,
             ),
         }
     } else {
+        // On OpenCloud reva ignores `If-None-Match: *`, so a new file has to
+        // be checked the same way the chunked path checks it (#414).
+        if create && provider == crate::Provider::OpenCloud && exists(client, dest_url)? {
+            return Err(Error::Http {
+                status: 412,
+                url: dest_url.to_string(),
+                body: "appeared on the server since it was listed".into(),
+            });
+        }
         let mut last = None;
         for attempt in 0..=max_retries {
             if cancel.is_cancelled() {
@@ -425,7 +442,14 @@ pub fn upload(
             } else {
                 None
             };
-            match client.put_file(dest_url, local, Some(mtime), cs.as_deref(), create) {
+            match client.put_file(
+                dest_url,
+                local,
+                Some(mtime),
+                cs.as_deref(),
+                create,
+                if_match.as_deref(),
+            ) {
                 Ok(etag) => {
                     reporter.finish();
                     return Ok(etag);
@@ -608,6 +632,37 @@ fn sha1_hex(path: &Path) -> Result<String> {
         .collect())
 }
 
+/// The quoted ETag for an `If-Match` precondition, `None` when it is empty or
+/// unknown. The official clients never send the header for an empty ETag
+/// (nextcloud-desktop `propagateupload.cpp`, `empty_etag`) (#414).
+fn quoted_etag(etag: Option<&str>) -> Option<String> {
+    etag.filter(|etag| !etag.is_empty())
+        .map(|etag| format!("\"{etag}\""))
+}
+
+/// The path of a URL, everything after the host. The `If` header names the
+/// destination of a chunked MOVE this way (#414).
+fn url_path(url: &str) -> &str {
+    match url.find("://") {
+        Some(scheme_end) => {
+            let rest = &url[scheme_end + 3..];
+            match rest.find('/') {
+                Some(slash) => &rest[slash..],
+                None => "/",
+            }
+        }
+        None => url,
+    }
+}
+
+/// The `If` header a chunked MOVE sends to guard its destination: a tagged
+/// list whose resource is the destination path and whose condition is the
+/// already-quoted ETag the listing showed
+/// (nextcloud-desktop `propagateuploadng.cpp`, `finishUpload`) (#414).
+fn if_header_for(dest_url: &str, quoted_etag: &str) -> String {
+    format!("<{}> ([{}])", url_path(dest_url), quoted_etag)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn chunked_v2(
     client: &HttpClient,
@@ -615,6 +670,7 @@ fn chunked_v2(
     upload_root: &str,
     dest_url: &str,
     mtime: i64,
+    if_match: Option<&str>,
     max_retries: u32,
     cancel: &CancelToken,
     reporter: &mut ProgressReporter,
@@ -687,18 +743,21 @@ fn chunked_v2(
     // validates this checksum on MOVE and rejects the file instead of
     // publishing corrupt content.
     let checksum = format!("SHA1:{}", sha1_hex(local)?);
-    let moved = client.request_raw(
-        "MOVE",
-        &src,
-        &[
-            ("Destination", dest_url),
-            ("Overwrite", "T"),
-            ("OC-Total-Length", &total),
-            ("X-OC-Mtime", &mt),
-            ("OC-Checksum", &checksum),
-        ],
-        None,
-    )?;
+    let if_header;
+    let mut move_headers: Vec<(&str, &str)> = vec![
+        ("Destination", dest_url),
+        ("Overwrite", "T"),
+        ("OC-Total-Length", &total),
+        ("X-OC-Mtime", &mt),
+        ("OC-Checksum", &checksum),
+    ];
+    if let Some(etag) = if_match {
+        // `If-Match` on a MOVE addresses the source; the destination needs the
+        // same condition as an `If` header (#414).
+        if_header = if_header_for(dest_url, etag);
+        move_headers.push(("If", &if_header));
+    }
+    let moved = client.request_raw("MOVE", &src, &move_headers, None)?;
     let etag = crate::http::response_etag(&moved);
     let status = moved.status().as_u16();
     if !(200..=299).contains(&status) {
@@ -721,6 +780,7 @@ fn tus(
     space_root: &str,
     dest_url: &str,
     mtime: i64,
+    if_match: Option<&str>,
     max_retries: u32,
     cancel: &CancelToken,
     reporter: &mut ProgressReporter,
@@ -748,17 +808,18 @@ fn tus(
             return Err(Error::Cancelled);
         }
         if location.is_none() {
-            let resp = client.request_raw(
-                "POST",
-                space_root,
-                &[
-                    ("Tus-Resumable", "1.0.0"),
-                    ("Upload-Length", &len),
-                    ("Upload-Metadata", &meta),
-                    ("Content-Length", "0"),
-                ],
-                None,
-            );
+            let mut headers: Vec<(&str, &str)> = vec![
+                ("Tus-Resumable", "1.0.0"),
+                ("Upload-Length", &len),
+                ("Upload-Metadata", &meta),
+                ("Content-Length", "0"),
+            ];
+            // reva compares `If-Match` on the creation POST with the quotes
+            // included (opencloud-desktop `propagateuploadtus.cpp`) (#414).
+            if let Some(etag) = if_match {
+                headers.push(("If-Match", etag));
+            }
+            let resp = client.request_raw("POST", space_root, &headers, None);
             let resp = match resp {
                 Ok(r) => r,
                 Err(e) => {
@@ -986,6 +1047,34 @@ mod tests {
     }
 
     #[test]
+    fn a_known_etag_is_quoted_for_the_precondition() {
+        assert_eq!(quoted_etag(Some("e1")).as_deref(), Some("\"e1\""));
+    }
+
+    #[test]
+    fn an_empty_or_unknown_etag_sends_no_precondition() {
+        assert_eq!(quoted_etag(None), None);
+        assert_eq!(quoted_etag(Some("")), None);
+    }
+
+    #[test]
+    fn the_chunked_if_header_names_the_destination() {
+        assert_eq!(
+            if_header_for("http://h:8080/remote.php/dav/files/user/a.txt", "\"e1\""),
+            "</remote.php/dav/files/user/a.txt> ([\"e1\"])"
+        );
+    }
+
+    #[test]
+    fn url_path_keeps_everything_after_the_host() {
+        assert_eq!(
+            url_path("http://h:8080/remote.php/dav/files/user/a%20b.txt"),
+            "/remote.php/dav/files/user/a%20b.txt"
+        );
+        assert_eq!(url_path("http://h"), "/");
+    }
+
+    #[test]
     fn a_failed_rename_never_deletes_the_destination() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("a.txt");
@@ -1093,7 +1182,8 @@ mod chunk_resume_tests {
             &upload_root,
             &base,
             mtime,
-            false,
+            // An existing file with no listed ETag: no precondition.
+            Some(""),
             CHUNK,
             0,
             &cancel,

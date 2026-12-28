@@ -414,6 +414,27 @@ fn a_skipped_file_is_reported_and_tried_again_later() {
     assert_eq!(server.read("up.txt").as_deref(), Some("mine"));
 }
 
+/// #414: a 412 precondition failure is a soft error: it never counts towards
+/// the blacklist, so the file is attempted again on the next run instead of
+/// being left alone after repeated failures.
+#[test]
+fn a_precondition_failure_is_never_blacklisted() {
+    let server = Server::start();
+    server.fail("PUT", "up.txt", 412, 10);
+    let root = tempfile::tempdir().unwrap();
+    write_local(root.path(), "up.txt", "mine", MODIFIED_EPOCH);
+
+    for _ in 0..3 {
+        assert_eq!(sync(&server, root.path()).errors, 1);
+    }
+
+    server.take_log();
+    let summary = sync(&server, root.path());
+    assert_eq!((summary.uploaded, summary.errors), (0, 1));
+    // Unlike a hard error, a 412 is never blacklisted: the PUT still goes out.
+    assert!(server.take_log().iter().any(|l| l == "PUT up.txt"));
+}
+
 #[test]
 fn the_wait_after_repeated_failures_grows_up_to_a_day() {
     let hours: Vec<i64> = (2..=9)

@@ -34,9 +34,13 @@ fn failure_signature(
     remote: &BTreeMap<&str, &RemoteEntry>,
 ) -> String {
     // A transfer the server or connection may simply allow later does not
-    // count, and neither does a file that changed here while it was being
-    // transferred: the next run re-plans it as a conflict (#413, #416).
-    if crate::transfer::retryable(error) || matches!(error, Error::LocalChanged(_)) {
+    // count, and neither does a file that changed on either side while it was
+    // being transferred: the next run re-plans it as a conflict (#413, #414).
+    // A 412 precondition failure means exactly that on the server side.
+    if crate::transfer::retryable(error)
+        || matches!(error, Error::LocalChanged(_))
+        || matches!(error, Error::Http { status: 412, .. })
+    {
         String::new()
     } else {
         signature_for(action, local, remote)
@@ -911,7 +915,7 @@ impl Engine {
             &ep.upload_root,
             &ep.space_root,
             entry.mtime,
-            !rem.contains_key(rel.as_str()),
+            rem.get(rel.as_str()).map(|r| r.etag.as_str()),
             self.cfg.chunk_threshold,
             self.cfg.max_retries,
             cancel,
@@ -1010,7 +1014,7 @@ impl Engine {
                     &ep.upload_root,
                     &ep.space_root,
                     entry.mtime,
-                    !rem.contains_key(rel.as_str()),
+                    rem.get(rel.as_str()).map(|r| r.etag.as_str()),
                     self.cfg.chunk_threshold,
                     self.cfg.max_retries,
                     cancel,

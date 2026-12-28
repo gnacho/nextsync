@@ -265,6 +265,9 @@ impl HttpClient {
         self.fetch(url, headers)
     }
 
+    /// `if_match` is the quoted `If-Match` header value to guard an existing
+    /// file with, or `None` when there is no known ETag. It is built by the
+    /// caller: an empty ETag already became `None` there.
     pub fn put_file(
         &self,
         url: &str,
@@ -272,6 +275,7 @@ impl HttpClient {
         mtime: Option<i64>,
         checksum: Option<&str>,
         create: bool,
+        if_match: Option<&str>,
     ) -> Result<Option<String>> {
         let file = std::fs::File::open(path)?;
         let mtime_s = mtime.map(|m| m.to_string()).unwrap_or_default();
@@ -285,6 +289,10 @@ impl HttpClient {
         if create {
             // 412 instead of replacing a file the listing did not show (#357).
             headers.push(("If-None-Match", "*"));
+        } else if let Some(etag) = if_match {
+            // 412 instead of replacing a version another client saved after
+            // the listing (#414).
+            headers.push(("If-Match", etag));
         }
         let m = ureq::http::Method::from_bytes(b"PUT").unwrap();
         let mut b = ureq::http::Request::builder()

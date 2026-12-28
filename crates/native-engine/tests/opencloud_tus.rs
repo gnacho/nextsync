@@ -526,6 +526,17 @@ fn respond(
                 return Response::empty(400);
             };
             let path = filename.trim_start_matches('/').to_string();
+            // If-Match: refuse to replace a version that changed since the
+            // listing (#414). reva compares the ETag with the quotes included.
+            if let Some(expected) = headers.get("if-match") {
+                let current = state
+                    .nodes
+                    .get(&path)
+                    .map(|node| format!("\"e{}\"", node.etag));
+                if current.as_deref() != Some(expected.as_str()) {
+                    return Response::empty(412);
+                }
+            }
             let parent_ok = match path.rsplit_once('/') {
                 Some((dir, _)) => state
                     .nodes
@@ -620,7 +631,7 @@ fn direct_upload(
         &space_root,
         &space_root,
         mtime,
-        true,
+        None,
         1,
         max_retries,
         &CancelToken::new(),
@@ -709,6 +720,52 @@ fn edited_tus_file_updates_its_name_on_opencloud() {
         ),
         (0, 0, 0, 0, 0, 0)
     );
+}
+
+/// Writes a newer version on the server the moment the TUS upload of
+/// `race.txt` starts, after the listing but before the creation POST (#414).
+struct ChangeBeforeTusUpload<'a>(&'a OpenCloudServer);
+
+impl native_engine::ProgressSink for ChangeBeforeTusUpload<'_> {
+    fn event(&self, p: native_engine::Progress) {
+        if p.action == "upload"
+            && p.path == "race.txt"
+            && p.bytes_done == 0
+            && self.0.read("race.txt").as_deref() == Some("base")
+        {
+            self.0.seed("race.txt", "theirs", MODIFIED_EPOCH + 240);
+        }
+    }
+}
+
+/// #414: a TUS upload is guarded by the listed ETag on its creation POST, so a
+/// version another client saved after the listing survives.
+#[test]
+fn tus_upload_does_not_replace_a_version_saved_after_listing() {
+    let server = OpenCloudServer::start();
+    server.seed("race.txt", "base", MODIFIED_EPOCH);
+    let temp = tempfile::tempdir().unwrap();
+
+    let first = sync(&server, temp.path());
+    assert_eq!((first.downloaded, first.uploaded, first.errors), (1, 0, 0));
+
+    let local = temp.path().join("race.txt");
+    std::fs::write(&local, b"mine").unwrap();
+    set_mtime(&local, MODIFIED_EPOCH + 120);
+
+    let second = Engine::new(config(&server, temp.path()))
+        .run(&ChangeBeforeTusUpload(&server), &CancelToken::new())
+        .unwrap();
+
+    assert_eq!(
+        (second.downloaded, second.uploaded, second.errors),
+        (0, 0, 1)
+    );
+    assert_eq!(server.read("race.txt").as_deref(), Some("theirs"));
+
+    let third = sync(&server, temp.path());
+    assert_eq!(third.conflicts, 1);
+    assert_eq!(server.read("race.txt").as_deref(), Some("theirs"));
 }
 
 /// A retry keeps the upload URL and resumes from the offset the server has.
