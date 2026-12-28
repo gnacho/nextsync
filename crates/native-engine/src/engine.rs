@@ -3,11 +3,13 @@
 use crate::db::{DbEntry, StateDb};
 use crate::http::{percent_encode_path, HttpClient, HttpOptions, RemoteEntry};
 use crate::local::{scan_local, LocalEntry};
-use crate::reconcile::{deletes_of_renamed_files, reconcile, Action};
+use crate::reconcile::{
+    deletes_of_locally_renamed_files, deletes_of_renamed_files, reconcile, Action,
+};
 use crate::{
     CancelToken, EngineConfig, Error, ExitState, Progress, ProgressSink, Provider, Result,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -97,7 +99,7 @@ pub fn check_delete_guard(
         .iter()
         .filter(|a| matches!(a, Action::DeleteRemote { .. }))
         .count();
-    if known > 0 && local_tracked == 0 {
+    if known > 0 && local_tracked == 0 && cfg.approved_paths.is_empty() {
         return Err(Error::Safety(
             "local folder is empty but the journal is not; refusing to delete".into(),
         ));
@@ -813,7 +815,9 @@ impl Engine {
 
     /// The old name of a file that the server only renamed is not a loss, so it
     /// does not count. Otherwise replacing a synchronized folder with another
-    /// one would be refused on every run.
+    /// one would be refused on every run. The same holds for a local rename
+    /// (#418): its `DeleteRemote` matches an `Upload` of the same size and date.
+    /// Paths approved by the app for this one run are excused too.
     fn guard_deletes(
         &self,
         plan: &[Action],
@@ -823,9 +827,23 @@ impl Engine {
         db: &StateDb,
     ) -> Result<()> {
         let renamed = deletes_of_renamed_files(plan, local, remote, db_entries);
+        let locally_renamed = deletes_of_locally_renamed_files(plan, local, db_entries);
+        let approved: HashSet<&str> = self
+            .cfg
+            .delete_guard
+            .approved_paths
+            .iter()
+            .map(String::as_str)
+            .collect();
         let counted: Vec<Action> = plan
             .iter()
-            .filter(|a| !(a.is_delete() && renamed.contains(a.rel())))
+            .filter(|a| {
+                let rel = a.rel();
+                !(a.is_delete()
+                    && (renamed.contains(rel)
+                        || locally_renamed.contains(rel)
+                        || approved.contains(rel)))
+            })
             .cloned()
             .collect();
         check_delete_guard(&self.cfg.delete_guard, &counted, local.len(), db.count()?)

@@ -3,10 +3,12 @@
 //! Runs the reconciliation in-process against the provider's WebDAV API; the
 //! app no longer shells out to an external sync binary.
 
-use crate::core::scheduler::{SyncOutcome, SyncResult, SyncRunner};
+use crate::core::scheduler::{DeleteApproval, SyncOutcome, SyncResult, SyncRunner};
 use crate::nextcloud::credentials::{CredentialLookup, CredentialSource, KeyringCredentialSource};
 use crate::nextcloud::sync_progress::SyncProgress;
-use crate::storage::config::{AccountConfig, ConfigStore, FolderConfig, NetworkConfig};
+use crate::storage::config::{
+    AccountConfig, ConfigStore, DeleteGuardConfig, FolderConfig, NetworkConfig,
+};
 use native_engine::{
     CancelToken, Engine, EngineConfig, ExitState, Progress, ProgressSink, Provider,
 };
@@ -63,6 +65,7 @@ pub struct NativeEngineRunner {
     config_store: Option<ConfigStore>,
     cancel: CancelToken,
     another_sync_needed: Rc<Cell<bool>>,
+    delete_approval: DeleteApproval,
 }
 
 impl NativeEngineRunner {
@@ -81,6 +84,7 @@ impl NativeEngineRunner {
             config_store: ConfigStore::new().ok(),
             cancel: CancelToken::new(),
             another_sync_needed: Rc::default(),
+            delete_approval: DeleteApproval::None,
         }
     }
 
@@ -122,6 +126,22 @@ impl NativeEngineRunner {
             Vec::new()
         };
         cfg.delete_guard.enabled = self.account.delete_guard.enabled;
+        // The engine guard uses the account's own thresholds, not its own
+        // hardcoded defaults, so a limit changed in Settings applies (issue #418).
+        cfg.delete_guard.max_delete_ratio =
+            self.account.delete_guard.percent_threshold.clamp(1, 100) as f64 / 100.0;
+        cfg.delete_guard.min_group = self.account.delete_guard.count_threshold.max(1) as usize;
+        // A one-time approval exempts the reviewed paths (or the whole run)
+        // from the engine guard, for that run only (issue #418).
+        match &self.delete_approval {
+            DeleteApproval::None => {}
+            DeleteApproval::Paths(paths) => {
+                cfg.delete_guard.approved_paths = paths.clone();
+            }
+            DeleteApproval::All => {
+                cfg.delete_guard.enabled = false;
+            }
+        }
         cfg.conflict_policy = match self.account.sync.conflict_policy {
             crate::storage::config::ConflictPolicy::KeepBoth => {
                 native_engine::ConflictPolicy::KeepBoth
@@ -263,6 +283,14 @@ impl SyncRunner for NativeEngineRunner {
         self.account.sync = sync.clone();
     }
 
+    fn set_delete_approval(&mut self, approval: DeleteApproval) {
+        self.delete_approval = approval;
+    }
+
+    fn update_delete_guard(&mut self, guard: &DeleteGuardConfig) {
+        self.account.delete_guard = guard.clone();
+    }
+
     fn take_another_sync_needed(&mut self) -> bool {
         self.another_sync_needed.take()
     }
@@ -287,6 +315,9 @@ fn classify_error(error: &native_engine::Error) -> (SyncOutcome, Option<String>)
         native_engine::Error::Http { status, .. } if matches!(*status, 502..=504) => {
             (SyncOutcome::NetworkError, None)
         }
+        // The engine's deletion guard stopped the run: the app raises the same
+        // review it would for a mass local deletion (issue #418).
+        native_engine::Error::Safety(_) => (SyncOutcome::DeleteGuardBlocked, None),
         other => (SyncOutcome::Failed, Some(other.to_string())),
     }
 }
@@ -461,6 +492,71 @@ mod tests {
         );
 
         assert!(runner.config("secret").sync_hidden_files);
+    }
+
+    /// Issue #418: turning the guard off in Settings must reach the engine on
+    /// the next run, without restarting the app.
+    #[test]
+    fn delete_guard_update_changes_the_engine_for_the_next_run() {
+        let (tx, _rx) = async_channel::bounded(4);
+        let mut runner = NativeEngineRunner::new(
+            account(
+                crate::nextcloud::provider::Provider::OpenCloud,
+                "https://cloud.example.com/",
+            ),
+            folder("/tmp/ignored"),
+            NetworkConfig::default(),
+            tx,
+        );
+        assert!(runner.config("secret").delete_guard.enabled);
+
+        let guard = crate::storage::config::DeleteGuardConfig {
+            enabled: false,
+            count_threshold: 42,
+            percent_threshold: 33,
+        };
+        <NativeEngineRunner as crate::core::scheduler::SyncRunner>::update_delete_guard(
+            &mut runner,
+            &guard,
+        );
+
+        let cfg = runner.config("secret");
+        assert!(!cfg.delete_guard.enabled);
+        // The account's thresholds feed the engine guard, not its defaults.
+        assert_eq!(cfg.delete_guard.min_group, 42);
+        assert!((cfg.delete_guard.max_delete_ratio - 0.33).abs() < 1e-9);
+    }
+
+    /// Issue #418: a one-time approval reaches the engine config for that run
+    /// only, either as the approved paths or as a whole-run exemption.
+    #[test]
+    fn a_delete_approval_reaches_the_engine_config() {
+        let (tx, _rx) = async_channel::bounded(4);
+        let mut runner = NativeEngineRunner::new(
+            account(
+                crate::nextcloud::provider::Provider::OpenCloud,
+                "https://cloud.example.com/",
+            ),
+            folder("/tmp/ignored"),
+            NetworkConfig::default(),
+            tx,
+        );
+
+        // No approval: the guard runs with its default (empty) exemption.
+        assert!(runner
+            .config("secret")
+            .delete_guard
+            .approved_paths
+            .is_empty());
+
+        runner.set_delete_approval(DeleteApproval::Paths(vec!["a.txt".into()]));
+        assert_eq!(
+            runner.config("secret").delete_guard.approved_paths,
+            vec!["a.txt".to_string()]
+        );
+
+        runner.set_delete_approval(DeleteApproval::All);
+        assert!(!runner.config("secret").delete_guard.enabled);
     }
 
     #[test]
@@ -679,10 +775,11 @@ mod tests {
             Some("http 500 for https://cloud.example.com/: ")
         );
 
-        // A safety abort (the deletion guard) is a permanent failure with text.
+        // A safety abort (the deletion guard) raises a deletion review instead
+        // of a bare failure (issue #418).
         let (outcome, error) = classify_error(&native_engine::Error::Safety("mass delete".into()));
-        assert_eq!(outcome, SyncOutcome::Failed);
-        assert_eq!(error.as_deref(), Some("safety abort: mass delete"));
+        assert_eq!(outcome, SyncOutcome::DeleteGuardBlocked);
+        assert_eq!(error, None);
 
         assert_eq!(
             classify_error(&native_engine::Error::Auth("bad".into())),

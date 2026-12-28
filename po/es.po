@@ -2532,6 +2532,14 @@ msgstr "Sincronización bloqueada: el almacén de contraseñas está bloqueado"
 msgid "Synchronization blocked: the server is unreachable"
 msgstr "Sincronización bloqueada: el servidor no está disponible"
 
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: review the deletion"
+msgstr "Sincronización bloqueada: revisa el borrado"
+
+#: src/core/scheduler.rs
+msgid "An unusual number of files would be deleted. Review them before continuing."
+msgstr "Se borraría un número inusual de archivos. Revísalos antes de continuar."
+
 #: src/core/scheduler.rs
 msgid "Waiting for local changes to settle"
 msgstr "Esperando a que los cambios locales se asienten"

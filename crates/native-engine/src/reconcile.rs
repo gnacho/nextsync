@@ -461,6 +461,50 @@ pub(crate) fn deletes_of_renamed_files<'a>(
         .collect()
 }
 
+/// A local rename shows up as a `DeleteRemote` (the old name) plus an `Upload`
+/// (the new name). The deleted path whose journal entry matches an uploaded
+/// file by size and mtime is a rename, not a deletion (#418). Same criterion
+/// the app-side guard uses since #336: a same-size creation is not proof of a
+/// rename when two deletions could have produced it, so each uploaded file
+/// excuses one deletion, in a bucket keyed by signature.
+pub(crate) fn deletes_of_locally_renamed_files<'a>(
+    plan: &'a [Action],
+    local: &[LocalEntry],
+    db: &[DbEntry],
+) -> HashSet<&'a str> {
+    let loc: HashMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
+    let jr: HashMap<&str, &DbEntry> = db.iter().map(|e| (e.path.as_str(), e)).collect();
+    let mut uploaded: HashMap<(u64, i64), usize> = HashMap::new();
+    for action in plan {
+        if let Action::Upload { rel } = action {
+            if let Some(l) = loc.get(rel.as_str()) {
+                *uploaded.entry((l.size, l.mtime)).or_default() += 1;
+            }
+        }
+    }
+    plan.iter()
+        .filter_map(|action| match action {
+            Action::DeleteRemote { rel } => Some(rel.as_str()),
+            _ => None,
+        })
+        .filter(|rel| {
+            let Some(j) = jr.get(rel) else {
+                return false;
+            };
+            if j.is_dir {
+                return false;
+            }
+            match uploaded.get_mut(&(j.size, j.mtime)) {
+                Some(count) if *count > 0 => {
+                    *count -= 1;
+                    true
+                }
+                _ => false,
+            }
+        })
+        .collect()
+}
+
 /// Resolve a both-changed path under the configured policy.
 ///
 /// `None` means "the caller writes a conflicted copy" (the default and the
@@ -1007,6 +1051,45 @@ mod tests {
         assert!(plan.contains(&Action::Upload { rel: "new".into() }));
         let found = deletes_of_renamed_files(&plan, &local, &remote, &rows);
         assert_eq!(found, HashSet::from(["old"]));
+    }
+
+    /// A local rename reads as a `DeleteRemote` plus an `Upload`. The deleted
+    /// path whose journal entry matches an upload by size and mtime is excused,
+    /// and one upload excuses exactly one deletion even when files share a
+    /// signature (issue #418).
+    #[test]
+    fn locally_renamed_files_are_excused_by_matching_uploads() {
+        // Two files with the same size and mtime: the bucket must still excuse
+        // both, one upload per deletion.
+        let local = [
+            loc("old-a", 1, 5, 1),
+            loc("old-b", 1, 5, 2),
+            loc("new-a", 1, 5, 3),
+            loc("new-b", 1, 5, 4),
+        ];
+        let rows = [db("old-a", 1, 5, "e", None), db("old-b", 1, 5, "e", None)];
+        let plan = [
+            Action::DeleteRemote {
+                rel: "old-a".into(),
+            },
+            Action::DeleteRemote {
+                rel: "old-b".into(),
+            },
+            Action::Upload {
+                rel: "new-a".into(),
+            },
+            Action::Upload {
+                rel: "new-b".into(),
+            },
+        ];
+        let found = deletes_of_locally_renamed_files(&plan, &local, &rows);
+        assert_eq!(found, HashSet::from(["old-a", "old-b"]));
+
+        // A genuine deletion (no matching upload) is not excused.
+        let local = [loc("old", 1, 5, 1)];
+        let rows = [db("old", 1, 5, "e", None)];
+        let plan = [Action::DeleteRemote { rel: "old".into() }];
+        assert!(deletes_of_locally_renamed_files(&plan, &local, &rows).is_empty());
     }
 
     #[test]

@@ -128,8 +128,13 @@ pub fn failure_notification(outcome: &crate::core::scheduler::SyncOutcome) -> Op
         // A transport failure is a transient network condition (the server is
         // unreachable), not a problem the account needs a notification for:
         // it resolves on the next automatic trigger once the server answers.
-        // Silence it like the healthy outcomes (issue #162).
-        SyncOutcome::Success | SyncOutcome::Conflict | SyncOutcome::NetworkError => None,
+        // Silence it like the healthy outcomes (issue #162). The deletion guard
+        // raises its own proactive review notification (issue #203), so it is
+        // silent here too (issue #418).
+        SyncOutcome::Success
+        | SyncOutcome::Conflict
+        | SyncOutcome::NetworkError
+        | SyncOutcome::DeleteGuardBlocked => None,
     }
 }
 

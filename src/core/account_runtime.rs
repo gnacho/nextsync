@@ -503,6 +503,9 @@ impl FolderRuntime {
     /// (issue #104). Disabling also clears a pending deletion alert so the
     /// folder unblocks immediately, without a restart.
     pub fn set_guard_enabled(&self, enabled: bool, account: &AccountConfig) {
+        // Push the setting to the engine as well, so a change in Settings
+        // reaches the engine guard on the next run without a restart (#418).
+        self.scheduler.update_delete_guard(&account.delete_guard);
         if enabled {
             self.scheduler
                 .set_guard(Some(Box::new(DeleteGuard::for_folder(
@@ -580,6 +583,9 @@ pub fn outcome_log_line(outcome: &crate::core::scheduler::SyncOutcome) -> &'stat
         crate::core::scheduler::SyncOutcome::Failed => t("Synchronization failed — view the log"),
         crate::core::scheduler::SyncOutcome::NetworkError => {
             t("Synchronization blocked: the server is unreachable")
+        }
+        crate::core::scheduler::SyncOutcome::DeleteGuardBlocked => {
+            t("Synchronization blocked: review the deletion")
         }
     }
 }
@@ -2906,6 +2912,7 @@ mod tests {
             SyncOutcome::KeyringLocked,
             SyncOutcome::Failed,
             SyncOutcome::NetworkError,
+            SyncOutcome::DeleteGuardBlocked,
         ] {
             let line = outcome_log_line(&outcome);
             assert!(!line.is_empty(), "English label for {outcome:?}");
