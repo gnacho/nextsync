@@ -3,6 +3,7 @@
 //! Runs the reconciliation in-process against the provider's WebDAV API; the
 //! app no longer shells out to an external sync binary.
 
+use crate::core::engine_writes::EngineWrites;
 use crate::core::scheduler::{DeleteApproval, SyncOutcome, SyncResult, SyncRunner};
 use crate::nextcloud::credentials::{CredentialLookup, CredentialSource, KeyringCredentialSource};
 use crate::nextcloud::sync_progress::SyncProgress;
@@ -15,6 +16,16 @@ use native_engine::{
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// Whether a progress action writes (or removes) a local file, so the engine's
+/// own feedback must be ignored by the scheduler (issue #374). Uploads only
+/// read the local file and `checking` only walks the tree, so neither counts.
+fn writes_locally(action: &str) -> bool {
+    matches!(
+        action,
+        "download" | "delete" | "mkdir" | "conflict" | "move"
+    )
+}
 
 /// Counts the deletions the run applied locally. A failed run returns no
 /// summary, so this is the only signal the deletion guard can use to tell a
@@ -34,10 +45,21 @@ impl ProgressSink for CountingSink {
     }
 }
 
-struct ChannelSink(async_channel::Sender<SyncProgress>);
+struct ChannelSink {
+    sender: async_channel::Sender<SyncProgress>,
+    local_root: std::path::PathBuf,
+    engine_writes: EngineWrites,
+}
 
 impl ProgressSink for ChannelSink {
     fn event(&self, p: Progress) {
+        // Issue #374: publish the local path this action writes, so the
+        // scheduler can tell the engine's own feedback apart from a user edit.
+        // The event fires before the transfer, so the path is registered before
+        // the watcher sees the resulting file change.
+        if writes_locally(&p.action) {
+            self.engine_writes.record(self.local_root.join(&p.path));
+        }
         let mut progress = SyncProgress::new(p.action, p.path);
         progress.processed = p.processed;
         progress.bytes_done = p.bytes_done;
@@ -52,7 +74,7 @@ impl ProgressSink for ChannelSink {
         }
         // Progress only feeds a label. If nobody reads it fast enough, drop the
         // update: waiting here would stall the transfer itself (#356).
-        let _ = self.0.try_send(progress);
+        let _ = self.sender.try_send(progress);
     }
 }
 
@@ -66,6 +88,7 @@ pub struct NativeEngineRunner {
     cancel: CancelToken,
     another_sync_needed: Rc<Cell<bool>>,
     delete_approval: DeleteApproval,
+    engine_writes: EngineWrites,
 }
 
 impl NativeEngineRunner {
@@ -85,11 +108,19 @@ impl NativeEngineRunner {
             cancel: CancelToken::new(),
             another_sync_needed: Rc::default(),
             delete_approval: DeleteApproval::None,
+            engine_writes: EngineWrites::default(),
         }
     }
 
     pub fn with_credentials(mut self, source: Arc<dyn CredentialSource>) -> Self {
         self.credentials = Some(source);
+        self
+    }
+
+    /// Share the engine-write registry with the scheduler (issue #374), so the
+    /// paths this runner writes are the ones the scheduler ignores.
+    pub fn with_engine_writes(mut self, engine_writes: EngineWrites) -> Self {
+        self.engine_writes = engine_writes;
         self
     }
 
@@ -228,7 +259,11 @@ impl SyncRunner for NativeEngineRunner {
         let engine = Engine::new(self.config(&password));
         let deleted_local = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let sink = CountingSink {
-            inner: ChannelSink(self.progress.clone()),
+            inner: ChannelSink {
+                sender: self.progress.clone(),
+                local_root: std::path::PathBuf::from(&self.folder.local_root),
+                engine_writes: self.engine_writes.clone(),
+            },
             deleted_local: std::sync::Arc::clone(&deleted_local),
         };
         let cancel = self.cancel.clone();
@@ -562,7 +597,11 @@ mod tests {
     #[test]
     fn channel_sink_forwards_progress_to_the_app_channel() {
         let (tx, rx) = async_channel::bounded(4);
-        let sink = ChannelSink(tx);
+        let sink = ChannelSink {
+            sender: tx,
+            local_root: std::path::PathBuf::from("/tmp/root"),
+            engine_writes: EngineWrites::default(),
+        };
         sink.event(native_engine::Progress::new("upload", "Docs/a.txt"));
         let received = rx.try_recv().expect("progress event forwarded");
         assert_eq!(received.action, "upload");
@@ -571,11 +610,37 @@ mod tests {
     }
 
     #[test]
+    fn channel_sink_records_the_local_paths_the_engine_writes() {
+        // Issue #374: download/delete/mkdir/conflict actions write or remove a
+        // local file, so their absolute path is recorded for the scheduler to
+        // ignore; upload/checking do not touch the local tree and are not.
+        let (tx, _rx) = async_channel::bounded(4);
+        let writes = EngineWrites::default();
+        let sink = ChannelSink {
+            sender: tx,
+            local_root: std::path::PathBuf::from("/home/u/Fotos"),
+            engine_writes: writes.clone(),
+        };
+        sink.event(Progress::new("download", "docs/report.txt"));
+        sink.event(Progress::new("delete", "docs/old.txt"));
+        sink.event(Progress::new("upload", "docs/new.txt"));
+        sink.event(Progress::new("checking", "docs/whatever.txt"));
+        assert!(writes.contains(std::path::Path::new("/home/u/Fotos/docs/report.txt")));
+        assert!(writes.contains(std::path::Path::new("/home/u/Fotos/docs/old.txt")));
+        assert!(!writes.contains(std::path::Path::new("/home/u/Fotos/docs/new.txt")));
+        assert!(!writes.contains(std::path::Path::new("/home/u/Fotos/docs/whatever.txt")));
+    }
+
+    #[test]
     fn progress_nobody_reads_never_stalls_a_transfer() {
         let (tx, _rx) = async_channel::bounded(4);
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let sink = ChannelSink(tx);
+            let sink = ChannelSink {
+                sender: tx,
+                local_root: std::path::PathBuf::from("/tmp/root"),
+                engine_writes: EngineWrites::default(),
+            };
             for n in 0..10 {
                 sink.event(Progress::new("download", format!("{n}.txt")));
             }
@@ -609,7 +674,7 @@ mod tests {
             acc,
             FolderConfig {
                 id: "runner".into(),
-                local_root: local,
+                local_root: local.clone(),
                 remote_path: format!("/nxs-runner-e2e-{}", std::process::id()),
                 space_id: None,
                 size_confirmed: true,
@@ -619,7 +684,14 @@ mod tests {
         );
         let cfg = runner.config(&password);
         let summary = Engine::new(cfg)
-            .run(&ChannelSink(tx), &native_engine::CancelToken::new())
+            .run(
+                &ChannelSink {
+                    sender: tx,
+                    local_root: std::path::PathBuf::from(&local),
+                    engine_writes: EngineWrites::default(),
+                },
+                &native_engine::CancelToken::new(),
+            )
             .expect("engine run");
         assert_eq!(summary.exit, native_engine::ExitState::Success);
         assert_eq!(summary.errors, 0);

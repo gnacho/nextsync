@@ -64,6 +64,10 @@ impl TimeoutSource for Timers {
         self.pending.retain(|(pending, _)| *pending != id);
         self.pending.len() < before
     }
+
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// A synced folder of `FILES` files, half of them inside `sub/deep`.
