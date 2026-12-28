@@ -769,6 +769,32 @@ fn the_engine_guard_stops_a_deleted_folder_before_it_is_touched() {
     assert!(marks(root).is_empty());
 }
 
+/// Renaming a synchronized folder locally must not read as a mass deletion in
+/// the engine guard (issue #418): the old names match the new uploads by size
+/// and mtime, so the run propagates the rename instead of aborting every pass.
+#[test]
+fn renaming_a_folder_locally_does_not_trip_the_engine_guard() {
+    let files: Vec<String> = (0..30).map(|n| format!("docs/f{n:02}")).collect();
+    let names: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (server, root) = synced_tree(&names);
+    let root = root.path();
+    std::fs::rename(root.join("docs"), root.join("papers")).unwrap();
+    let mut cfg = config(&server, root);
+    cfg.delete_guard.enabled = true;
+
+    let summary = run(cfg);
+
+    assert_eq!(summary.exit, native_engine::ExitState::Success);
+    assert!(!server.exists("docs"));
+    for n in 0..30 {
+        assert_eq!(
+            server.read(&format!("papers/f{n:02}")).as_deref(),
+            Some("synced"),
+            "papers/f{n:02}"
+        );
+    }
+}
+
 #[test]
 fn a_folder_renamed_on_the_server_is_not_duplicated() {
     let (server, root) = synced_tree(&["docs/a", "docs/sub/b", "docs/edited"]);

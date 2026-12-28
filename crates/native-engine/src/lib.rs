@@ -42,6 +42,12 @@ pub struct DeleteGuardConfig {
     pub enabled: bool,
     pub max_delete_ratio: f64,
     pub min_group: usize,
+    /// Relative paths approved for deletion for this one run (issue #418). The
+    /// guard does not count them, so an approved mass deletion goes through;
+    /// later deletions are still guarded because the set is per-run. When it is
+    /// non-empty the whole-tree trip is also lifted: the app reviewed the empty
+    /// state already.
+    pub approved_paths: Vec<String>,
 }
 
 impl Default for DeleteGuardConfig {
@@ -50,6 +56,7 @@ impl Default for DeleteGuardConfig {
             enabled: true,
             max_delete_ratio: 0.2,
             min_group: 5,
+            approved_paths: Vec::new(),
         }
     }
 }
