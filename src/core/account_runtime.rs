@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use crate::core::debounce::TimeoutSource;
 use crate::core::delete_guard::DeleteGuard;
+use crate::core::engine_writes::EngineWrites;
 use crate::core::exclusions::ExclusionMatcher;
 use crate::core::network::NetworkWatcher;
 use crate::core::power::PowerWatcher;
@@ -398,7 +399,13 @@ impl FolderRuntime {
                     watcher.rescan();
                 }
                 match event {
-                    WatcherEvent::Change(_) | WatcherEvent::Rescan => {
+                    WatcherEvent::Change(path) => {
+                        // Issue #374: pass the changed path so the scheduler can
+                        // ignore the engine's own writes and only queue genuine
+                        // local edits.
+                        scheduler.local_change(path);
+                    }
+                    WatcherEvent::Rescan => {
                         scheduler.request(Trigger::LocalInotify);
                     }
                     WatcherEvent::Degraded(_) => {
@@ -451,6 +458,7 @@ impl FolderRuntime {
         folder: &FolderConfig,
         network: &NetworkConfig,
         credentials: Option<std::sync::Arc<dyn crate::nextcloud::credentials::CredentialSource>>,
+        engine_writes: EngineWrites,
     ) -> (Box<dyn SyncRunner>, async_channel::Receiver<SyncProgress>) {
         let (tx, rx) = async_channel::bounded(256);
         let mut runner = crate::nextcloud::native_runner::NativeEngineRunner::new(
@@ -458,7 +466,8 @@ impl FolderRuntime {
             folder.clone(),
             network.clone(),
             tx,
-        );
+        )
+        .with_engine_writes(engine_writes);
         if let Some(source) = credentials {
             runner = runner.with_credentials(source);
         }
@@ -1130,8 +1139,14 @@ impl AccountRuntime {
         if self.folders.contains_key(&folder.id) {
             return;
         }
-        let (runner, progress_rx) =
-            FolderRuntime::engine_for(&self.account, &folder, &self.network, None);
+        let engine_writes = EngineWrites::default();
+        let (runner, progress_rx) = FolderRuntime::engine_for(
+            &self.account,
+            &folder,
+            &self.network,
+            None,
+            engine_writes.clone(),
+        );
         let mut runtime = FolderRuntime::new(
             &self.account,
             folder,
@@ -1141,6 +1156,9 @@ impl AccountRuntime {
             self.sync_permit.clone(),
             Some(progress_rx),
         );
+        // Issue #374: the scheduler shares the engine-write registry with the
+        // runner, so it can ignore only the paths the engine itself wrote.
+        runtime.scheduler().set_engine_writes(engine_writes);
         let state = runtime.state();
         self.aggregate.add(state);
         // The app wires the folders it starts with once, at startup. One added

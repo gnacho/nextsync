@@ -30,6 +30,11 @@ pub trait TimeoutSource {
 
     /// Cancel a pending timer. Returns whether it was still scheduled.
     fn cancel(&mut self, id: u64) -> bool;
+
+    /// Monotonic time, in a unit only ever compared as elapsed deltas. The
+    /// debounce gate uses it to cap how long a burst of local notices may
+    /// postpone a start (issue #374); the origin itself is irrelevant.
+    fn now(&self) -> Duration;
 }
 
 /// [`TimeoutSource`] over the GLib main loop (`timeout_add_local` /
@@ -37,6 +42,7 @@ pub trait TimeoutSource {
 pub struct GlibTimeoutSource {
     next_id: u64,
     sources: std::collections::HashMap<u64, glib::SourceId>,
+    base: std::time::Instant,
 }
 
 impl GlibTimeoutSource {
@@ -44,6 +50,7 @@ impl GlibTimeoutSource {
         Self {
             next_id: 1,
             sources: std::collections::HashMap::new(),
+            base: std::time::Instant::now(),
         }
     }
 
@@ -100,6 +107,10 @@ impl TimeoutSource for GlibTimeoutSource {
             false
         }
     }
+
+    fn now(&self) -> Duration {
+        self.base.elapsed()
+    }
 }
 
 /// Serializes local feedback into a single delayed start.
@@ -112,16 +123,21 @@ struct DebounceInner {
     source: Rc<RefCell<dyn TimeoutSource>>,
     debounce: Duration,
     cooldown: Duration,
+    cap: Duration,
     on_ready: Rc<dyn Fn()>,
     debounce_source: Option<u64>,
     cooldown_source: Option<u64>,
     cooldown_callback: Option<Rc<dyn Fn()>>,
+    /// Monotonic time of the first notice in the current burst, so the window
+    /// is not extended past the cap however often the folder keeps changing.
+    first_kick: Option<Duration>,
 }
 
 impl DebounceGate {
     pub fn new(
         debounce_ms: u64,
         cooldown_seconds: u64,
+        cap_ms: u64,
         on_ready: impl Fn() + 'static,
         source: Rc<RefCell<dyn TimeoutSource>>,
     ) -> Self {
@@ -130,19 +146,31 @@ impl DebounceGate {
                 source,
                 debounce: Duration::from_millis(debounce_ms),
                 cooldown: Duration::from_secs(cooldown_seconds),
+                cap: Duration::from_millis(cap_ms),
                 on_ready: Rc::new(on_ready),
                 debounce_source: None,
                 cooldown_source: None,
                 cooldown_callback: None,
+                first_kick: None,
             })),
         }
     }
 
     /// Restart the debounce window: any previous debounce timer is cancelled
     /// and a fresh one is armed. A running cooldown is left untouched.
+    ///
+    /// Issue #374: the window is never extended past `cap` from the first
+    /// notice, so a file written every second (a log, a recording, a database)
+    /// cannot postpone the start forever. Once the cap is reached the already
+    /// armed timer is left to fire; the change is not lost.
     pub fn kick(&self) {
         let weak = Rc::downgrade(&self.inner);
         let mut inner = self.inner.borrow_mut();
+        let now = inner.source.borrow().now();
+        let first = *inner.first_kick.get_or_insert(now);
+        if now.saturating_sub(first) >= inner.cap {
+            return;
+        }
         if let Some(id) = inner.debounce_source.take() {
             inner.source.borrow_mut().cancel(id);
         }
@@ -154,6 +182,7 @@ impl DebounceGate {
                     let on_ready = {
                         let mut inner = inner.borrow_mut();
                         inner.debounce_source = None;
+                        inner.first_kick = None;
                         inner.on_ready.clone()
                     };
                     on_ready();
@@ -212,6 +241,7 @@ impl DebounceGate {
 pub struct FakeTimeoutSource {
     entries: std::collections::HashMap<u64, FakeEntry>,
     next_id: u64,
+    now: Duration,
 }
 
 #[cfg(test)]
@@ -248,6 +278,11 @@ impl FakeTimeoutSource {
         );
         ids[0]
     }
+
+    /// Advance the fake monotonic clock, so the debounce cap can be exercised.
+    pub fn advance(&mut self, delta: Duration) {
+        self.now += delta;
+    }
 }
 
 #[cfg(test)]
@@ -272,6 +307,10 @@ impl TimeoutSource for FakeTimeoutSource {
 
     fn cancel(&mut self, id: u64) -> bool {
         self.entries.remove(&id).is_some()
+    }
+
+    fn now(&self) -> Duration {
+        self.now
     }
 }
 
@@ -313,7 +352,7 @@ mod tests {
     #[test]
     fn restarting_debounce_cancels_the_previous_timer() {
         let source = fake_source();
-        let gate = DebounceGate::new(2000, 4, || {}, source.clone());
+        let gate = DebounceGate::new(2000, 4, 30_000, || {}, source.clone());
         gate.kick();
         let first = source.borrow().pending();
         assert_eq!(first, 1);
@@ -328,6 +367,7 @@ mod tests {
         let gate = DebounceGate::new(
             2000,
             4,
+            30_000,
             {
                 let fired = Rc::clone(&fired);
                 move || *fired.borrow_mut() += 1
@@ -344,7 +384,7 @@ mod tests {
     #[test]
     fn cooldown_locks_until_it_expires() {
         let source = fake_source();
-        let gate = DebounceGate::new(2000, 4, || {}, source.clone());
+        let gate = DebounceGate::new(2000, 4, 30_000, || {}, source.clone());
         assert!(!gate.in_cooldown());
         gate.begin_cooldown(|| {});
         assert!(gate.in_cooldown());
@@ -356,7 +396,7 @@ mod tests {
     #[test]
     fn cooldown_runs_its_finished_callback() {
         let source = fake_source();
-        let gate = DebounceGate::new(2000, 4, || {}, source.clone());
+        let gate = DebounceGate::new(2000, 4, 30_000, || {}, source.clone());
         let fired = Rc::new(RefCell::new(false));
         gate.begin_cooldown({
             let fired = Rc::clone(&fired);
@@ -370,7 +410,7 @@ mod tests {
     #[test]
     fn stop_cancels_both_sources() {
         let source = fake_source();
-        let gate = DebounceGate::new(2000, 4, || {}, source.clone());
+        let gate = DebounceGate::new(2000, 4, 30_000, || {}, source.clone());
         gate.kick();
         gate.begin_cooldown(|| {});
         assert_eq!(source.borrow().pending(), 2);
@@ -382,9 +422,47 @@ mod tests {
     #[test]
     fn kick_during_cooldown_still_arms_a_debounce() {
         let source = fake_source();
-        let gate = DebounceGate::new(2000, 4, || {}, source.clone());
+        let gate = DebounceGate::new(2000, 4, 30_000, || {}, source.clone());
         gate.begin_cooldown(|| {});
         gate.kick();
         assert_eq!(source.borrow().pending(), 2);
+    }
+
+    /// Issue #374: a file written every second restarts the 2 s window forever
+    /// without a cap. Once the burst outlives the cap the gate stops extending
+    /// the window, so the sync still fires (exactly once) instead of sitting on
+    /// "Waiting for local changes to settle".
+    #[test]
+    fn kick_past_the_cap_stops_rearming_the_debounce() {
+        let source = fake_source();
+        let fired = Rc::new(RefCell::new(0));
+        let gate = DebounceGate::new(
+            2000,
+            4,
+            30_000,
+            {
+                let fired = Rc::clone(&fired);
+                move || *fired.borrow_mut() += 1
+            },
+            source.clone(),
+        );
+        // A notice every second, well past the 30 s cap.
+        for _ in 0..60 {
+            source.borrow_mut().advance(Duration::from_secs(1));
+            gate.kick();
+        }
+        // Past the cap the gate stops re-arming: a further notice leaves the
+        // already-armed timer in place instead of replacing it.
+        let id = source.borrow().only_id();
+        source.borrow_mut().advance(Duration::from_secs(1));
+        gate.kick();
+        assert_eq!(
+            source.borrow().only_id(),
+            id,
+            "past the cap the debounce timer is not re-armed"
+        );
+        // Firing it collapses the whole burst into one ready call.
+        fire_timer(&source, id);
+        assert_eq!(*fired.borrow(), 1, "the burst collapses into one ready");
     }
 }
