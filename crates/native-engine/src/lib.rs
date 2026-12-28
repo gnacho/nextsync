@@ -282,6 +282,10 @@ pub enum Error {
     },
     Transport(String),
     Io(std::io::Error),
+    /// The local file changed since the run scanned it, so the transfer was
+    /// skipped to keep the edit. It is not a failure: the next run plans it as
+    /// a conflict, and it never counts towards the retry blacklist.
+    LocalChanged(String),
     Db(rusqlite::Error),
     Xml(String),
     Cancelled,
@@ -299,6 +303,7 @@ impl std::fmt::Display for Error {
             }
             Error::Transport(m) => write!(f, "transport error: {m}"),
             Error::Io(e) => write!(f, "io error: {e}"),
+            Error::LocalChanged(m) => write!(f, "changed locally during the run: {m}"),
             Error::Db(e) => write!(f, "database error: {e}"),
             Error::Xml(m) => write!(f, "invalid xml: {m}"),
             Error::Cancelled => write!(f, "cancelled"),

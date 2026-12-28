@@ -301,7 +301,9 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
         std::thread::sleep(answer_delay);
     }
     let etag = match etag {
-        Some(etag) if method == "GET" => format!("ETag: \"e{etag}\"\r\n"),
+        Some(etag) if matches!(method.as_str(), "GET" | "PUT") => {
+            format!("ETag: \"e{etag}\"\r\n")
+        }
         _ => String::new(),
     };
     let _ = write!(

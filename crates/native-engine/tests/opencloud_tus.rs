@@ -600,7 +600,7 @@ fn direct_upload(
     rel: &str,
     mtime: i64,
     max_retries: u32,
-) -> native_engine::Result<()> {
+) -> native_engine::Result<Option<String>> {
     let client = HttpClient::new(&HttpOptions {
         base_url: server.url.clone(),
         username: "user".into(),
