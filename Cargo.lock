@@ -1469,7 +1469,7 @@ dependencies = [
 
 [[package]]
 name = "nextsync"
-version = "0.44.22"
+version = "0.44.24"
 dependencies = [
  "async-channel",
  "data-encoding",

@@ -2,6 +2,23 @@
 
 Todas las versiones notables de NextSync se documentan aquí. El formato sigue [Keep a Changelog](https://keepachangelog.com/es/1.1.0/) y el versionado es **+0.0.2 por release, reiniciado en 0.1.4** (decisión del usuario, 22-Ago-2026; sustituye al +0.02 anterior).
 
+## [0.44.24] - 2026-12-29
+
+### Added
+
+- OpenCloud accounts receive remote changes in real time over the server's SSE stream instead of waiting for the next poll. The connection reconnects after suspend and recovers changes made while it was reconnecting (#346, #376).
+- Remote listing runs in parallel and shows the number of files discovered while a run is prepared (#367).
+
+### Fixed
+
+- Sync safety in the native engine: a file that failed to download is never deleted on the server (#355), unsynced local files survive when the server deletes their folder (#411), a remote rename that collides with a local file keeps the local copy (#417), deleting one side keeps the newer side (#412), edits made while a run is in flight are kept (#413, #374), nothing is uploaded into a folder the server could not list (#364), another remote folder's journal is never reused (#371), failed files are tried again and the skipped ones reported (#416), a complete or outdated `.part` file starts over (#360), transfers limit silence instead of total time (#419), and an item-level 403 is a per-item failure instead of rejecting the whole run (#415).
+- OpenCloud TUS uploads send the decoded path and checksum metadata, fixing names with spaces or accents and 412 responses (#420).
+- Uploads are guarded with the listed ETag (#414). The deletion guard keeps mid-run deletions in its baseline and does not fire on a rescan (#375, #370). The deletion approval reaches the engine and is shown on screen (#418).
+- A removed folder releases its sync permit (#372), folders added while the app is running are wired in (#356), sync no longer stays held on an allowed Wi-Fi network (also inside the Flatpak sandbox, #377, #435), the last failure is kept and transient failures are retried with their cause logged (#373), and the watcher backs off when the watch limit is reached and honors its lifecycle (#378).
+- The conflict buttons no longer do the opposite (#369), and file choosers open on top of their window one at a time (#365).
+- Dependency advisories in rustls, rusqlite and serde_json (#379).
+- The Flatpak bundle is restored in releases. The workflow checks the manifest checksum and installs the Rust extension matching the GNOME SDK (#347).
+
 ## [0.44.22] - 2026-11-28
 
 ### Changed

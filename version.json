@@ -1,10 +1,14 @@
 {
   "schema_version": 1,
-  "version": "0.44.22",
+  "version": "0.44.24",
   "mandatory": false,
-  "summary": "Remote discovery prunes unchanged subtrees using directory ETags.",
+  "summary": "OpenCloud live updates over SSE, faster remote listing and a batch of sync safety fixes.",
   "changelog": [
-    "A single remote change no longer re-walks every directory of the folder; unchanged subtrees are reused from the journal (#344)."
+    "OpenCloud accounts get remote changes in real time over SSE, reconnecting after suspend.",
+    "Remote listing runs in parallel and shows the file count during discovery.",
+    "Sync safety: keep newer/edited/unsynced copies, guard uploads with the listed ETag, retry skipped files and limit transfer silence.",
+    "OpenCloud TUS uploads fix names with spaces or accents and 412 responses.",
+    "The conflict buttons no longer do the opposite and folder/file choosers open on top."
   ],
-  "released_at": "2026-11-28T00:00:00Z"
+  "released_at": "2026-12-29T00:00:00Z"
 }

@@ -47,6 +47,6 @@ modules:
         done
     sources:
       - type: archive
-        url: https://github.com/gnacho/nextsync/archive/refs/tags/v0.44.22.tar.gz
+        url: https://github.com/gnacho/nextsync/archive/refs/tags/v0.44.24.tar.gz
         sha256: 4a480537d186580974a4d5706e167bb54d09f1d63808997ab0a78245fc2c70d6
       - cargo-sources.json
