@@ -29,10 +29,15 @@ All three run in CI; a red gate is not merged.
 
 ## Translations
 
-The UI is bilingual English/Spanish through the built-in catalog in
-`src/i18n`. Every new translatable string needs its Spanish entry; a
-coverage test fails the build otherwise. The Spanish catalog must stay
-sorted (byte order) or lookups silently miss strings.
+The UI ships in 12 languages through the built-in catalogs generated from
+`po/<lang>.po` (`po/LINGUAS` lists them) into `src/util/translations/` by
+`tools/gen-translations.py`. Every new translatable string needs an entry
+in every catalog; the coverage test fails the build otherwise. After
+editing a `.po` file, regenerate its Rust table:
+
+    python3 tools/gen-translations.py po/<lang>.po src/util/translations/<lang>.rs
+
+CI checks that every generated table matches its `.po` file.
 
 ## Version Bumps
 

@@ -42,7 +42,7 @@
 - **Detección de cambios que no hace ruido.** Los cambios locales llegan por inotify con coalescencia de eventos, los remotos por `notify_push` o por un intervalo de sondeo, y una única cola por cuenta los agrupa. La carpeta cuyo ETag no ha cambiado se salta, y ese ETag sobrevive a los reinicios.
 - **Conflictos que resuelves en la app.** Te quedas con la copia local o con la remota, archivo por archivo o en bloque, sin abrir una terminal.
 - **Guardia de borrados.** Un borrado masivo local se detiene antes de llegar al servidor y te pregunta, agrupado por carpeta de primer nivel. Los clientes oficiales de línea de comandos no preguntan en modo no interactivo.
-- **Un icono de bandeja que dice la verdad.** Sincronizado, sincronizando, en pausa, sin conexión o necesita atención, con un menú para abrir la app, leer el registro o salir. Cerrar la ventana lo deja todo funcionando. La interfaz está en español e inglés.
+- **Un icono de bandeja que dice la verdad.** Sincronizado, sincronizando, en pausa, sin conexión o necesita atención, con un menú para abrir la app, leer el registro o salir. Cerrar la ventana lo deja todo funcionando. La interfaz está en español, inglés, alemán, francés, italiano, portugués de Brasil, ruso, chino simplificado, japonés, neerlandés, polaco, checo y sueco.
 - **Los fallos esperan en vez de encadenarse.** Si el servidor deja de responder, la cuenta pasa a sin conexión y NextSync la sigue sondeando hasta que vuelve. Las credenciales rechazadas ponen la cuenta en pausa para las sincronizaciones automáticas, y un llavero bloqueado reintenta con un límite acotado.
 - **Credenciales en el llavero.** Login Flow v2 en el navegador para Nextcloud, contraseña de aplicación para OpenCloud y secretos en el Secret Service. Nada sale de tu máquina salvo el tráfico de sincronización con tu propio servidor.
 
@@ -136,7 +136,7 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-La batería cubre configuración, credenciales, planificador, motor de sincronización, protocolo push, revisión de borrados y lógica de interfaz, con tests de humo GTK que toleran entornos sin pantalla. CI ejecuta las mismas comprobaciones más un test de paridad i18n que falla si a alguna cadena de la interfaz le falta su traducción al español, y un job de cobertura.
+La batería cubre configuración, credenciales, planificador, motor de sincronización, protocolo push, revisión de borrados y lógica de interfaz, con tests de humo GTK que toleran entornos sin pantalla. CI ejecuta las mismas comprobaciones más un test de paridad i18n que falla si un catálogo está desfasado o a alguna cadena de la interfaz le falta su traducción, y un job de cobertura.
 
 Más en [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) y el [CHANGELOG](CHANGELOG.md).
 

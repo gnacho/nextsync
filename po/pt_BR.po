@@ -1,0 +1,2884 @@
+#: src/nextsync/ui/settings.py:366
+msgid ""
+msgstr ""
+"Project-Id-Version: NextSync 0.1.19\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-08-13 09:35+0200\n"
+"PO-Revision-Date: 2026-12-31 12:00+0100\n"
+"Last-Translator: NextSync contributors\n"
+"Language-Team: none\n"
+"Language: pt_BR\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#: src/nextsync/application.py:172
+msgid "Checking for Updates"
+msgstr "Verificando atualizações"
+
+#: src/nextsync/application.py:173
+msgid "Contacting the GitHub version service…"
+msgstr "Consultando o serviço de versões do GitHub…"
+
+#: src/nextsync/application.py:183
+msgid "Could Not Check for Updates"
+msgstr "Não foi possível verificar atualizações"
+
+#: src/nextsync/application.py:185
+msgid ""
+"The version information could not be obtained. Check your connection and try "
+"again later."
+msgstr ""
+"Não foi possível obter as informações da versão. Verifique sua conexão e "
+"tente novamente mais tarde."
+
+#: src/nextsync/application.py:198
+msgid "NextSync Is Up to Date"
+msgstr "O NextSync está atualizado"
+
+#: src/nextsync/application.py:199
+msgid "You are already using the latest available version."
+msgstr "Você já está usando a versão mais recente disponível."
+
+#: src/nextsync/application.py:215 src/nextsync/ui/conflict_resolver.py:74
+msgid "Close"
+msgstr "Fechar"
+
+#: src/nextsync/application.py:582
+msgid "Nextcloud account needs attention"
+msgstr "A conta do Nextcloud precisa de atenção"
+
+#: src/nextsync/application.py:584
+#, python-brace-format
+msgid "{account}: open NextSync to check the account credential."
+msgstr "{account}: abra o NextSync para verificar a credencial da conta."
+
+#: src/nextsync/application.py:591
+msgid "Synchronization failed"
+msgstr "Falha na sincronização"
+
+#: src/nextsync/application.py:594
+#, python-brace-format
+msgid ""
+"{account}: synchronization failed after {retries} retries. Open the log for "
+"details."
+msgstr ""
+
+#: src/nextsync/application.py:602
+msgid "Many local files disappeared"
+msgstr ""
+
+#: src/nextsync/application.py:606
+#, python-brace-format
+msgid ""
+"{account}: {count} local files disappeared. Synchronization was blocked "
+"before Nextcloud could be changed."
+msgstr ""
+
+#: src/nextsync/application.py:611
+#, python-brace-format
+msgid ""
+"{account}: the local synchronization folder changed unexpectedly. "
+"Synchronization was blocked."
+msgstr ""
+
+#: src/nextsync/application.py:627
+msgid "Synchronization blocked"
+msgstr "Sincronização bloqueada"
+
+#: src/nextsync/application.py:630
+msgid "Keep Paused"
+msgstr "Manter em pausa"
+
+#: src/nextsync/application.py:656
+msgid "Finishing synchronization"
+msgstr "Concluindo a sincronização"
+
+#: src/nextsync/application.py:658
+msgid "NextSync will quit when the current synchronization finishes."
+msgstr "O NextSync será encerrado quando a sincronização atual terminar."
+
+msgid ""
+"NextSync is an independent, unofficial third-party project. It is not affiliated with, sponsored by, endorsed by, maintained by, or otherwise connected to Nextcloud GmbH. Nextcloud is a registered trademark of Nextcloud GmbH.\n"
+"\n"
+"Bidirectional synchronization can upload, download, replace, conflict, or delete files on both the computer and the configured server. Use this software entirely at your own risk, test it with non-critical data, and maintain independent, restorable backups. The authors and contributors are not responsible for lost, corrupted, deleted, or otherwise damaged data.\n"
+"\n"
+"The application reconciles files and resolves conflicts with its own synchronization engine. Availability of notify_push and other server features depends on the Nextcloud installation. This release was tested against Nextcloud 33 and OpenCloud on self-hosted installations. Compatibility with other or future Nextcloud versions is not guaranteed.\n"
+"\n"
+"No telemetry, advertising, or usage tracking is included. Credentials are stored through the desktop Secret Service. Use of this software is also subject to the GNU General Public License version 3 or later and its warranty disclaimer."
+msgstr ""
+"O NextSync é um projeto independente, não oficial e de terceiros. Não é "
+"afiliado, patrocinado, endossado, mantido ou de qualquer outra forma ligado "
+"à Nextcloud GmbH. Nextcloud é uma marca registrada da Nextcloud GmbH.\n\nA "
+"sincronização bidirecional pode enviar, baixar, substituir, gerar conflitos "
+"ou excluir arquivos tanto no computador quanto no servidor configurado. Use "
+"este software inteiramente por sua conta e risco, teste-o com dados não "
+"críticos e mantenha backups independentes e restauráveis. Os autores e "
+"colaboradores não se responsabilizam por dados perdidos, corrompidos, "
+"excluídos ou de outra forma danificados.\n\nO aplicativo reconcilia "
+"arquivos e resolve conflitos com seu próprio mecanismo de sincronização. A "
+"disponibilidade do notify_push e de outros recursos do servidor depende da "
+"instalação do Nextcloud. Esta versão foi testada com Nextcloud 33 e "
+"OpenCloud em instalações auto-hospedadas. A compatibilidade com outras "
+"versões ou versões futuras do Nextcloud não é garantida.\n\nNenhuma "
+"telemetria, publicidade ou rastreamento de uso está incluído. As "
+"credenciais são armazenadas por meio do Secret Service da área de trabalho. "
+"O uso deste software também está sujeito à Licença Pública Geral GNU versão "
+"3 ou posterior e à sua isenção de garantia."
+
+#: src/nextsync/ui/about_content.py:34
+msgid "Version 0.2.0"
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:36
+msgid ""
+"Each account can now hold several sync folders instead of one: every folder "
+"maps a local root to an optional remote path and runs its own "
+"synchronization, filesystem watch, deletion guard, exclusions, and "
+"nextcloudcmd invocation."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:37
+msgid ""
+"The setup wizard lets you finish the login without choosing any folder, and "
+"folders can be added or removed later from Settings."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:38
+msgid "The account view lists every sync folder of the active account."
+msgstr ""
+"A visualização da conta lista todas as pastas de sincronização da conta "
+"ativa."
+
+#: src/nextsync/ui/about_content.py:42 src/nextsync/ui/about_content.py:226
+msgid "Version 0.1.0"
+msgstr "Versão 0.1.0"
+
+#: src/nextsync/ui/about_content.py:44
+msgid ""
+"NextSync is a fork of PyNextCloud-Sync by ehstbr, renamed and versioned "
+"independently from 0.1.0 (each release adds +0.1)."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:45
+msgid ""
+"Thin-wrapper redesign: the bootstrap staging, safety baseline, run markers, "
+"and deletion guard are removed. nextcloudcmd now owns synchronization, "
+"conflict resolution, and safety."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:46
+msgid ""
+"The config schema bumps from v4 to v5 and drops the safety fields "
+"automatically; leftover staging trees are removed and legacy safety "
+"manifests are archived on first run after upgrade."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:47
+msgid ""
+"A first-sync confirmation dialog appears before the initial run when the "
+"local folder, the remote folder, or both are empty, probing the remote side "
+"with a shallow WebDAV PROPFIND."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:48
+msgid ""
+"A new view with Recent activity and conflicted copies lists the files "
+"nextcloudcmd preserves as '* (Nextcloud conflicted copy <date>).*' with Keep "
+"Local, Keep Remote, and Open in Files actions."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:49
+msgid ""
+"A lightweight deletion guard blocks synchronization before nextcloudcmd "
+"starts when a large share of previously known local files disappears, with "
+"Keep Paused, Restore from Nextcloud, or Approve These Deletions Once."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:50
+msgid ""
+"The account view and tray tooltip now show the current file and processed "
+"count during a sync, falling back to the state label when the engine emits "
+"no per-file output."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:54
+msgid "Version 2.1.0"
+msgstr "Versão 2.1.0"
+
+#: src/nextsync/ui/about_content.py:56
+msgid ""
+"Added an optional Remote Folder field to the setup wizard so an account can "
+"mirror a specific Nextcloud folder instead of the entire account root."
+msgstr ""
+"Adicionado um campo opcional Pasta remota ao assistente de configuração "
+"para que uma conta possa espelhar uma pasta específica do Nextcloud em vez "
+"de toda a raiz da conta."
+
+#: src/nextsync/ui/about_content.py:57
+msgid ""
+"When a remote folder is configured, the --path argument is passed to "
+"nextcloudcmd; leaving the field as / keeps the previous root-to-root "
+"behaviour."
+msgstr ""
+"Quando uma pasta remota é configurada, o argumento --path é passado ao "
+"nextcloudcmd; deixar o campo como / mantém o comportamento anterior de raiz "
+"para raiz."
+
+#: src/nextsync/ui/about_content.py:58
+msgid ""
+"Existing configurations migrate transparently to schema version 4 with the "
+"remote path defaulting to the account root."
+msgstr ""
+"As configurações existentes migram de forma transparente para a versão 4 do "
+"esquema, com o caminho remoto padrão apontando para a raiz da conta."
+
+#: src/nextsync/ui/about_content.py:59
+msgid ""
+"Two accounts against the same server, user, and local folder but different "
+"remote folders are now treated as distinct accounts."
+msgstr ""
+"Duas contas no mesmo servidor, usuário e pasta local, mas com pastas "
+"remotas diferentes, agora são tratadas como contas distintas."
+
+#: src/nextsync/ui/about_content.py:63
+msgid "Version 2.0.0"
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:65
+msgid ""
+"Added support for multiple Nextcloud accounts, each with its own "
+"synchronization, safety, and runtime settings."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:66
+msgid ""
+"Existing single-account configurations are migrated automatically on first "
+"launch."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:67
+msgid ""
+"The main window now has an accounts sidebar and a per-account status and "
+"activity panel."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:68
+msgid ""
+"The tray shows an aggregated state and per-account actions for syncing, "
+"opening, and pausing."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:69
+msgid ""
+"Synchronizations are serialized across accounts so concurrent "
+"reconciliations do not saturate the network."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:73
+msgid "Version 0.1.19"
+msgstr "Versão 0.1.19"
+
+#: src/nextsync/ui/about_content.py:75
+msgid ""
+"Relicensed NextSync under the GNU General Public License version 3 or later."
+msgstr ""
+"NextSync relicenciado sob a Licença Pública Geral GNU versão 3 ou posterior."
+
+#: src/nextsync/ui/about_content.py:76
+msgid ""
+"About now identifies and displays the GPLv3 license using GTK's native "
+"license presentation."
+msgstr ""
+"Sobre agora identifica e exibe a licença GPLv3 usando a apresentação nativa "
+"de licenças do GTK."
+
+#: src/nextsync/ui/about_content.py:77
+msgid ""
+"Updated project, Debian, AppStream, documentation, terms, and translation "
+"metadata to consistently identify the new license."
+msgstr ""
+"Metadados do projeto, Debian, AppStream, documentação, termos e traduções "
+"atualizados para identificar consistentemente a nova licença."
+
+#: src/nextsync/ui/about_content.py:81
+msgid "Version 0.1.18"
+msgstr "Versão 0.1.18"
+
+#: src/nextsync/ui/about_content.py:83
+msgid ""
+"Recovered explicitly from Linux inotify queue overflow by rebuilding "
+"filesystem monitoring and requesting a protected nextcloudcmd reconciliation."
+msgstr ""
+"Recuperação explícita do estouro da fila inotify do Linux, reconstruindo o "
+"monitoramento do sistema de arquivos e solicitando uma reconciliação "
+"protegida do nextcloudcmd."
+
+#: src/nextsync/ui/about_content.py:84
+msgid ""
+"Added a durable marker around nextcloudcmd that is cleared only after a "
+"successful safety baseline commit."
+msgstr ""
+"Adicionado um marcador durável em torno do nextcloudcmd que só é limpo após "
+"a confirmação bem-sucedida de uma nova linha de base de segurança."
+
+#: src/nextsync/ui/about_content.py:85
+msgid ""
+"Retained the previous last-known-good safety baseline after interrupted runs."
+msgstr ""
+"Mantida a última linha de base de segurança válida após execuções "
+"interrompidas."
+
+#: src/nextsync/ui/about_content.py:89
+msgid "Version 0.1.17"
+msgstr "Versão 0.1.17"
+
+#: src/nextsync/ui/about_content.py:91
+msgid ""
+"Automatic update notices now wait until the main window is fully mapped "
+"before they are created."
+msgstr ""
+"Os avisos automáticos de atualização agora aguardam até que a janela "
+"principal esteja totalmente mapeada antes de serem criados."
+
+#: src/nextsync/ui/about_content.py:92
+msgid ""
+"Update windows are no longer reassociated after becoming visible, preventing "
+"placement on another monitor at the desktop origin."
+msgstr ""
+"As janelas de atualização não são mais reassociadas depois de ficarem "
+"visíveis, evitando que apareçam em outro monitor na origem da área de "
+"trabalho."
+
+#: src/nextsync/ui/about_content.py:93
+msgid ""
+"Mandatory updates now show only Download New Version and Close Application."
+msgstr ""
+"Atualizações obrigatórias agora mostram apenas Baixar nova versão e Fechar "
+"aplicativo."
+
+#: src/nextsync/ui/about_content.py:97
+msgid "Version 0.1.16"
+msgstr "Versão 0.1.16"
+
+#: src/nextsync/ui/about_content.py:99
+msgid ""
+"The update notice now remains above the main window when the application is "
+"opened from its launcher."
+msgstr ""
+"O aviso de atualização agora permanece acima da janela principal quando o "
+"aplicativo é aberto pelo seu iniciador."
+
+#: src/nextsync/ui/about_content.py:100
+msgid ""
+"Download and dismissal actions remain visible above the scrollable release "
+"details."
+msgstr ""
+"As ações para baixar e descartar continuam visíveis acima dos detalhes da "
+"versão com rolagem."
+
+#: src/nextsync/ui/about_content.py:101
+msgid "Download New Version now opens the latest GitHub release directly."
+msgstr ""
+"Baixar nova versão agora abre diretamente a versão mais recente no GitHub."
+
+#: src/nextsync/ui/about_content.py:102
+msgid ""
+"Mandatory updates use an urgent warning presentation and keep Not Now "
+"disabled."
+msgstr ""
+"Atualizações obrigatórias usam um aviso urgente e mantêm Agora não "
+"desativado."
+
+#: src/nextsync/ui/about_content.py:106
+msgid "Version 0.1.15"
+msgstr "Versão 0.1.15"
+
+#: src/nextsync/ui/about_content.py:108
+msgid ""
+"Added automatic startup update checks through a validated GitHub version "
+"manifest."
+msgstr ""
+"Adicionadas verificações automáticas de atualização na inicialização por "
+"meio de um manifesto de versão validado no GitHub."
+
+#: src/nextsync/ui/about_content.py:109
+msgid ""
+"Optional updates remain non-blocking, while mandatory updates prevent the "
+"synchronization runtime from starting."
+msgstr ""
+"Atualizações opcionais permanecem não bloqueantes, enquanto atualizações "
+"obrigatórias impedem que o mecanismo de sincronização seja iniciado."
+
+#: src/nextsync/ui/about_content.py:110
+msgid ""
+"Added a manual update check in About, semantic version comparison, safe "
+"failure handling, and UTC release dates."
+msgstr ""
+"Adicionada verificação manual de atualizações em Sobre, comparação "
+"semântica de versões, tratamento seguro de falhas e datas de lançamento em "
+"UTC."
+
+#: src/nextsync/ui/about_content.py:111
+msgid ""
+"The update window now shows a short summary and an expandable full changelog."
+msgstr ""
+"A janela de atualização agora mostra um resumo curto e um histórico "
+"completo de alterações expansível."
+
+#: src/nextsync/ui/about_content.py:115
+msgid "Version 0.1.14"
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:117
+msgid ""
+"Added a protected first synchronization with a fresh isolated server "
+"snapshot and an explicit merge review."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:118
+msgid ""
+"Existing synchronization databases are archived and never silently reused "
+"during initialization."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:119
+msgid ""
+"Added a persistent safety baseline that blocks missing, replaced, empty, "
+"unreadable, or abnormally reduced local folders before nextcloudcmd starts."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:120
+msgid ""
+"Added safe recovery, one-time deletion approval, preserved conflict copies, "
+"and configurable review thresholds."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:124
+msgid "Version 0.1.13"
+msgstr "Versão 0.1.13"
+
+#: src/nextsync/ui/about_content.py:126
+msgid ""
+"The default GNOME password collection is now unlocked before searching for "
+"the Nextcloud credential after biometric login."
+msgstr ""
+"A coleção de senhas padrão do GNOME agora é desbloqueada antes de procurar "
+"a credencial do Nextcloud após o login biométrico."
+
+#: src/nextsync/ui/about_content.py:127
+msgid ""
+"A locked Login collection is no longer misreported as a missing stored "
+"credential during desktop autostart."
+msgstr ""
+"Uma coleção de Login bloqueada não é mais relatada incorretamente como uma "
+"credencial armazenada ausente durante a inicialização automática da área de "
+"trabalho."
+
+#: src/nextsync/ui/about_content.py:128
+msgid ""
+"Added diagnostic logging and a regression test for credentials hidden while "
+"the keyring is locked."
+msgstr ""
+"Adicionados registros de diagnóstico e um teste de regressão para "
+"credenciais ocultas enquanto o chaveiro está bloqueado."
+
+#: src/nextsync/ui/about_content.py:132
+msgid "Version 0.1.12"
+msgstr "Versão 0.1.12"
+
+#: src/nextsync/ui/about_content.py:134
+msgid ""
+"Fixed Debian upgrade detection by querying the live D-Bus owner instead of "
+"treating list-apps as a process list."
+msgstr ""
+"Corrigida a detecção de atualização do Debian consultando o proprietário "
+"ativo do D-Bus em vez de tratar list-apps como uma lista de processos."
+
+#: src/nextsync/ui/about_content.py:135
+msgid ""
+"The package now confirms that the old instance has exited before replacing "
+"application files."
+msgstr ""
+"O pacote agora confirma que a instância antiga foi encerrada antes de "
+"substituir os arquivos do aplicativo."
+
+#: src/nextsync/ui/about_content.py:136
+msgid ""
+"Replaced the inaccurate package-upgrade fixture with a regression test that "
+"matches the real GLib behavior."
+msgstr ""
+"Substituído o cenário impreciso de atualização do pacote por um teste de "
+"regressão que corresponde ao comportamento real do GLib."
+
+#: src/nextsync/ui/about_content.py:140
+msgid "Version 0.1.11"
+msgstr "Versão 0.1.11"
+
+#: src/nextsync/ui/about_content.py:142
+msgid ""
+"Fixed detection of running application instances during Debian upgrades when "
+"APT/dpkg does not preserve SUDO_UID."
+msgstr ""
+"Corrigida a detecção de instâncias em execução durante atualizações do "
+"Debian quando o APT/dpkg não preserva SUDO_UID."
+
+#: src/nextsync/ui/about_content.py:143
+msgid ""
+"Upgrades now stop and restart the application through its real per-user D-"
+"Bus session."
+msgstr ""
+"As atualizações agora encerram e reiniciam o aplicativo por meio de sua "
+"sessão D-Bus real por usuário."
+
+#: src/nextsync/ui/about_content.py:144
+msgid ""
+"Added an executable regression test for graceful package-upgrade shutdown "
+"and restart."
+msgstr ""
+"Adicionado um teste de regressão executável para o encerramento e a "
+"reinicialização seguros durante a atualização do pacote."
+
+#: src/nextsync/ui/about_content.py:148
+msgid "Version 0.1.10"
+msgstr "Versão 0.1.10"
+
+#: src/nextsync/ui/about_content.py:150
+msgid ""
+"Added the native GNOME Keyring unlock prompt required after biometric "
+"desktop login."
+msgstr ""
+"Adicionado o diálogo nativo de desbloqueio do GNOME Keyring necessário após "
+"o login biométrico na área de trabalho."
+
+#: src/nextsync/ui/about_content.py:151
+msgid ""
+"Canceled unlocks now remain separate from invalid Nextcloud credentials "
+"without repeated automatic prompts."
+msgstr ""
+"Cancelamentos de desbloqueio agora permanecem separados de credenciais "
+"inválidas do Nextcloud, sem solicitações automáticas repetidas."
+
+#: src/nextsync/ui/about_content.py:152
+msgid ""
+"File synchronization and notify_push resume together after the keyring is "
+"unlocked."
+msgstr ""
+"A sincronização de arquivos e o notify_push são retomados juntos após o "
+"desbloqueio do chaveiro."
+
+#: src/nextsync/ui/about_content.py:153
+msgid ""
+"Interactive Debian upgrades now gracefully stop and restart a running "
+"application."
+msgstr ""
+"Atualizações interativas do Debian agora param e reiniciam com segurança um "
+"aplicativo em execução."
+
+#: src/nextsync/ui/about_content.py:157
+msgid "Version 0.1.9"
+msgstr "Versão 0.1.9"
+
+#: src/nextsync/ui/about_content.py:159
+msgid ""
+"Published the corrected website, source, issue, and changelog links under "
+"the canonical repository."
+msgstr ""
+"Publicados os links corrigidos do site, código-fonte, problemas e histórico "
+"de alterações sob o repositório canônico."
+
+#: src/nextsync/ui/about_content.py:163
+msgid "Version 0.1.8"
+msgstr "Versão 0.1.8"
+
+#: src/nextsync/ui/about_content.py:165
+msgid ""
+"Added native Files sidebar and desktop shortcuts for the synchronized folder."
+msgstr ""
+"Adicionados atalhos nativos da pasta sincronizada na barra lateral do "
+"Arquivos e na área de trabalho."
+
+#: src/nextsync/ui/about_content.py:166
+msgid ""
+"Added a branded folder icon and settings for all three desktop integrations."
+msgstr ""
+"Adicionado um ícone de pasta personalizado e configurações para as três "
+"integrações com a área de trabalho."
+
+#: src/nextsync/ui/about_content.py:167
+msgid ""
+"Removing the Files bookmark outside the application now updates Settings "
+"without recreating it."
+msgstr ""
+"Remover o marcador do Arquivos fora do aplicativo agora atualiza as "
+"Configurações sem recriá-lo."
+
+#: src/nextsync/ui/about_content.py:171
+msgid "Version 0.1.7"
+msgstr "Versão 0.1.7"
+
+#: src/nextsync/ui/about_content.py:173
+msgid ""
+"Settings now opens independently from the tray without opening the main "
+"window."
+msgstr ""
+"As Configurações agora abrem de forma independente da bandeja, sem abrir a "
+"janela principal."
+
+#: src/nextsync/ui/about_content.py:174
+msgid ""
+"The independent Settings window is released after closing to preserve the "
+"low-memory interface lifecycle."
+msgstr ""
+"A janela independente de Configurações é liberada após fechar para "
+"preservar o ciclo de vida da interface com baixo consumo de memória."
+
+#: src/nextsync/ui/about_content.py:178
+msgid "Version 0.1.6"
+msgstr "Versão 0.1.6"
+
+#: src/nextsync/ui/about_content.py:180
+msgid "Fixed opening Settings from the tray while the main window is closed."
+msgstr ""
+"Corrigida a abertura das Configurações pela bandeja enquanto a janela "
+"principal está fechada."
+
+#: src/nextsync/ui/about_content.py:181
+msgid ""
+"Reduced background memory by creating the main interface only when needed "
+"and releasing it when closed."
+msgstr ""
+"Reduzida a memória em segundo plano criando a interface principal apenas "
+"quando necessário e liberando-a ao fechar."
+
+#: src/nextsync/ui/about_content.py:182
+msgid ""
+"Bounded command output, log display, activity history, and browser login "
+"polling."
+msgstr ""
+"Limitadas a saída do comando, a exibição do registro, o histórico de "
+"atividades e a consulta de login pelo navegador."
+
+#: src/nextsync/ui/about_content.py:183
+msgid ""
+"Avoided unnecessary filesystem watcher and push connection reconfiguration."
+msgstr ""
+"Evitada a reconfiguração desnecessária do monitor do sistema de arquivos e "
+"da conexão push."
+
+#: src/nextsync/ui/about_content.py:187
+msgid "Version 0.1.5"
+msgstr "Versão 0.1.5"
+
+#: src/nextsync/ui/about_content.py:189
+msgid ""
+"Activity messages can now be expanded with one click and copied from a right-"
+"click menu."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:190
+msgid ""
+"Fixed Spanish loading and completed the application translation catalog."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:194
+msgid "Version 0.1.4"
+msgstr "Versão 0.1.4"
+
+#: src/nextsync/ui/about_content.py:196
+msgid ""
+"Made the tray icon and details follow synchronization state changes live."
+msgstr ""
+"O ícone e os detalhes da bandeja agora acompanham em tempo real as mudanças "
+"no estado da sincronização."
+
+#: src/nextsync/ui/about_content.py:197
+msgid ""
+"Added compatible StatusNotifierItem and D-Bus property change notifications."
+msgstr ""
+"Adicionadas notificações compatíveis de alteração de propriedades do "
+"StatusNotifierItem e do D-Bus."
+
+#: src/nextsync/ui/about_content.py:201
+msgid "Version 0.1.3"
+msgstr "Versão 0.1.3"
+
+#: src/nextsync/ui/about_content.py:203
+msgid "Fixed the application icon displayed by GNOME tray hosts."
+msgstr ""
+"Corrigido o ícone do aplicativo exibido pelos hospedeiros de bandeja do "
+"GNOME."
+
+#: src/nextsync/ui/about_content.py:204
+msgid "Added icon theme, absolute SVG, and pixel fallback support."
+msgstr ""
+"Adicionado suporte a tema de ícones, SVG absoluto e alternativa em pixels."
+
+#: src/nextsync/ui/about_content.py:208
+msgid "Version 0.1.2"
+msgstr "Versão 0.1.2"
+
+#: src/nextsync/ui/about_content.py:210
+msgid "A more compact, responsive main window with a stable status header."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:211
+msgid ""
+"Collapsible recent activity with severity icons and single-line messages."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:212
+msgid "A working one-click tray menu and more reliable window presentation."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:213
+msgid "Optional daily log files with configurable retention."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:214
+msgid ""
+"Expanded About, legal terms, license, credits, and changelog information."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:215
+msgid ""
+"Fixed D-Bus menu variants, literal log rendering, and numeric log formatting."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:219
+msgid "Version 0.1.1"
+msgstr "Versão 0.1.1"
+
+#: src/nextsync/ui/about_content.py:221
+msgid ""
+"Fixed GNOME Keyring compatibility for saving, reading, and removing "
+"credentials."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:222
+msgid "Moved Keyring operations away from the GTK main thread."
+msgstr ""
+
+#: src/nextsync/ui/about_content.py:228
+msgid ""
+"Initial development release with browser login, nextcloudcmd "
+"synchronization, inotify, timers, notify_push, exclusions, logs, and GNOME "
+"integration."
+msgstr ""
+
+#: src/nextsync/ui/about.py:36
+msgid "A lightweight Nextcloud synchronization client for Linux."
+msgstr "Um cliente de sincronização leve do Nextcloud para Linux."
+
+#: src/nextsync/ui/about.py:46
+msgid "Source code on GitHub"
+msgstr "Código-fonte no GitHub"
+
+#: src/nextsync/ui/about.py:48
+msgid "Check for Updates"
+msgstr "Verificar atualizações"
+
+#: src/nextsync/ui/about.py:58
+msgid "Report a problem"
+msgstr "Relatar um problema"
+
+#: src/nextsync/ui/about.py:59
+msgid "Complete changelog"
+msgstr "Histórico completo de alterações"
+
+#: src/nextsync/ui/about.py:60 src/nextsync/ui/about.py:72
+msgid "Terms of Use"
+msgstr "Termos de uso"
+
+#: src/nextsync/ui/about.py:61
+msgid "Third-party projects and licenses"
+msgstr "Projetos e licenças de terceiros"
+
+#: src/nextsync/ui/about.py:63
+msgid "Synchronization Engine"
+msgstr "Mecanismo de sincronização"
+
+#: src/nextsync/ui/about.py:66
+msgid "Desktop Technologies"
+msgstr "Tecnologias da área de trabalho"
+
+#: src/nextsync/ui/about.py:69
+msgid "Languages"
+msgstr "Idiomas"
+
+#: src/nextsync/ui/conflict_resolver.py:41
+msgid "Sync Activity and Conflicts"
+msgstr "Atividade e conflitos de sincronização"
+
+#: src/nextsync/ui/conflict_resolver.py:71
+msgid "Refresh"
+msgstr "Atualizar"
+
+#: src/nextsync/ui/conflict_resolver.py:88
+msgid "Recent"
+msgstr "Recentes"
+
+#: src/nextsync/ui/conflict_resolver.py:102
+msgid "Conflicts"
+msgstr "Conflitos"
+
+#: src/nextsync/ui/conflict_resolver.py:110
+msgid "No Conflicts"
+msgstr "Sem conflitos"
+
+#: src/nextsync/ui/conflict_resolver.py:111
+msgid "No Nextcloud conflicted copies were found in this folder."
+msgstr "Nenhuma cópia em conflito do Nextcloud foi encontrada nesta pasta."
+
+#: src/nextsync/ui/conflict_resolver.py:195
+#, python-brace-format
+msgid "No conflicted copies found in {folder}."
+msgstr "Nenhuma cópia em conflito encontrada em {folder}."
+
+#: src/nextsync/ui/conflict_resolver.py:199
+#, python-brace-format
+msgid "{count} conflicted copy(ies) found in {folder}."
+msgstr "{count} cópia(s) em conflito encontrada(s) em {folder}."
+
+#: src/nextsync/ui/conflict_resolver.py:225
+#, python-brace-format
+msgid "Original: {original} · {date} · {size} bytes"
+msgstr ""
+
+#: src/nextsync/ui/conflict_resolver.py:238
+msgid "Keep Local"
+msgstr "Manter local"
+
+#: src/nextsync/ui/conflict_resolver.py:239
+msgid "Keep your version, from the conflicted copy. The server version goes to the trash."
+msgstr "Mantenha sua versão, a da cópia em conflito. A versão do servidor vai para a lixeira."
+
+#: src/nextsync/ui/conflict_resolver.py:243
+msgid "Keep Remote"
+msgstr "Manter remota"
+
+#: src/nextsync/ui/conflict_resolver.py:244
+msgid "Keep the server version. The conflicted copy, with your changes, goes to the trash."
+msgstr "Mantenha a versão do servidor. A cópia em conflito, com suas alterações, vai para a lixeira."
+
+#: src/nextsync/ui/conflict_resolver.py:249
+msgid "Open in Files"
+msgstr "Abrir no Arquivos"
+
+#: src/nextsync/ui/conflict_resolver.py:258
+#, python-brace-format
+msgid "Kept local version of {name}"
+msgstr "Mantida a versão local de {name}"
+
+#: src/nextsync/ui/conflict_resolver.py:263
+#, python-brace-format
+msgid "Kept remote version of {name}"
+msgstr "Mantida a versão remota de {name}"
+
+#: src/nextsync/ui/folder_status.py:18
+msgid "Not Configured"
+msgstr "Não configurado"
+
+#: src/nextsync/ui/folder_status.py:19
+msgid "Synchronized"
+msgstr "Sincronizado"
+
+#: src/nextsync/ui/folder_status.py:20
+msgid "Automatic Sync Is Off"
+msgstr "Sincronização automática desativada"
+
+#: src/nextsync/ui/folder_status.py:22
+msgid "Synchronizing…"
+msgstr "Sincronizando…"
+
+#: src/nextsync/ui/folder_status.py:23
+msgid "Paused"
+msgstr "Em pausa"
+
+#: src/nextsync/ui/folder_status.py:24
+msgid "Paused on Battery"
+msgstr "Em pausa na bateria"
+
+#: src/nextsync/ui/folder_status.py:25
+msgid "Offline"
+msgstr "Offline"
+
+#: src/nextsync/ui/folder_status.py:26
+msgid "Synchronization Error"
+msgstr "Erro de sincronização"
+
+#: src/nextsync/ui/folder_status.py:27
+msgid "Account Needs Attention"
+msgstr "A conta precisa de atenção"
+
+#: src/nextsync/ui/folder_status.py:28
+msgid "Password Keyring Locked"
+msgstr "Chaveiro de senhas bloqueado"
+
+#: src/nextsync/ui/folder_status.py:29 src/nextsync/ui/main_window.py:148
+msgid "Review Deletions"
+msgstr "Revisar exclusões"
+
+#: src/core/notifications.rs
+msgid "Review Now"
+msgstr "Revisar agora"
+
+#: src/core/notifications.rs
+msgid "Synchronization was paused before {count} files could be deleted from Nextcloud."
+msgstr "A sincronização foi pausada antes que {count} arquivos pudessem ser excluídos do Nextcloud."
+
+#: src/ui/main_window.rs
+msgid "Synchronization was paused before {count} file could be deleted from Nextcloud."
+msgstr "A sincronização foi pausada antes que {count} arquivo pudesse ser excluído do Nextcloud."
+
+#: src/ui/folder_status.rs
+msgid "Review deletions"
+msgstr "Revisar exclusões"
+
+#: src/nextsync/ui/folder_status.py:97
+msgid "Folder options"
+msgstr "Opções da pasta"
+
+#: src/nextsync/ui/folder_status.py:138
+msgid "Open local folder"
+msgstr "Abrir pasta local"
+
+#: src/nextsync/ui/folder_status.py:140
+msgid "Edit ignored files"
+msgstr "Editar arquivos ignorados"
+
+#: src/nextsync/ui/folder_status.py:142
+msgid "Force sync now"
+msgstr "Forçar sincronização agora"
+
+#: src/nextsync/ui/folder_status.py:146
+msgid "Resume sync"
+msgstr "Retomar sincronização"
+
+#: src/nextsync/ui/folder_status.py:146
+msgid "Pause sync"
+msgstr "Pausar sincronização"
+
+#: src/nextsync/ui/folder_status.py:153
+msgid "Remove synchronization"
+msgstr "Remover sincronização"
+
+#: src/nextsync/ui/folder_status.py:173
+#, python-brace-format
+msgid "Remote: {path}"
+msgstr ""
+
+#: src/nextsync/ui/log_view.py:17
+msgid "Synchronization Log"
+msgstr "Registro de sincronização"
+
+#: src/nextsync/ui/log_view.py:46
+msgid "Auto-scroll"
+msgstr "Rolagem automática"
+
+#: src/nextsync/ui/log_view.py:49
+msgid "Copy"
+msgstr "Copiar"
+
+#: src/nextsync/ui/log_view.py:52
+msgid "Open Log Folder"
+msgstr "Abrir pasta de registros"
+
+#: src/nextsync/ui/main_window.py:109
+msgid "No Synchronization Folders"
+msgstr "Sem pastas de sincronização"
+
+#: src/nextsync/ui/main_window.py:110
+msgid "Add folders from Settings"
+msgstr "Adicione pastas nas Configurações"
+
+#: src/nextsync/ui/main_window.py:118 src/nextsync/ui/main_window.py:157
+msgid "Sync Now"
+msgstr "Sincronizar agora"
+
+#: src/nextsync/ui/main_window.py:124 src/nextsync/ui/main_window.py:143
+msgid "Pause Sync"
+msgstr "Pausar sincronização"
+
+#: src/nextsync/ui/main_window.py:143
+msgid "Resume Sync"
+msgstr "Retomar sincronização"
+
+#: src/nextsync/ui/main_window.py:151
+msgid "Unlock Password Keyring"
+msgstr "Desbloquear chaveiro de senhas"
+
+#: src/nextsync/ui/main_window.py:155 src/nextsync/ui/main_window.py:237
+msgid "Sync Once"
+msgstr "Sincronizar uma vez"
+
+#: src/nextsync/ui/main_window.py:164
+msgid "Not yet synchronized"
+msgstr "Ainda não sincronizado"
+
+#: src/nextsync/ui/main_window.py:197
+msgid "Remove this folder from synchronization?"
+msgstr "Remover esta pasta da sincronização?"
+
+#: src/nextsync/ui/main_window.py:198
+msgid "The local folder and all files inside it will remain untouched."
+msgstr "A pasta local e todos os arquivos dentro dela permanecerão intactos."
+
+#: src/nextsync/ui/main_window.py:200 src/nextsync/ui/main_window.py:236
+#: src/nextsync/ui/settings.py:263 src/nextsync/ui/settings.py:711
+#: src/nextsync/ui/settings.py:731 src/nextsync/ui/setup.py:162
+#: src/nextsync/ui/setup.py:331
+msgid "Cancel"
+msgstr "Cancelar"
+
+#: src/nextsync/ui/main_window.py:201
+msgid "Remove Synchronization"
+msgstr ""
+
+#: src/nextsync/ui/main_window.py:214
+msgid "Could not remove the folder"
+msgstr "Não foi possível remover a pasta"
+
+#: src/nextsync/ui/main_window.py:233
+msgid "Synchronization is paused on battery"
+msgstr "A sincronização está em pausa na bateria"
+
+#: src/nextsync/ui/main_window.py:234
+msgid "Run one synchronization without changing the power preference?"
+msgstr "Executar uma sincronização sem alterar a preferência de energia?"
+
+#: src/nextsync/ui/main_window.py:310
+msgid "File synchronization for GNOME"
+msgstr "Sincronização de arquivos para GNOME"
+
+#: src/nextsync/ui/main_window.py:312 src/nextsync/ui/settings.py:123
+#: src/nextsync/ui/tray.py:346
+msgid "Settings"
+msgstr "Configurações"
+
+#: src/ui/main_window.rs (hamburger menu)
+msgid "Preferences"
+msgstr "Preferências"
+
+#: src/ui/main_window.rs:317
+msgid "About"
+msgstr "Sobre"
+
+#: src/ui/main_window.rs
+msgid "At the top level"
+msgstr "No nível raiz"
+
+#: src/nextsync/ui/main_window.py:337 src/nextsync/ui/main_window.py:351
+msgid "Accounts"
+msgstr "Contas"
+
+#: src/nextsync/ui/main_window.py:363
+msgid "Add Account"
+msgstr "Adicionar conta"
+
+#: src/nextsync/ui/settings.py:26 src/nextsync/ui/settings.py:476
+msgid "Excluded Files"
+msgstr "Arquivos excluídos"
+
+#: src/nextsync/ui/settings.py:32
+msgid "Done"
+msgstr "Concluído"
+
+#: src/nextsync/ui/settings.py:42
+msgid ""
+"Only file names, extensions, and wildcard patterns are allowed. Folders and "
+"paths cannot be excluded."
+msgstr ""
+"Apenas nomes de arquivo, extensões e padrões curinga são permitidos. Pastas "
+"e caminhos não podem ser excluídos."
+
+#: src/nextsync/ui/settings.py:51
+msgid "Example: *.swp"
+msgstr "Exemplo: *.swp"
+
+#: src/nextsync/ui/settings.py:54
+msgid "Add Pattern"
+msgstr "Adicionar padrão"
+
+#: src/nextsync/ui/settings.py:60
+msgid "Restore Defaults"
+msgstr "Restaurar padrões"
+
+#: src/nextsync/ui/settings.py:78
+msgid "Remove pattern"
+msgstr "Remover padrão"
+
+#: src/nextsync/ui/settings.py:143
+msgid "General"
+msgstr "Geral"
+
+#: src/nextsync/ui/settings.py:144
+msgid "Startup"
+msgstr "Inicialização"
+
+#: src/nextsync/ui/settings.py:146
+msgid "Start NextSync when I sign in"
+msgstr "Iniciar o NextSync ao entrar"
+
+#: src/nextsync/ui/settings.py:152
+msgid "Power"
+msgstr "Energia"
+
+#: src/nextsync/ui/settings.py:154
+msgid "Pause synchronization while on battery"
+msgstr "Pausar a sincronização na bateria"
+
+#: src/nextsync/ui/settings.py:155
+msgid "A running synchronization is allowed to finish."
+msgstr "Uma sincronização em andamento pode terminar."
+
+#: src/nextsync/ui/settings.py:161 src/nextsync/ui/setup.py:188
+msgid "Synchronization Folders"
+msgstr "Pastas de sincronização"
+
+#: src/nextsync/ui/settings.py:166 src/nextsync/ui/settings.py:237
+#: src/nextsync/ui/setup.py:203 src/nextsync/ui/setup.py:315
+msgid "Add Folder"
+msgstr "Adicionar pasta"
+
+#: src/nextsync/ui/settings.py:167 src/nextsync/ui/setup.py:204
+msgid "Mirror another local folder from this account"
+msgstr "Espelhar outra pasta local desta conta"
+
+#: src/nextsync/ui/settings.py:183
+msgid "Show in Files sidebar"
+msgstr "Mostrar na barra lateral do Arquivos"
+
+#: src/nextsync/ui/settings.py:184
+msgid "Adds the synchronized folder to the file manager sidebar."
+msgstr ""
+"Adiciona a pasta sincronizada à barra lateral do gerenciador de arquivos."
+
+#: src/nextsync/ui/settings.py:192
+msgid "Show on Desktop"
+msgstr "Mostrar na área de trabalho"
+
+#: src/nextsync/ui/settings.py:193
+msgid "Creates a link to the synchronized folder on the desktop."
+msgstr "Cria um atalho para a pasta sincronizada na área de trabalho."
+
+#: src/nextsync/ui/settings.py:201
+msgid "Use special folder icon"
+msgstr "Usar ícone especial de pasta"
+
+#: src/nextsync/ui/settings.py:202
+msgid "Identifies the synchronized folder and its shortcuts in Files."
+msgstr "Identifica a pasta sincronizada e seus atalhos no Arquivos."
+
+#: src/nextsync/ui/settings.py:218 src/nextsync/ui/setup.py:362
+#, python-brace-format
+msgid "Remote: {remote}"
+msgstr "Remoto: {remote}"
+
+#: src/nextsync/ui/settings.py:224
+msgid "Remove folder"
+msgstr "Remover pasta"
+
+#: src/nextsync/ui/settings.py:238 src/nextsync/ui/setup.py:316
+msgid ""
+"Choose a local folder and an optional remote folder to mirror from this "
+"account."
+msgstr ""
+"Escolha uma pasta local e uma pasta remota opcional para espelhar desta "
+"conta."
+
+#: src/nextsync/ui/settings.py:242 src/nextsync/ui/setup.py:320
+msgid "Local folder"
+msgstr "Pasta local"
+
+#: src/nextsync/ui/settings.py:252
+msgid "Remote folder (empty: use the local folder name)"
+msgstr "Pasta remota (vazia: usar o nome da pasta local)"
+
+#: src/nextsync/ui/settings.py:258
+msgid "Choose an existing remote folder"
+msgstr "Escolher uma pasta remota existente"
+
+#: src/nextsync/ui/settings.py:264 src/nextsync/ui/setup.py:332
+msgid "Add"
+msgstr "Adicionar"
+
+#: src/nextsync/ui/settings.py:273 src/nextsync/ui/setup.py:344
+msgid "Choose an absolute local folder."
+msgstr "Escolha uma pasta local absoluta."
+
+#: src/nextsync/ui/settings.py:334 src/nextsync/ui/setup.py:377
+msgid "Choose NextCloud Folder"
+msgstr "Escolher pasta do NextCloud"
+
+msgid "Choose OpenCloud Folder"
+msgstr "Escolher pasta do OpenCloud"
+
+msgid "This space has no folders."
+msgstr "Este espaço não tem pastas."
+
+msgid "shared"
+msgstr "compartilhada"
+
+#: src/nextsync/ui/settings.py:419
+msgid "Synchronization"
+msgstr "Sincronização"
+
+#: src/nextsync/ui/settings.py:422
+msgid "Automatic synchronization is off. Files synchronize only with Sync Now."
+msgstr ""
+"A sincronização automática está desativada. Os arquivos são sincronizados "
+"apenas com Sincronizar agora."
+
+#: src/nextsync/ui/settings.py:428
+msgid "Local Changes"
+msgstr "Alterações locais"
+
+#: src/nextsync/ui/settings.py:430
+msgid "Monitor filesystem changes"
+msgstr "Monitorar alterações do sistema de arquivos"
+
+#: src/nextsync/ui/settings.py:431
+msgid "Synchronizes shortly after a local file changes."
+msgstr "Sincroniza logo após um arquivo local ser alterado."
+
+#: src/nextsync/ui/settings.py:435
+msgid "Run a local interval"
+msgstr "Executar um intervalo local"
+
+#: src/nextsync/ui/settings.py:438
+msgid "Local interval (minutes)"
+msgstr "Intervalo local (minutos)"
+
+#: src/nextsync/ui/settings.py:449
+msgid "Remote Changes"
+msgstr "Alterações remotas"
+
+#: src/nextsync/ui/settings.py:451
+msgid "Use server push notifications"
+msgstr "Usar notificações push do servidor"
+
+#: src/nextsync/ui/settings.py:452
+msgid "Near-real-time detection when notify_push is supported."
+msgstr ""
+
+#: src/nextsync/ui/settings.py:456
+msgid "Run a remote interval"
+msgstr "Executar um intervalo remoto"
+
+#: src/nextsync/ui/settings.py:457
+msgid "Recommended because push delivery is best effort."
+msgstr ""
+
+#: src/nextsync/ui/settings.py:461
+msgid "Remote interval (minutes)"
+msgstr "Intervalo remoto (minutos)"
+
+#: src/ui/settings.rs
+msgid "Sync hidden files and folders"
+msgstr "Sincronizar arquivos e pastas ocultos"
+
+#: src/ui/settings.rs
+msgid ""
+"Dot-prefixed files and folders are skipped when off. Exclude patterns still "
+"apply."
+msgstr ""
+"Arquivos e pastas que começam com ponto são ignorados quando desativado. Os "
+"padrões de exclusão continuam se aplicando."
+
+#: src/nextsync/ui/settings.py:471
+msgid "Push connection"
+msgstr "Conexão push"
+
+#: src/nextsync/ui/settings.py:471
+msgid "Not connected"
+msgstr "Não conectado"
+
+#: src/nextsync/ui/settings.py:478
+msgid "Exclude disposable files"
+msgstr "Excluir arquivos descartáveis"
+
+#: src/nextsync/ui/settings.py:479
+msgid "Hidden files remain synchronized unless a rule matches."
+msgstr ""
+"Arquivos ocultos permanecem sincronizados a menos que uma regra corresponda."
+
+#: src/nextsync/ui/settings.py:485
+msgid "File patterns"
+msgstr "Padrões de arquivos"
+
+#: src/nextsync/ui/settings.py:486
+msgid "Names, extensions, and wildcard patterns"
+msgstr "Nomes, extensões e padrões curinga"
+
+#: src/nextsync/ui/settings.py:494
+msgid "Reliability"
+msgstr "Confiabilidade"
+
+#: src/nextsync/ui/settings.py:495
+msgid "Maximum sync retries"
+msgstr "Máximo de tentativas de sincronização"
+
+#: src/nextsync/ui/settings.py:502
+msgid "Network"
+msgstr "Rede"
+
+#: src/nextsync/ui/settings.py:503 src/nextsync/ui/setup.py:398
+msgid "Server"
+msgstr "Servidor"
+
+#: src/nextsync/ui/settings.py:507
+msgid "Proxy"
+msgstr "Proxy"
+
+#: src/nextsync/ui/settings.py:508 src/nextsync/ui/settings.py:695
+msgid "Custom HTTP proxy"
+msgstr "Proxy HTTP personalizado"
+
+#: src/nextsync/ui/settings.py:514
+msgid "TLS"
+msgstr ""
+
+#: src/nextsync/ui/settings.py:516 src/nextsync/ui/setup.py:122
+msgid "Allow invalid or self-signed certificates"
+msgstr "Permitir certificados inválidos ou autoassinados"
+
+#: src/nextsync/ui/settings.py:517 src/nextsync/ui/setup.py:123
+msgid "This weakens connection security. Enable only for a server you trust."
+msgstr ""
+"Isso enfraquece a segurança da conexão. Ative apenas para um servidor em "
+"que você confie."
+
+#: src/nextsync/ui/settings.py:526
+msgid "Advanced"
+msgstr "Avançado"
+
+#: src/ui/settings.rs
+msgid "Advanced synchronization"
+msgstr "Sincronização avançada"
+
+#: src/nextsync/ui/settings.py:527
+msgid "Logging"
+msgstr "Registro"
+
+#: src/nextsync/ui/settings.py:530
+msgid "Save log files"
+msgstr "Salvar arquivos de registro"
+
+#: src/nextsync/ui/settings.py:531
+msgid "Live activity remains available when file logging is off."
+msgstr ""
+"A atividade ao vivo continua disponível quando o registro em arquivo está "
+"desativado."
+
+#: src/nextsync/ui/settings.py:537
+msgid "Keep daily logs (days)"
+msgstr "Manter registros diários (dias)"
+
+#: src/nextsync/ui/settings.py:543
+msgid "Log folder"
+msgstr "Pasta de registros"
+
+#: src/nextsync/ui/settings.py:553
+msgid "Daily file naming"
+msgstr "Nome dos arquivos diários"
+
+#: src/nextsync/ui/settings.py:559
+msgid "Detailed synchronization output"
+msgstr "Saída detalhada de sincronização"
+
+#: src/nextsync/ui/settings.py:567
+msgid "Deletion Guard"
+msgstr "Proteção contra exclusão"
+
+#: src/nextsync/ui/settings.py:569
+msgid ""
+"Blocks synchronization before nextcloudcmd starts when too many previously "
+"synchronized local files disappear."
+msgstr ""
+
+#: src/nextsync/ui/settings.py:573
+msgid "Protect against mass local deletion"
+msgstr "Proteger contra exclusão local em massa"
+
+#: src/nextsync/ui/settings.py:574
+msgid "Recommended. Stops sync when the local folder loses many files at once."
+msgstr ""
+"Recomendado. Interrompe a sincronização quando a pasta local perde muitos "
+"arquivos de uma vez."
+
+#: src/nextsync/ui/settings.py:580
+msgid "Review after this many missing files"
+msgstr "Revisar após esta quantidade de arquivos ausentes"
+
+#: src/nextsync/ui/settings.py:586
+msgid "Review after this percentage is missing"
+msgstr "Revisar após esta porcentagem de ausências"
+
+#: src/nextsync/ui/settings.py:596
+msgid "Diagnostics"
+msgstr "Diagnóstico"
+
+#: src/nextsync/ui/settings.py:599
+msgid "inotify watches"
+msgstr ""
+
+#: src/nextsync/ui/settings.py:603
+msgid "notify_push"
+msgstr ""
+
+#: src/nextsync/ui/settings.py:607
+msgid "Last exit code"
+msgstr ""
+
+#: src/nextsync/ui/settings.py:607
+msgid "None"
+msgstr ""
+
+#: src/nextsync/ui/settings.py:611 src/nextsync/ui/setup.py:399
+msgid "Account"
+msgstr "Conta"
+
+#: src/nextsync/ui/settings.py:613
+msgid ""
+"Removing the account only removes the connection; your local folders and "
+"files are never touched."
+msgstr ""
+"Remover a conta remove apenas a conexão; suas pastas e arquivos locais "
+"nunca são tocados."
+
+#: src/nextsync/ui/settings.py:617 src/nextsync/ui/settings.py:732
+msgid "Remove Account"
+msgstr "Remover conta"
+
+#: src/nextsync/ui/settings.py:618
+msgid "Rarely needed. Keeps all local files."
+msgstr "Raramente necessário. Mantém todos os arquivos locais."
+
+#: src/nextsync/ui/settings.py:699
+msgid "Invalid HTTP proxy URL"
+msgstr "URL de proxy HTTP inválida"
+
+#: src/nextsync/ui/settings.py:708
+msgid "Remove Nextcloud Account?"
+msgstr "Remover a conta do Nextcloud?"
+
+#: src/nextsync/ui/settings.py:709
+msgid ""
+"No files are deleted: neither the local synchronized folders nor anything "
+"on the server. Only this app forgets the account, its credentials and its "
+"sync configuration."
+msgstr "Nenhum arquivo é excluído: nem as pastas locais sincronizadas nem nada no servidor. Apenas este aplicativo esquece a conta, suas credenciais e sua configuração de sincronização."
+
+#: src/nextsync/ui/settings.py:712 src/nextsync/ui/setup.py:133
+msgid "Continue"
+msgstr "Continuar"
+
+#: src/nextsync/ui/settings.py:722
+#, python-brace-format
+msgid "Remove {name}?"
+msgstr "Remover {name}?"
+
+#: src/nextsync/ui/settings.py:725
+msgid ""
+"Type “remove” to confirm. This cannot be undone and stops synchronization "
+"immediately. No files are deleted, locally or on the server; the account "
+"is simply forgotten in this app."
+msgstr ""
+"Digite “remove” para confirmar. Isso não pode ser desfeito e interrompe a "
+"sincronização imediatamente. Nenhum arquivo é excluído, nem localmente nem "
+"no servidor; a conta simplesmente é esquecida neste aplicativo."
+
+#: src/nextsync/ui/settings.py:727
+msgid "Type “remove”"
+msgstr "Digite “remove”"
+
+#: src/nextsync/ui/settings.py:746
+msgid "Type “remove” to confirm account removal."
+msgstr "Digite “remove” para confirmar a remoção da conta."
+
+#: src/nextsync/ui/setup.py:84
+msgid "A lightweight desktop synchronizer for Nextcloud."
+msgstr "Um sincronizador de área de trabalho leve para Nextcloud."
+
+#: src/nextsync/ui/setup.py:89
+msgid ""
+"Your complete Nextcloud file tree will be stored physically on this computer "
+"and synchronized in both directions."
+msgstr ""
+"Sua árvore de arquivos completa do Nextcloud será armazenada fisicamente "
+"neste computador e sincronizada em ambas as direções."
+
+#: src/nextsync/ui/setup.py:101
+msgid "Get Started"
+msgstr "Começar"
+
+#: src/nextsync/ui/setup.py:108
+msgid "Connect to Nextcloud"
+msgstr "Conectar ao Nextcloud"
+
+#: src/nextsync/ui/setup.py:111
+msgid "Enter the address you normally use to open Nextcloud in a browser."
+msgstr ""
+"Informe o endereço que você normalmente usa para abrir o Nextcloud no "
+"navegador."
+
+#: src/nextsync/ui/setup.py:118
+msgid "Nextcloud server URL"
+msgstr "URL do servidor Nextcloud"
+
+#: src/nextsync/ui/setup.py:130 src/nextsync/ui/setup.py:177
+#: src/nextsync/ui/setup.py:213 src/nextsync/ui/setup.py:235
+msgid "Back"
+msgstr "Voltar"
+
+#: src/nextsync/ui/setup.py:141
+msgid "Sign In"
+msgstr "Entrar"
+
+#: src/nextsync/ui/setup.py:144
+msgid "Sign in with browser"
+msgstr "Entrar com o navegador"
+
+#: src/nextsync/ui/setup.py:145
+msgid "Recommended. Supports two-factor authentication."
+msgstr "Recomendado. Suporta autenticação de dois fatores."
+
+#: src/nextsync/ui/setup.py:156
+msgid "Waiting for authorization in your browser…"
+msgstr "Aguardando autorização no navegador…"
+
+#: src/nextsync/ui/setup.py:159
+msgid "Open Browser Again"
+msgstr "Abrir o navegador novamente"
+
+#: src/nextsync/ui/setup.py:168
+msgid "Manual Sign In"
+msgstr "Login manual"
+
+#: src/nextsync/ui/setup.py:169
+msgid "Username"
+msgstr "Usuário"
+
+#: src/nextsync/ui/setup.py:170
+msgid "Password or app password"
+msgstr "Senha ou senha de aplicativo"
+
+#: src/nextsync/ui/setup.py:180
+msgid "Sign In Manually"
+msgstr "Entrar manualmente"
+
+#: src/nextsync/ui/setup.py:191
+msgid ""
+"Choose the local folders to mirror from this account. You can add several, "
+"or finish now and add folders later from Settings."
+msgstr ""
+"Escolha as pastas locais para espelhar desta conta. Você pode adicionar "
+"várias ou concluir agora e adicionar pastas depois nas Configurações."
+
+#: src/nextsync/ui/setup.py:216
+msgid "Review Setup"
+msgstr "Revisar configuração"
+
+#: src/nextsync/ui/setup.py:224
+msgid "Ready to Synchronize"
+msgstr "Pronto para sincronizar"
+
+#: src/nextsync/ui/setup.py:228 src/nextsync/ui/setup.py:415
+msgid ""
+"The chosen folders will be mirrored in both directions using the Nextcloud "
+"synchronization engine."
+msgstr ""
+"As pastas escolhidas serão espelhadas em ambas as direções usando o "
+"mecanismo de sincronização do Nextcloud."
+
+#: src/nextsync/ui/setup.py:238 src/nextsync/ui/setup.py:413
+msgid "Start Synchronizing"
+msgstr "Iniciar sincronização"
+
+#: src/nextsync/ui/setup.py:268
+msgid "Browser sign-in was cancelled."
+msgstr "O login pelo navegador foi cancelado."
+
+#: src/nextcloud/login_flow.rs
+msgid "Network error."
+msgstr "Erro de rede."
+
+#: src/nextcloud/login_flow.rs
+msgid "Login Flow returned HTTP {status}."
+msgstr "O Login Flow retornou HTTP {status}."
+
+#: src/nextcloud/login_flow.rs
+msgid "Invalid Login Flow response."
+msgstr "Resposta inválida do Login Flow."
+
+#: src/nextcloud/login_flow.rs
+msgid "Login authorization returned HTTP {status}."
+msgstr "A autorização de login retornou HTTP {status}."
+
+#: src/nextcloud/login_flow.rs
+msgid "Invalid authorization response."
+msgstr "Resposta de autorização inválida."
+
+#: src/ui/setup.rs
+msgid "Browser authorization expired after 20 minutes."
+msgstr "A autorização pelo navegador expirou após 20 minutos."
+
+#: src/ui/setup.rs
+msgid "Copy Link"
+msgstr "Copiar link"
+
+#: src/ui/setup.rs
+msgid "Could not store the account password: {message}"
+msgstr "Não foi possível armazenar a senha da conta: {message}"
+
+#: src/nextsync/ui/setup.py:283
+msgid "Enter a username and password or app password."
+msgstr ""
+"Informe um nome de usuário e uma senha ou senha de aplicativo."
+
+#: src/nextsync/ui/setup.py:286
+msgid "Checking account…"
+msgstr "Verificando a conta…"
+
+#: src/nextsync/ui/setup.py:291
+msgid "Could not sign in."
+msgstr "Não foi possível entrar."
+
+#: src/nextsync/ui/setup.py:300
+msgid "Saving account securely…"
+msgstr "Salvando a conta com segurança…"
+
+#: src/nextsync/ui/setup.py:304
+msgid "Could not store the account password."
+msgstr "Não foi possível armazenar a senha da conta."
+
+#: src/nextsync/ui/setup.py:327
+msgid "Remote folder (optional, default /)"
+msgstr "Pasta remota (opcional, padrão /)"
+
+#: src/nextsync/ui/setup.py:353
+msgid "This local folder is already added."
+msgstr "Esta pasta local já foi adicionada."
+
+#: src/storage/config.rs
+msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
+msgstr "Esta pasta local já está configurada. Remova-a primeiro para sincronizá-la com outra pasta remota."
+
+#: src/core/scheduler.rs
+msgid "This local folder is configured twice. Remove one of them."
+msgstr "Esta pasta local está configurada duas vezes. Remova uma delas."
+
+#: src/storage/config.rs
+msgid "The previous synchronization history of this folder could not be set aside. Try again in a moment."
+msgstr "Não foi possível separar o histórico de sincronização anterior desta pasta. Tente novamente em instantes."
+
+#: src/nextsync/ui/setup.py:403
+msgid "No Folders"
+msgstr "Sem pastas"
+
+#: src/nextsync/ui/setup.py:404
+msgid ""
+"Connected without synchronization folders. Add them later from Settings."
+msgstr ""
+"Conectado sem pastas de sincronização. Adicione-as mais tarde nas "
+"Configurações."
+
+#: src/nextsync/ui/setup.py:408
+msgid "Finish Setup"
+msgstr "Concluir configuração"
+
+#: src/nextsync/ui/setup.py:410
+msgid ""
+"The account will be connected without synchronizing any folder. You can add "
+"folders later from Settings."
+msgstr ""
+"A conta será conectada sem sincronizar nenhuma pasta. Você pode adicionar "
+"pastas mais tarde nas Configurações."
+
+#: src/nextsync/ui/setup.py:421
+msgid "Local Folder"
+msgstr "Pasta local"
+
+#: src/nextsync/ui/setup.py:428
+msgid "Remote Folder"
+msgstr "Pasta remota"
+
+#: src/nextsync/ui/setup.py:433
+msgid "Local Detection"
+msgstr "Detecção local"
+
+#: src/nextsync/ui/setup.py:433
+msgid "Filesystem monitor"
+msgstr "Monitor do sistema de arquivos"
+
+#: src/nextsync/ui/setup.py:434
+msgid "Remote Detection"
+msgstr "Detecção remota"
+
+#: src/nextsync/ui/setup.py:434
+msgid "Server push + every 10 minutes"
+msgstr "Push do servidor + a cada 10 minutos"
+
+#: src/nextsync/ui/setup.py:476
+#, python-brace-format
+msgid ""
+"Connect {account} and start syncing {count} folder(s) ({folders}) now? Both "
+"sides are empty; synchronization will keep them in sync as empty mirrors."
+msgstr ""
+"Conectar {account} e começar a sincronizar {count} pasta(s) ({folders}) "
+"agora? Ambos os lados estão vazios; a sincronização os manterá como "
+"espelhos vazios."
+
+#: src/nextsync/ui/setup.py:481
+#, python-brace-format
+msgid ""
+"Connect {account} and start syncing {count} folder(s) ({folders}) now? The "
+"remote folders already contain files; they will be downloaded."
+msgstr ""
+"Conectar {account} e começar a sincronizar {count} pasta(s) ({folders}) "
+"agora? As pastas remotas já contêm arquivos; eles serão baixados."
+
+#: src/nextsync/ui/setup.py:486
+#, python-brace-format
+msgid ""
+"Connect {account} and start syncing {count} folder(s) ({folders}) now? The "
+"local folders already contain files; they will be uploaded."
+msgstr ""
+"Conectar {account} e começar a sincronizar {count} pasta(s) ({folders}) "
+"agora? As pastas locais já contêm arquivos; eles serão enviados."
+
+#: src/nextsync/ui/setup.py:491
+#, python-brace-format
+msgid ""
+"Connect {account} and start syncing {count} folder(s) ({folders}) now? Files "
+"that changed on both sides will be preserved as {conflict} (Nextcloud "
+"conflicted copy <date>).<ext>."
+msgstr ""
+"Conectar {account} e começar a sincronizar {count} pasta(s) ({folders}) "
+"agora? Os arquivos que mudaram em ambos os lados serão preservados como "
+"{conflict} (Nextcloud conflicted copy <date>).<ext>."
+
+#: src/nextsync/ui/setup.py:495
+msgid "Start Synchronizing?"
+msgstr "Iniciar sincronização?"
+
+#: src/nextsync/ui/setup.py:496
+msgid "Back to setup"
+msgstr "Voltar à configuração"
+
+#: src/nextsync/ui/setup.py:497
+msgid "Start"
+msgstr "Iniciar"
+
+#: src/nextsync/ui/tray.py:266
+#, python-brace-format
+msgid "NextSync - {state}"
+msgstr "NextSync - {state}"
+
+#: src/nextsync/ui/tray.py:270
+msgid "Syncing"
+msgstr "Sincronizando"
+
+#: src/nextsync/ui/tray.py:345
+msgid "Open NextSync"
+msgstr "Abrir o NextSync"
+
+#: src/ui/tray.rs (tray menu, issue #32)
+msgid "Log"
+msgstr "Registro"
+
+#: src/nextsync/ui/tray.py:347
+msgid "Quit"
+msgstr "Sair"
+
+#: src/nextsync/ui/update_window.py:29
+msgid "Required Update"
+msgstr "Atualização obrigatória"
+
+#: src/nextsync/ui/update_window.py:29
+msgid "Update Available"
+msgstr "Atualização disponível"
+
+#: src/nextsync/ui/update_window.py:73
+msgid "Mandatory update available"
+msgstr "Atualização obrigatória disponível"
+
+#: src/nextsync/ui/update_window.py:75
+msgid "A new version is available"
+msgstr "Uma nova versão está disponível"
+
+#: src/nextsync/ui/update_window.py:85
+msgid ""
+"This update is mandatory. NextSync will not start synchronization or allow "
+"use of the current version."
+msgstr ""
+"Esta atualização é obrigatória. O NextSync não iniciará a sincronização nem "
+"permitirá usar a versão atual."
+
+#: src/nextsync/ui/update_window.py:90
+msgid ""
+"This update is optional. NextSync can continue running while you decide when "
+"to install it."
+msgstr ""
+"Esta atualização é opcional. O NextSync pode continuar em execução enquanto "
+"você decide quando instalá-la."
+
+#: src/nextsync/ui/update_window.py:106
+msgid "Download New Version"
+msgstr "Baixar nova versão"
+
+#: src/nextsync/ui/update_window.py:112
+msgid "Close Application"
+msgstr "Fechar aplicativo"
+
+#: src/nextsync/ui/update_window.py:117
+msgid "Not Now"
+msgstr "Agora não"
+
+#: src/nextsync/ui/update_window.py:138
+msgid "Version Information"
+msgstr "Informações da versão"
+
+#: src/nextsync/ui/update_window.py:140
+msgid "Installed version"
+msgstr "Versão instalada"
+
+#: src/nextsync/ui/update_window.py:144
+msgid "Available version"
+msgstr "Versão disponível"
+
+#: src/nextsync/ui/update_window.py:149
+msgid "Released at"
+msgstr "Lançada em"
+
+#: src/nextsync/ui/update_window.py:154
+msgid "What's New"
+msgstr "Novidades"
+
+#: src/nextsync/ui/update_window.py:163
+msgid "Full Changelog"
+msgstr "Histórico completo de alterações"
+
+#: src/nextsync/ui/update_window.py:164
+#, python-brace-format
+msgid "{count} changes in this release"
+msgstr "{count} alterações nesta versão"
+
+#: src/ui/settings.rs
+msgid "Could not authenticate with the server."
+msgstr "Não foi possível autenticar com o servidor."
+
+#: src/ui/settings.rs
+msgid "Could not reach the server."
+msgstr "Não foi possível acessar o servidor."
+
+#: src/ui/settings.rs
+msgid "No saved credentials for this account."
+msgstr "Não há credenciais salvas para esta conta."
+
+#: src/ui/main_window.rs src/ui/settings.rs src/ui/setup.rs
+msgid "Add a local folder to synchronize"
+msgstr "Adicione uma pasta local para sincronizar"
+
+#: src/ui/main_window.rs
+msgid "Add a new account"
+msgstr "Adicionar uma nova conta"
+
+#: src/ui/settings.rs
+msgid "Choose a local folder to synchronize"
+msgstr "Escolha uma pasta local para sincronizar"
+
+#: src/ui/setup.rs
+msgid "Choose the synchronization provider"
+msgstr "Escolha o provedor de sincronização"
+
+#: src/ui/setup.rs
+msgid "Continue to the next step"
+msgstr "Continuar para a próxima etapa"
+
+#: src/ui/settings.rs
+msgid "Disconnect this account; local files are kept"
+msgstr "Desconectar esta conta; os arquivos locais são mantidos"
+
+#: src/ui/setup.rs
+msgid "Finish setup and start synchronizing"
+msgstr "Concluir a configuração e iniciar a sincronização"
+
+#: src/ui/setup.rs
+msgid "Go back to the previous step"
+msgstr "Voltar para a etapa anterior"
+
+#: src/ui/setup.rs
+msgid "No space discovered for this account. Sign in again to retry the discovery."
+msgstr "Nenhum espaço descoberto para esta conta. Entre novamente para repetir a descoberta."
+
+#: src/ui/setup.rs
+msgid "No OpenCloud space was discovered for this account. Sign in again to retry the discovery."
+msgstr "Nenhum espaço do OpenCloud foi descoberto para esta conta. Entre novamente para repetir a descoberta."
+
+#: src/ui/main_window.rs
+msgid "Pause or resume synchronization"
+msgstr "Pausar ou retomar a sincronização"
+
+#: src/ui/settings.rs
+msgid "Reset the exclusion patterns to the recommended defaults"
+msgstr "Redefinir os padrões de exclusão para os valores recomendados"
+
+#: src/ui/settings.rs
+msgid "Save the custom HTTP proxy"
+msgstr "Salvar o proxy HTTP personalizado"
+
+#: src/ui/main_window.rs
+msgid "Synchronize this account now"
+msgstr "Sincronizar esta conta agora"
+
+#: src/ui/setup.rs
+msgid "The address of your Nextcloud or OpenCloud server"
+msgstr "O endereço do seu servidor Nextcloud ou OpenCloud"
+
+#: src/ui/setup.rs
+msgid "Your account password or app password"
+msgstr "A senha da sua conta ou senha de aplicativo"
+
+#: src/ui/setup.rs
+msgid "Your account user name"
+msgstr "O nome de usuário da sua conta"
+
+#: src/ui/settings.rs
+msgid "Authentication"
+msgstr "Autenticação"
+
+#: src/ui/settings.rs
+msgid "Use Sign in again when the stored credentials are missing or rejected."
+msgstr "Use Entrar novamente quando as credenciais armazenadas estiverem ausentes ou forem rejeitadas."
+
+#: src/ui/settings.rs
+msgid "Sign in again"
+msgstr "Entrar novamente"
+
+#: src/ui/settings.rs
+msgid "Re-enter the username and password for this account"
+msgstr "Informe novamente o usuário e a senha desta conta"
+
+#: src/ui/settings.rs
+msgid "Re-enter credentials without removing the account"
+msgstr "Informe novamente as credenciais sem remover a conta"
+
+#: src/ui/settings.rs
+msgid "Re-enter the credentials for this account. The previous password is replaced."
+msgstr "Informe novamente as credenciais desta conta. A senha anterior será substituída."
+
+#: src/ui/settings.rs
+msgid "Username and password are required."
+msgstr "Usuário e senha são obrigatórios."
+
+#: src/ui/settings.rs
+msgid "Checking credentials…"
+msgstr "Verificando credenciais…"
+
+#: src/ui/settings.rs
+msgid "Could not save credentials."
+msgstr "Não foi possível salvar as credenciais."
+
+#: src/ui/settings.rs
+msgid "Could not update the account."
+msgstr "Não foi possível atualizar a conta."
+
+#: src/ui/settings.rs
+msgid "Signed in."
+msgstr "Login realizado."
+
+#: src/ui/settings.rs
+msgid "Could not verify the credentials."
+msgstr "Não foi possível verificar as credenciais."
+
+#: src/core/account_runtime.rs
+msgid "Synchronization completed"
+msgstr "Sincronização concluída"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization completed with conflicts"
+msgstr "Sincronização concluída com conflitos"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization failed: credentials rejected"
+msgstr "Falha na sincronização: credenciais rejeitadas"
+
+#: src/core/scheduler.rs
+msgid "Synchronization failed — view the log"
+msgstr "Falha na sincronização: consulte o registro"
+
+#~ msgid "The local synchronization folder is missing or unavailable."
+#~ msgstr "La carpeta de sincronización local no existe o no está disponible."
+
+#~ msgid "A previously populated synchronization folder is now empty."
+#~ msgstr "Una carpeta de sincronización antes con contenido está ahora vacía."
+
+#~ msgid "Checking the local folder…"
+#~ msgstr "Comprobando la carpeta local…"
+
+#~ msgid "Could not read the account credential"
+#~ msgstr "No se pudo leer la credencial de la cuenta"
+
+#~ msgid "Your Nextcloud account needs attention"
+#~ msgstr "Tu cuenta de Nextcloud necesita atención"
+
+#~ msgid "Last Successful Sync"
+#~ msgstr "Última sincronización correcta"
+
+#~ msgid "Recent Activity"
+#~ msgstr "Actividad reciente"
+
+#~ msgid "No activity in this session"
+#~ msgstr "Sin actividad en esta sesión"
+
+#~ msgid "View Synchronization Log"
+#~ msgstr "Ver registro de sincronización"
+
+#~ msgid "Resolve Conflicts"
+#~ msgstr "Resolver conflictos"
+
+#~ msgid "Your files are ready."
+#~ msgstr "Tus archivos están listos."
+
+#~ msgid "Downloading"
+#~ msgstr "Descargando"
+
+#~ msgid "Uploading"
+#~ msgstr "Subiendo"
+
+#~ msgid "Deleting"
+#~ msgstr "Eliminando"
+
+#~ msgid "Conflict"
+#~ msgstr "Conflicto"
+
+#~ msgid "Skipped"
+#~ msgstr "Omitido"
+
+#~ msgid "Synchronizing"
+#~ msgstr "Sincronizando"
+
+#~ msgid "Information"
+#~ msgstr "Información"
+
+#~ msgid "Copy Message"
+#~ msgstr "Copiar mensaje"
+
+#~ msgid "Message copied"
+#~ msgstr "Mensaje copiado"
+
+#~ msgid "1 event in this session"
+#~ msgstr "1 evento en esta sesión"
+
+#, python-brace-format
+#~ msgid "{count} events in this session"
+#~ msgstr "{count} eventos en esta sesión"
+
+#~ msgid "Local files will not be deleted."
+#~ msgstr "Los archivos locales no se eliminarán."
+
+#~ msgid "Open NextCloud Folder"
+#~ msgstr "Abrir carpeta de Nextcloud"
+
+#~ msgid "View Sync Log"
+#~ msgstr "Ver registro de sincronización"
+
+#~ msgid "Open Folder"
+#~ msgstr "Abrir carpeta"
+
+#~ msgid "Remote folder"
+#~ msgstr "Carpeta remota"
+
+#~ msgid "Run a local safety interval"
+#~ msgstr "Ejecutar un intervalo local de seguridad"
+
+#~ msgid "Run a remote safety interval"
+#~ msgstr "Ejecutar un intervalo remoto de seguridad"
+
+#~ msgid "Choose Local Folder"
+#~ msgstr "Elegir carpeta local"
+
+#~ msgid "Local NextCloud folder"
+#~ msgstr "Carpeta local de NextCloud"
+
+#~ msgid "Open Releases Page"
+#~ msgstr "Abrir la página de versiones"
+
+#~ msgid "This version must be updated"
+#~ msgstr "Esta versión debe actualizarse"
+
+#~ msgid "This folder is not empty"
+#~ msgstr "Esta carpeta no está vacía"
+
+#~ msgid "Use This Folder"
+#~ msgstr "Usar esta carpeta"
+
+#: src/ui/main_window.rs
+msgid "System"
+msgstr "Sistema"
+
+#: src/ui/main_window.rs
+msgid "Light"
+msgstr "Claro"
+
+#: src/ui/main_window.rs
+msgid "Dark"
+msgstr "Escuro"
+
+#: src/ui/settings.rs
+msgid "Remove account"
+msgstr "Remover conta"
+
+#: src/ui/settings.rs
+msgid "Show desktop notifications"
+msgstr "Mostrar notificações da área de trabalho"
+
+#: src/ui/settings.rs
+msgid "Authentication and synchronization failures"
+msgstr "Falha de autenticação e sincronização"
+
+#: src/ui/settings.rs
+msgid "Show server notifications"
+msgstr "Mostrar notificações do servidor"
+
+#: src/ui/settings.rs
+msgid "New shares, comments and mentions from your account"
+msgstr "Novos compartilhamentos, comentários e menções da sua conta"
+
+#: src/ui/settings.rs
+msgid "Notifications"
+msgstr "Notificações"
+
+#: src/core/notifications.rs
+msgid "The server rejected the account credentials."
+msgstr "O servidor rejeitou as credenciais da conta."
+
+#: src/core/notifications.rs
+msgid "The password keyring is locked."
+msgstr "O chaveiro de senhas está bloqueado."
+
+#: src/core/notifications.rs
+msgid "A synchronization failed."
+msgstr "Uma sincronização falhou."
+
+#: src/core/notifications.rs
+msgid "NextSync"
+msgstr "NextSync"
+
+#: src/ui/main_window.rs
+msgid "Follow system style"
+msgstr "Seguir o estilo do sistema"
+
+#: src/ui/main_window.rs
+msgid "Light style"
+msgstr "Estilo claro"
+
+#: src/ui/main_window.rs
+msgid "Dark style"
+msgstr "Estilo escuro"
+
+#: src/ui/settings.rs
+msgid "Desktop Integration"
+msgstr "Integração com a área de trabalho"
+
+#: src/ui/main_window.rs
+msgid "Move folder to trash?"
+msgstr "Mover a pasta para a lixeira?"
+
+#: src/ui/main_window.rs
+msgid ""
+"Remove the synchronization and move the local folder to the trash, or keep "
+"the folder on disk without synchronizing it."
+msgstr ""
+"Remova a sincronização e mova a pasta local para a lixeira, ou mantenha a "
+"pasta no disco sem sincronizá-la."
+
+#: src/ui/main_window.rs
+msgid "Keep Folder"
+msgstr "Manter pasta"
+
+#: src/ui/main_window.rs
+msgid "Move Folder to Trash"
+msgstr "Mover pasta para a lixeira"
+
+#: src/ui/main_window.rs
+msgid "The folder could not be moved to the trash."
+msgstr "Não foi possível mover a pasta para a lixeira."
+
+#: src/ui/folder_status.rs
+msgid "{size} local"
+msgstr "{size} local"
+
+#: src/core/sync_safety.rs
+msgid "Both the local folder and the remote folder contain files. Confirm that you want to merge their contents."
+msgstr "Tanto a pasta local quanto a pasta remota contêm arquivos. Confirme que deseja mesclar o conteúdo."
+
+#: src/core/sync_safety.rs
+msgid "This folder was synchronized before."
+msgstr "Esta pasta foi sincronizada anteriormente."
+
+#: src/ui/safety_review.rs
+msgid "Keep Synchronization History"
+msgstr "Manter histórico de sincronização"
+
+#: src/ui/safety_review.rs
+msgid "Start Fresh"
+msgstr "Começar do zero"
+
+#: src/ui/settings.rs
+msgid "Start synchronizing this folder now?"
+msgstr "Iniciar a sincronização desta pasta agora?"
+
+#: src/ui/safety_review.rs
+msgid "The remote folder holds about {size}. Its files will be downloaded into {target}."
+msgstr "A pasta remota ocupa cerca de {size}. Os arquivos dela serão baixados em {target}."
+
+#: src/ui/settings.rs
+msgid "Folder Size Confirmation"
+msgstr "Confirmação de tamanho da pasta"
+
+#: src/ui/settings.rs
+msgid "Ask before syncing folders larger than"
+msgstr "Perguntar antes de sincronizar pastas maiores que"
+
+#: src/ui/settings.rs
+msgid "MB"
+msgstr "MB"
+
+#: src/ui/server_trash.rs
+msgid "No saved credentials"
+msgstr "Nenhuma credencial salva"
+
+#: src/ui/server_trash.rs
+msgid "Folder"
+msgstr "Pasta"
+
+#: src/ui/server_trash.rs
+msgid "File"
+msgstr "Arquivo"
+
+#: src/ui/server_trash.rs
+msgid "and {count} more…"
+msgstr "e mais {count}…"
+
+#: src/ui/server_trash.rs
+msgid "No restorable files were found in the server trash."
+msgstr "Nenhum arquivo restaurável foi encontrado na lixeira do servidor."
+
+#: src/ui/server_trash.rs
+msgid "Deleted files can be restored to their original location. The retention window depends on the server settings."
+msgstr "Arquivos excluídos podem ser restaurados para o local original. O período de retenção depende das configurações do servidor."
+
+#: src/ui/server_trash.rs
+msgid "Restore All"
+msgstr "Restaurar tudo"
+
+#: src/ui/server_trash.rs
+msgid "{count} of {total} items were restored from the server trash."
+msgstr "{count} de {total} itens foram restaurados da lixeira do servidor."
+
+#: src/ui/server_trash.rs
+msgid "Items that could not be restored stay in the server trash."
+msgstr "Os itens que não puderam ser restaurados permanecem na lixeira do servidor."
+
+#: src/ui/main_window.rs
+msgid "Restore from server trash…"
+msgstr "Restaurar da lixeira do servidor…"
+
+#: src/ui/folder_status.rs
+msgid "Pending changes…"
+msgstr "Alterações pendentes…"
+
+#: src/ui/pending_changes.rs
+msgid "Pending Changes"
+msgstr "Alterações pendentes"
+
+#: src/ui/pending_changes.rs
+msgid "New"
+msgstr "Novo"
+
+#: src/ui/pending_changes.rs
+msgid "Changed"
+msgstr "Alterado"
+
+#: src/ui/pending_changes.rs
+msgid "Deleted"
+msgstr "Excluído"
+
+#: src/ui/pending_changes.rs
+msgid "No pending local changes since the last synchronization."
+msgstr "Nenhuma alteração local pendente desde a última sincronização."
+
+#: src/ui/pending_changes.rs
+msgid "Local changes since the last synchronization, compared against the local tree and the synchronization journal. Remote changes are not included."
+msgstr "Alterações locais desde a última sincronização, comparadas com a árvore local e o diário de sincronização. Alterações remotas não estão incluídas."
+
+#: src/ui/pending_changes.rs
+msgid "This folder has no synchronization journal yet, so every local file counts as new. Remote changes are not included."
+msgstr "Esta pasta ainda não tem um diário de sincronização, então cada arquivo local conta como novo. Alterações remotas não estão incluídas."
+
+#: src/ui/settings.rs
+msgid "Reduce transfer impact"
+msgstr "Reduzir o impacto das transferências"
+
+#: src/ui/settings.rs
+msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
+msgstr "Executa o mecanismo de sincronização com prioridade de E/S ociosa e baixa prioridade de CPU para que as transferências não saturem a máquina. É uma dica de prioridade, não um limite de velocidade."
+
+#: src/ui/settings.rs
+msgid "Only sync on these Wi-Fi networks"
+msgstr "Sincronizar apenas nestas redes Wi-Fi"
+
+#: src/ui/settings.rs
+msgid "Comma-separated network names. Leave empty to sync on any network."
+msgstr "Nomes de rede separados por vírgulas. Deixe vazio para sincronizar em qualquer rede."
+
+#: src/ui/settings.rs
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+#: src/ui/settings.rs
+msgid "Transfers"
+msgstr "Transferências"
+
+#: src/core/scheduler.rs
+msgid "Waiting for an unmetered network connection"
+msgstr "Aguardando uma conexão de rede sem limite de dados"
+
+#: src/core/scheduler.rs
+msgid "Waiting for an allowed Wi-Fi network"
+msgstr "Aguardando uma rede Wi-Fi permitida"
+
+#: src/core/scheduler.rs
+msgid "Quiet hours: synchronization is suspended"
+msgstr "Horário silencioso: a sincronização está suspensa"
+
+#: src/ui/settings.rs
+msgid "Quiet hours"
+msgstr "Horário silencioso"
+
+#: src/ui/settings.rs
+msgid "Suspend automatic synchronization inside a daily time window"
+msgstr "Suspender a sincronização automática dentro de uma janela de horário diária"
+
+#: src/ui/settings.rs
+msgid "Starts at"
+msgstr "Começa às"
+
+#: src/ui/settings.rs
+msgid "Ends at"
+msgstr "Termina às"
+
+#: src/ui/settings.rs
+msgid "Quiet Hours"
+msgstr "Horário silencioso"
+
+#: src/ui/tray.rs
+msgid "Pause Everything"
+msgstr "Pausar tudo"
+
+#: src/ui/tray.rs
+msgid "Resume Everything"
+msgstr "Retomar tudo"
+
+#: src/ui/settings.rs
+msgid "Backup"
+msgstr "Backup"
+
+#: src/ui/settings.rs
+msgid "Passwords stored in the keyring are not included; accounts will ask to sign in again only if the keyring is empty."
+msgstr "As senhas armazenadas no chaveiro não são incluídas; as contas só pedirão para entrar novamente se o chaveiro estiver vazio."
+
+#: src/ui/settings.rs
+msgid "Export configuration…"
+msgstr "Exportar configuração…"
+
+#: src/ui/settings.rs
+msgid "Save every account, folder and preference to a JSON file"
+msgstr "Salva todas as contas, pastas e preferências em um arquivo JSON"
+
+#: src/ui/settings.rs
+msgid "Import configuration…"
+msgstr "Importar configuração…"
+
+#: src/ui/settings.rs
+msgid "Replace the current configuration from a backup file"
+msgstr "Substitui a configuração atual por um arquivo de backup"
+
+#: src/ui/settings.rs
+msgid "Export configuration"
+msgstr "Exportar configuração"
+
+#: src/ui/settings.rs
+msgid "Import configuration"
+msgstr "Importar configuração"
+
+#: src/ui/setup.rs
+msgid "App Token"
+msgstr "Token de aplicativo"
+
+#: src/ui/setup.rs
+msgid "Create an App Token in the server web UI: account settings, App Tokens, + New. Your account password does not work here."
+msgstr "Crie um Token de aplicativo na interface web do servidor: configurações da conta, App Tokens, + Novo. A senha da sua conta não funciona aqui."
+
+#: src/ui/setup.rs
+msgid "Create an App Token in the server web UI (account settings, App Tokens, + New) and paste it here. Your account password does not work for OpenCloud."
+msgstr "Crie um Token de aplicativo na interface web do servidor (configurações da conta, App Tokens, + Novo) e cole-o aqui. A senha da sua conta não funciona no OpenCloud."
+
+#: src/core/scheduler.rs
+msgid "Not synchronized yet"
+msgstr "Ainda não sincronizado"
+
+#: src/ui/tray_state.rs
+msgid "Not Synchronized Yet"
+msgstr "Ainda não sincronizado"
+
+#: src/ui/main_window.rs
+msgid "Connected"
+msgstr "Conectado"
+
+#: src/ui/main_window.rs
+msgid "Account settings"
+msgstr "Configurações da conta"
+
+#: src/ui/account_settings.rs
+msgid "Connection"
+msgstr "Conexão"
+
+#: src/core/scheduler.rs
+msgid "Credentials rejected — sign in again to resume synchronization"
+msgstr "Credenciais rejeitadas: entre novamente para retomar a sincronização"
+
+#: src/ui/setup.rs
+msgid "A lightweight desktop synchronizer for Nextcloud and OpenCloud."
+msgstr "Um sincronizador de área de trabalho leve para Nextcloud e OpenCloud."
+
+#: src/ui/about.rs
+msgid "A lightweight desktop synchronizer for your files."
+msgstr "Um sincronizador de área de trabalho leve para seus arquivos."
+
+#: src/ui/setup.rs
+msgid "Cancel the browser sign-in"
+msgstr "Cancelar o login pelo navegador"
+
+#: src/ui/setup.rs
+msgid "Connect to OpenCloud"
+msgstr "Conectar ao OpenCloud"
+
+#: src/ui/setup.rs
+msgid "Copy the login link to the clipboard"
+msgstr "Copiar o link de login para a área de transferência"
+
+#: src/ui/setup.rs
+msgid "Could Not Add the Account"
+msgstr "Não foi possível adicionar a conta"
+
+#: src/ui/setup.rs
+msgid "Enter the address you normally use to open the server in a browser."
+msgstr "Informe o endereço que você normalmente usa para abrir o servidor no navegador."
+
+#: src/ui/setup.rs
+msgid "OK"
+msgstr "OK"
+
+#: src/ui/setup.rs
+msgid "Open the login page in the browser again"
+msgstr "Abrir novamente a página de login no navegador"
+
+#: src/ui/conflict_resolver.rs
+msgid "Original: {name} · {modified} · {size} bytes"
+msgstr "Original: {name} · {modified} · {size} bytes"
+
+#: src/ui/settings.rs
+msgid "Password"
+msgstr "Senha"
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked"
+msgstr "O chaveiro de senhas está bloqueado"
+
+#: src/ui/setup.rs
+msgid "Provider"
+msgstr "Provedor"
+
+#: src/ui/main_window.rs
+msgid "Select an account to see its synchronization"
+msgstr "Selecione uma conta para ver sua sincronização"
+
+#: src/ui/server_trash.rs
+msgid "Server Trash"
+msgstr "Lixeira do servidor"
+
+#: src/ui/main_window.rs
+msgid "Server, proxy and synchronization options for this account"
+msgstr "Opções de servidor, proxy e sincronização para esta conta"
+
+#: src/ui/setup.rs
+msgid "Sign in by authorizing the app in your browser"
+msgstr "Entre autorizando o aplicativo no navegador"
+
+#: src/ui/setup.rs
+msgid "Space"
+msgstr "Espaço"
+
+#: src/ui/setup.rs
+msgid "Default space: {name}"
+msgstr "Espaço padrão: {name}"
+
+#: src/ui/setup.rs
+msgid "Sync provider"
+msgstr "Provedor de sincronização"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is locked"
+msgstr "Sincronização bloqueada: o chaveiro de senhas está bloqueado"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: the server is unreachable"
+msgstr "Sincronização bloqueada: o servidor está inacessível"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: review the deletion"
+msgstr "Sincronização bloqueada: revise a exclusão"
+
+#: src/core/scheduler.rs
+msgid "An unusual number of files would be deleted. Review them before continuing."
+msgstr "Um número incomum de arquivos seria excluído. Revise-os antes de continuar."
+
+#: src/core/scheduler.rs
+msgid "Waiting for local changes to settle"
+msgstr "Aguardando as alterações locais se estabilizarem"
+
+#: src/ui/setup.rs
+msgid "Your complete file tree will be stored physically on this computer and synchronized in both directions."
+msgstr "Sua árvore de arquivos completa será armazenada fisicamente neste computador e sincronizada em ambas as direções."
+
+#: src/core/scheduler.rs
+msgid "Automatic synchronization is off"
+msgstr "A sincronização automática está desativada"
+
+#: src/ui/main_window.rs
+msgid "Connected. Add folders from Settings."
+msgstr "Conectado. Adicione pastas nas Configurações."
+
+#: src/core/scheduler.rs
+msgid "Paused on battery"
+msgstr "Em pausa na bateria"
+
+#: src/core/scheduler.rs
+msgid "The local folder does not exist. Check that its disk is mounted and try again."
+msgstr "A pasta local não existe. Verifique se o disco dela está montado e tente novamente."
+
+#: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed."
+msgstr "Não foi possível recuperar os arquivos ausentes. Nada foi alterado."
+
+#: src/core/scheduler.rs
+msgid "Synchronization is paused"
+msgstr "A sincronização está em pausa"
+
+#: src/core/scheduler.rs
+msgid "Synchronized with conflicts — review the log"
+msgstr "Sincronizado com conflitos: revise o registro"
+
+#: src/core/scheduler.rs
+msgid "Synchronizing files…"
+msgstr "Sincronizando arquivos…"
+
+#: src/core/scheduler.rs
+msgid "Waiting for a network connection"
+msgstr "Aguardando uma conexão de rede"
+
+#: src/core/scheduler.rs
+msgid "Waiting for another folder to finish…"
+msgstr "Aguardando outra pasta terminar…"
+
+#: src/core/scheduler.rs
+msgid "Waiting for {folder} to finish…"
+msgstr "Aguardando {folder} terminar…"
+
+#: src/core/scheduler.rs
+msgid "Will pause after the current synchronization"
+msgstr "Pausará após a sincronização atual"
+
+#: src/ui/folder_status.rs
+msgid "Resolve conflicts"
+msgstr "Resolver conflitos"
+
+#: src/core/scheduler.rs
+msgid "Credentials rejected"
+msgstr "Credenciais rejeitadas"
+
+#: src/core/scheduler.rs
+msgid "Credentials rejected. Sign in again in Account settings."
+msgstr "Credenciais rejeitadas. Entre novamente nas configurações da conta."
+
+#: src/core/scheduler.rs
+msgid "No saved credentials. Use Sign in again in Account settings."
+msgstr "Nenhuma credencial salva. Use Entrar novamente nas configurações da conta."
+
+#: src/core/notifications.rs
+msgid "No credentials are saved for this account."
+msgstr "Nenhuma credencial está salva para esta conta."
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: no saved credentials"
+msgstr "Sincronização bloqueada: nenhuma credencial salva"
+
+#: src/ui/folder_status.rs
+msgid "{action} · {count} files"
+msgstr "{action} · {count} arquivos"
+
+#: src/ui/folder_status.rs
+msgid "{action} · {count} file"
+msgstr "{action} · {count} arquivo"
+
+#: src/ui/main_window.rs
+msgid "{count} files disappeared from the local folder."
+msgstr "{count} arquivos desapareceram da pasta local."
+
+#: src/ui/main_window.rs
+msgid "{count} file disappeared from the local folder."
+msgstr "{count} arquivo desapareceu da pasta local."
+
+#: src/ui/main_window.rs
+msgid "{count} files"
+msgstr "{count} arquivos"
+
+#: src/ui/main_window.rs
+msgid "{count} file"
+msgstr "{count} arquivo"
+
+#: src/ui/main_window.rs
+msgid "{count} synchronized files"
+msgstr "{count} arquivos sincronizados"
+
+#: src/ui/main_window.rs
+msgid "{count} synchronized file"
+msgstr "{count} arquivo sincronizado"
+
+#: src/ui/main_window.rs
+msgid "{count} more…"
+msgstr "mais {count}…"
+
+#: src/ui/main_window.rs
+msgid "Showing {count} of {total} files."
+msgstr "Mostrando {count} de {total} arquivos."
+
+#: src/ui/main_window.rs
+msgid "These deletions will be propagated to the server when it synchronizes."
+msgstr "Essas exclusões serão propagadas para o servidor quando ele sincronizar."
+
+#: src/ui/main_window.rs
+msgid "No deletions are pending review."
+msgstr "Nenhuma exclusão está pendente de revisão."
+
+#: src/ui/conflict_resolver.rs
+msgid "Deletions"
+msgstr "Exclusões"
+
+#: src/ui/conflict_resolver.rs
+msgid "No deleted files to resolve"
+msgstr "Nenhum arquivo excluído para resolver"
+
+#: src/ui/conflict_resolver.rs
+msgid "The deletion guard has not flagged any files in this folder."
+msgstr "A proteção contra exclusão não sinalizou nenhum arquivo nesta pasta."
+
+msgid "Could not list the remote folders."
+msgstr "Não foi possível listar as pastas remotas."
+
+msgid "Could not list the spaces."
+msgstr "Não foi possível listar os espaços."
+
+msgid "Keep Local for All"
+msgstr "Manter local para tudo"
+
+msgid "Keep Remote for All"
+msgstr "Manter remota para tudo"
+
+msgid "Keep the local version of all {count} conflicted copy(ies)? The server versions go to the trash. If a file has several copies, only the newest one is kept."
+msgstr "Manter a versão local de todas as {count} cópia(s) em conflito? As versões do servidor vão para a lixeira. Se um arquivo tiver várias cópias, apenas a mais recente é mantida."
+
+msgid "Keep the server version of all {count} conflicted copy(ies)? The conflicted copies, which hold your changes, go to the trash."
+msgstr "Manter a versão do servidor de todas as {count} cópia(s) em conflito? As cópias em conflito, que contêm suas alterações, vão para a lixeira."
+
+msgid "Kept the local version of {count} file(s)"
+msgstr "Versão local mantida em {count} arquivo(s)"
+
+msgid "Kept the server version of {count} file(s)"
+msgstr "Versão do servidor mantida em {count} arquivo(s)"
+
+msgid "Resolve All Conflicts"
+msgstr "Resolver todos os conflitos"
+
+msgid "Remote folder: {folder}"
+msgstr "Pasta remota: {folder}"
+
+msgid "Waiting to synchronize"
+msgstr "Aguardando sincronização"
+
+msgid "checking the server · {count} folder"
+msgstr "verificando o servidor · {count} pasta"
+
+msgid "checking the server · {count} folders"
+msgstr "verificando o servidor · {count} pastas"
+
+msgid "checking {file}"
+msgstr "verificando {file}"
+
+msgid "conflict on {file}"
+msgstr "conflito em {file}"
+
+msgid "deleting {file}"
+msgstr "excluindo {file}"
+
+msgid "downloading {file}"
+msgstr "baixando {file}"
+
+msgid "processing {file}"
+msgstr "processando {file}"
+
+msgid "uploading {file}"
+msgstr "enviando {file}"
+
+msgid "{action} · {count}"
+msgstr "{action} · {count}"
+
+msgid "{used} used"
+msgstr "{used} usados"
+
+#: src/ui/setup.rs
+msgid "An account with the same server and username already exists."
+msgstr "Já existe uma conta com o mesmo servidor e nome de usuário."
+
+#: src/ui/deletion_presence.rs
+msgid "checking the server…"
+msgstr "verificando o servidor…"
+
+#: src/core/server_state.rs
+msgid "still on the server"
+msgstr "ainda está no servidor"
+
+msgid "already gone from the server"
+msgstr "já não está no servidor"
+
+msgid "server state not checked"
+msgstr "estado no servidor não verificado"
+
+msgid "all still on the server"
+msgstr "todos ainda estão no servidor"
+
+msgid "all already gone from the server"
+msgstr "nenhum permanece no servidor"
+
+msgid "checked {checked} of {count}"
+msgstr "verificados {checked} de {count}"
+
+msgid "1 already gone from the server"
+msgstr "1 já não está no servidor"
+
+msgid "{count} already gone from the server"
+msgstr "{count} já não estão no servidor"
+
+msgid "1 still there"
+msgstr "1 ainda está lá"
+
+msgid "{count} still there"
+msgstr "{count} ainda estão lá"
+
+msgid "1 local conflicted copy"
+msgstr "1 cópia local em conflito"
+
+msgid "{count} local conflicted copies"
+msgstr "{count} cópias locais em conflito"
+
+msgid "Restore 1 file from its local conflicted copy"
+msgstr "Restaurar 1 arquivo a partir de sua cópia local em conflito"
+
+msgid "Restore {count} files from local conflicted copies"
+msgstr "Restaurar {count} arquivos a partir de cópias locais em conflito"
+
+msgid "Restoring files from their local copies…"
+msgstr "Restaurando arquivos a partir de suas cópias locais…"
+
+msgid "Restored local copies"
+msgstr "Cópias locais restauradas"
+
+msgid "No file could be restored from its local conflicted copy."
+msgstr "Nenhum arquivo pôde ser restaurado a partir de sua cópia local em conflito."
+
+msgid "1 file was restored from a local conflicted copy. If the server has another version, the restored one may end up as a conflicted copy again."
+msgstr "1 arquivo foi restaurado a partir de uma cópia local em conflito. Se o servidor tiver outra versão, o restaurado pode acabar novamente como uma cópia em conflito."
+
+msgid "{count} files were restored from local conflicted copies. If the server has other versions, the restored ones may end up as conflicted copies again."
+msgstr "{count} arquivos foram restaurados a partir de cópias locais em conflito. Se o servidor tiver outras versões, os restaurados podem acabar novamente como cópias em conflito."
+
+msgid "1 copy could not be restored."
+msgstr "1 cópia não pôde ser restaurada."
+
+msgid "{count} copies could not be restored."
+msgstr "{count} cópias não puderam ser restauradas."
+
+msgid "Delete these files on the server too"
+msgstr "Excluir também estes arquivos no servidor"
+
+msgid "Disconnected"
+msgstr "Desconectado"
+
+msgid "Discovering server push support…"
+msgstr "Descobrindo se o servidor suporta push…"
+
+msgid "Keep my local files and stay paused"
+msgstr "Manter meus arquivos locais e continuar em pausa"
+
+msgid "Push authentication failed after several attempts."
+msgstr "A autenticação do push falhou após várias tentativas."
+
+msgid "Push authentication failed."
+msgstr "A autenticação do push falhou."
+
+msgid "Push notifications are disabled."
+msgstr "As notificações push estão desativadas."
+
+msgid "Push status"
+msgstr "Status do push"
+
+msgid "Rescan the folder from the server"
+msgstr "Ler novamente a pasta a partir do servidor"
+
+msgid "This server does not offer a push channel."
+msgstr "Este servidor não oferece um canal de notificações push."
+
+#: src/ui/settings.rs
+msgid "When a file changed on both sides"
+msgstr "Quando um arquivo muda dos dois lados"
+
+#: src/ui/settings.rs
+msgid "Keeping both writes a conflicted copy. Keeping the newest drops the older version."
+msgstr "Manter ambas grava uma cópia em conflito. Manter a mais recente descarta a versão mais antiga."
+
+#: src/ui/settings.rs
+msgid "Keep both copies"
+msgstr "Manter ambas as cópias"
+
+#: src/ui/settings.rs
+msgid "Keep the newest"
+msgstr "Manter a mais recente"
+
+msgid "Some conflicts could not be resolved. No file was permanently deleted."
+msgstr "Alguns conflitos não puderam ser resolvidos. Nenhum arquivo foi excluído permanentemente."
+
+msgid "Some files could not be moved to the trash. Nothing was deleted."
+msgstr "Alguns arquivos não puderam ser movidos para a lixeira. Nada foi excluído."
+
+#: src/core/account_runtime.rs
+msgid "Cannot monitor changes in {folder}: {reason}"
+msgstr "Não é possível monitorar alterações em {folder}: {reason}"
+
+#: src/core/account_runtime.rs
+msgid "Change monitoring was interrupted for {folder}: {reason}"
+msgstr "O monitoramento de alterações foi interrompido para {folder}: {reason}"

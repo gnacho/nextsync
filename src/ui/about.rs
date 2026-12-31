@@ -68,7 +68,24 @@ pub fn build_about_dialog(version: &str) -> libadwaita::AboutDialog {
         Some(t("Desktop Technologies")),
         &["GTK 4", "Libadwaita", "Secret Service", "D-Bus"],
     );
-    dialog.add_acknowledgement_section(Some(t("Languages")), &["English", "Español"]);
+    dialog.add_acknowledgement_section(
+        Some(t("Languages")),
+        &[
+            "English",
+            "Español",
+            "Deutsch",
+            "Français",
+            "Italiano",
+            "Português (Brasil)",
+            "Русский",
+            "简体中文",
+            "日本語",
+            "Nederlands",
+            "Polski",
+            "Čeština",
+            "Svenska",
+        ],
+    );
     dialog
 }
 
