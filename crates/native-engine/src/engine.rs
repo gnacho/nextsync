@@ -255,6 +255,13 @@ impl Walk {
             }) if prefix.is_empty() => {
                 found.fatal = Some(Error::Auth(format!("403 {url}")));
             }
+            // The root is the whole folder: when the server does not answer it
+            // (transport failure or a reverse-proxy 502..=504) nothing can be
+            // listed. End the run with that error so the app classifies it as
+            // an unreachable server and shows the folder Offline (#474).
+            Err(e) if prefix.is_empty() && unreachable(&e) => {
+                found.fatal = Some(e);
+            }
             Err(e) => {
                 log::warn!("propfind /{prefix}: {e}");
                 found.complete = false;
@@ -272,6 +279,16 @@ impl Walk {
         self.found
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Whether an error means the server could not be reached at all: a
+/// transport failure or a 502..=504 from a reverse proxy in front of it.
+fn unreachable(error: &Error) -> bool {
+    match error {
+        Error::Transport(_) => true,
+        Error::Http { status, .. } => matches!(status, 502..=504),
+        _ => false,
     }
 }
 
