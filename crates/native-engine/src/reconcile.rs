@@ -1317,6 +1317,29 @@ mod tests {
             .any(|a| matches!(a, Action::MoveRemote { .. })));
     }
 
+    /// At any depth: a folder configured inside this one has its own (#428).
+    #[test]
+    fn nothing_is_moved_from_or_into_a_state_folder() {
+        for state in [".nextsync/x", "sub/.nextsync/x"] {
+            assert_eq!(
+                plan(
+                    &[loc("b.txt", 5, 100, 7)],
+                    &[rem(state, "e", None)],
+                    &[dbi(state, 5, 100, 7)],
+                ),
+                [upload("b.txt")]
+            );
+            assert_eq!(
+                plan(
+                    &[loc(state, 5, 100, 7)],
+                    &[rem("a.txt", "e", None)],
+                    &[dbi("a.txt", 5, 100, 7)],
+                ),
+                [delete("a.txt")]
+            );
+        }
+    }
+
     #[test]
     fn hard_links_are_not_moved() {
         // Two new names for one file, then one new name for two files.

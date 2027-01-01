@@ -4,6 +4,7 @@
 
 mod support;
 
+use native_engine::db::{DbEntry, StateDb};
 use native_engine::{
     CancelToken, Engine, EngineConfig, Error, ExitState, NullSink, Progress, ProgressSink,
     Provider, SyncSummary,
@@ -657,6 +658,50 @@ fn looking_for_what_stays_costs_a_few_requests_per_folder() {
         assert!(listings <= 4 * DEPTH + 10, "{listings} (fails: {fails})");
         assert!(server.exists(&deepest));
     }
+}
+
+/// An older version uploaded the state of a folder configured inside this one,
+/// and the journal still lists it (#428).
+#[test]
+fn a_moved_folder_leaves_an_uploaded_state_folder_alone() {
+    let (server, root) = synced(&["docs/a", "keep.txt"]);
+    let root = root.path();
+    server.mkdir("docs/.nextsync");
+    server.write("docs/.nextsync/state.db", "uploaded long ago");
+    write(root, "docs/.nextsync/state.db", "the one in use");
+    let meta = std::fs::metadata(root.join("docs/.nextsync/state.db")).unwrap();
+    let db = StateDb::open(&native_engine::journal_path(root)).unwrap();
+    db.upsert(&DbEntry {
+        path: "docs/.nextsync/state.db".into(),
+        is_dir: false,
+        size: meta.len(),
+        mtime: std::os::unix::fs::MetadataExt::mtime(&meta),
+        etag: server.etag("docs/.nextsync/state.db"),
+        fileid: None,
+        inode: std::os::unix::fs::MetadataExt::ino(&meta),
+    })
+    .unwrap();
+    drop(db);
+    sync(&server, root);
+    server.take_log();
+
+    // One file of the state also leaves it, with its inode and date.
+    std::fs::rename(root.join("docs"), root.join("papers")).unwrap();
+    rename(root, "papers/.nextsync/state.db", "copy");
+    sync(&server, root);
+
+    let mut log = work(&server);
+    log.sort();
+    assert_eq!(log, ["MKCOL papers", "MOVE docs/a", "PUT copy"]);
+    for _ in 0..2 {
+        sync(&server, root);
+    }
+    assert_eq!(
+        server.read("docs/.nextsync/state.db").as_deref(),
+        Some("uploaded long ago")
+    );
+    assert!(!server.exists("papers/.nextsync"));
+    assert_settled(&server, root);
 }
 
 #[test]
