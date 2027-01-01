@@ -882,6 +882,42 @@ mod tests {
         assert!(!root.join("b.txt").exists() && !root.join("c.txt").exists());
     }
 
+    /// Issue #380: an account set up with an email reaches the folder of its
+    /// user id, and goes on with the same ids and the same journal.
+    #[test]
+    fn an_account_signed_in_by_email_syncs_without_signing_in_again() {
+        let server = super::webdav::Server::start_for("alice");
+        server.write("a.txt", "a");
+        let root = tempfile::tempdir().unwrap();
+        let mut local = folder(root.path().to_str().unwrap());
+        local.remote_path = String::new();
+        local.space_id = None;
+        let account = AccountConfig {
+            server_url: server.url.clone(),
+            login_name: "alice@example.com".into(),
+            ..AccountConfig::default()
+        };
+        let (tx, _rx) = async_channel::bounded(64);
+        let mut runner = NativeEngineRunner::new(account, local, NetworkConfig::default(), tx)
+            .with_credentials(Arc::new(Password));
+
+        assert_eq!(run_once(&mut runner), (SyncOutcome::Success, false));
+        assert_eq!(run_once(&mut runner), (SyncOutcome::Success, false));
+
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("a.txt")).unwrap(),
+            "a"
+        );
+        let journal = root.path().join(".nextsync/state.db");
+        let identity = native_engine::StateDb::open(&journal)
+            .unwrap()
+            .get_meta("identity")
+            .unwrap();
+        let login = native_engine::account_identity(&server.url, "alice@example.com");
+        assert!(identity.is_some_and(|identity| identity.contains(&login)));
+        assert!(!journal.with_file_name("state.db.previous").exists());
+    }
+
     /// Issue #373: transport failures and reverse-proxy 502/503/504 answers are
     /// transient (the server is unreachable), so they map to `NetworkError`;
     /// every other engine error stays a `Failed` carrying its error text.
