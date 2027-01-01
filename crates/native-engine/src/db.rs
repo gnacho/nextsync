@@ -343,6 +343,16 @@ impl StateDb {
         Ok(())
     }
 
+    /// The old names of the remote renames that failed.
+    pub fn failed_moves(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path FROM failures
+             WHERE signature GLOB 'move:*' OR signature GLOB 'refused:*'",
+        )?;
+        let paths = stmt.query_map([], |row| row.get(0))?;
+        Ok(paths.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn clear_failure(&self, path: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM failures WHERE path = ?1", params![path])?;

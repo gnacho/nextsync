@@ -106,6 +106,64 @@ fn shadowed_by_local_file(key: &str, local: &BTreeMap<&str, &LocalEntry>) -> boo
     false
 }
 
+/// Files renamed or moved here since the last sync, as old and new name. The
+/// inode, the size and the date must all match, because an inode is reused
+/// after a deletion. The server must still hold the synchronized version under
+/// the old name and nothing under the new one. Whatever is ambiguous, such as
+/// hard links, is left out and travels as an upload plus a deletion (#421).
+fn local_renames<'a>(
+    loc: &BTreeMap<&'a str, &'a LocalEntry>,
+    rem: &BTreeMap<&str, &RemoteEntry>,
+    jr: &BTreeMap<&'a str, &'a DbEntry>,
+) -> BTreeMap<&'a str, &'a str> {
+    // `None` marks an inode that more than one name has.
+    let mut on_disk: HashMap<u64, Option<&LocalEntry>> = HashMap::new();
+    for l in loc.values().filter(|l| !l.is_dir) {
+        on_disk
+            .entry(l.inode)
+            .and_modify(|known| *known = None)
+            .or_insert(Some(l));
+    }
+    let mut journaled: HashMap<u64, usize> = HashMap::new();
+    for j in jr.values().filter(|j| !j.is_dir) {
+        *journaled.entry(j.inode).or_default() += 1;
+    }
+    let free_on_the_server = |path: &str| {
+        !rem.contains_key(path)
+            && !path
+                .match_indices('/')
+                .any(|(end, _)| rem.get(&path[..end]).is_some_and(|dir| !dir.is_dir))
+    };
+    let mut renames = BTreeMap::new();
+    for (&from, j) in jr {
+        if j.is_dir || j.inode == 0 || journaled.get(&j.inode) != Some(&1) {
+            continue;
+        }
+        if loc.contains_key(from) || in_state_folder(from) || shadowed_by_local_file(from, loc) {
+            continue;
+        }
+        let untouched = rem
+            .get(from)
+            .is_some_and(|r| !r.is_dir && !r.etag.is_empty() && r.etag == j.etag);
+        let Some(Some(l)) = on_disk.get(&j.inode) else {
+            continue;
+        };
+        let to = l.rel.as_str();
+        // Other content with the same three goes unnoticed, like an edit in
+        // place that keeps the size and the date.
+        if untouched
+            && l.size == j.size
+            && l.mtime == j.mtime
+            && !jr.contains_key(to)
+            && !in_state_folder(to)
+            && free_on_the_server(to)
+        {
+            renames.insert(from, to);
+        }
+    }
+    renames
+}
+
 pub fn reconcile(
     local: &[LocalEntry],
     remote: &[RemoteEntry],
@@ -177,6 +235,17 @@ pub fn reconcile(
         }
     }
 
+    let renames = if remote_scan_complete {
+        local_renames(&loc, &rem, &jr)
+    } else {
+        BTreeMap::new()
+    };
+    let renamed: HashSet<&str> = renames.iter().flat_map(|(from, to)| [*from, *to]).collect();
+    actions.extend(renames.iter().map(|(from, to)| Action::MoveRemote {
+        from: from.to_string(),
+        to: to.to_string(),
+    }));
+
     let mut keys: Vec<&str> = Vec::new();
     keys.extend(loc.keys().copied());
     keys.extend(rem.keys().copied());
@@ -194,7 +263,7 @@ pub fn reconcile(
         // The journal lives inside the synced folder. It must never take part
         // in reconciliation: an earlier run could have uploaded it, and with a
         // complete remote listing the engine would then delete the local copy.
-        if in_state_folder(key) {
+        if in_state_folder(key) || renamed.contains(key) {
             continue;
         }
         // A local file where the server has a collection shadows every child:
@@ -461,12 +530,13 @@ pub(crate) fn deletes_of_renamed_files<'a>(
         .collect()
 }
 
-/// A local rename shows up as a `DeleteRemote` (the old name) plus an `Upload`
-/// (the new name). The deleted path whose journal entry matches an uploaded
-/// file by size and mtime is a rename, not a deletion (#418). Same criterion
-/// the app-side guard uses since #336: a same-size creation is not proof of a
-/// rename when two deletions could have produced it, so each uploaded file
-/// excuses one deletion, in a bucket keyed by signature.
+/// A local rename that cannot travel as a `MoveRemote` shows up as a
+/// `DeleteRemote` (the old name) plus an `Upload` (the new name). The deleted
+/// path whose journal entry matches an uploaded file by size and mtime is a
+/// rename, not a deletion (#418). Same criterion the app-side guard uses since
+/// #336: a same-size creation is not proof of a rename when two deletions could
+/// have produced it, so each uploaded file excuses one deletion, in a bucket
+/// keyed by signature.
 pub(crate) fn deletes_of_locally_renamed_files<'a>(
     plan: &'a [Action],
     local: &[LocalEntry],
@@ -535,7 +605,7 @@ fn resolve_conflict(
     }
 }
 
-fn same_mtime(local: i64, remote: Option<i64>) -> bool {
+pub(crate) fn same_mtime(local: i64, remote: Option<i64>) -> bool {
     match remote {
         Some(r) => (local - r).abs() <= MTIME_TOLERANCE,
         None => false,
@@ -544,7 +614,7 @@ fn same_mtime(local: i64, remote: Option<i64>) -> bool {
 
 /// Directories first, then the rest, deletes last. Local deletions go from
 /// children to parents: a directory is only removed once it is empty.
-fn sort_plan(actions: &mut [Action]) {
+pub(crate) fn sort_plan(actions: &mut [Action]) {
     actions.sort_by_key(|a| match a {
         Action::MkdirLocal { .. } | Action::MkdirRemote { .. } => (0, a.rel().to_string()),
         Action::MoveLocal { .. } | Action::MoveRemote { .. } => (1, a.rel().to_string()),
@@ -1128,5 +1198,217 @@ mod tests {
             crate::ConflictPolicy::KeepBoth,
         );
         assert!(!acts.iter().any(|a| a.is_delete()));
+    }
+
+    /// Plan with every remote file at the version the journal has.
+    fn plan(local: &[LocalEntry], remote: &[RemoteEntry], journal: &[DbEntry]) -> Vec<Action> {
+        reconcile(local, remote, journal, true, Default::default())
+    }
+
+    fn dbi(rel: &str, size: u64, mtime: i64, inode: u64) -> DbEntry {
+        DbEntry {
+            inode,
+            ..db(rel, size, mtime, "e", None)
+        }
+    }
+
+    fn moved(from: &str, to: &str) -> Action {
+        Action::MoveRemote {
+            from: from.into(),
+            to: to.into(),
+        }
+    }
+
+    fn upload(rel: &str) -> Action {
+        Action::Upload { rel: rel.into() }
+    }
+
+    fn delete(rel: &str) -> Action {
+        Action::DeleteRemote { rel: rel.into() }
+    }
+
+    #[test]
+    fn a_local_rename_is_a_move_on_the_server() {
+        assert_eq!(
+            plan(
+                &[loc("b.txt", 5, 100, 7)],
+                &[rem("a.txt", "e", None)],
+                &[dbi("a.txt", 5, 100, 7)],
+            ),
+            [moved("a.txt", "b.txt")]
+        );
+    }
+
+    #[test]
+    fn a_reused_inode_is_not_a_rename() {
+        for other in [loc("b.txt", 6, 100, 7), loc("b.txt", 5, 101, 7)] {
+            assert_eq!(
+                plan(
+                    &[other],
+                    &[rem("a.txt", "e", None)],
+                    &[dbi("a.txt", 5, 100, 7)],
+                ),
+                [upload("b.txt"), delete("a.txt")]
+            );
+        }
+    }
+
+    #[test]
+    fn a_different_or_unknown_inode_is_not_a_rename() {
+        for (here, known) in [(8, 7), (0, 0)] {
+            assert_eq!(
+                plan(
+                    &[loc("b.txt", 5, 100, here)],
+                    &[rem("a.txt", "e", None)],
+                    &[dbi("a.txt", 5, 100, known)],
+                ),
+                [upload("b.txt"), delete("a.txt")]
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_that_changed_on_the_server_is_not_moved() {
+        let actions = plan(
+            &[loc("b.txt", 5, 100, 7)],
+            &[rem("a.txt", "newer", None)],
+            &[dbi("a.txt", 5, 100, 7)],
+        );
+        assert!(
+            matches!(&actions[..], [Action::Download { rel, .. }, up]
+                if rel == "a.txt" && *up == upload("b.txt")),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn a_rename_onto_a_name_the_server_has_is_not_a_move() {
+        let actions = plan(
+            &[loc("b.txt", 5, 100, 7)],
+            &[rem("a.txt", "e", None), rem("b.txt", "other", None)],
+            &[dbi("a.txt", 5, 100, 7)],
+        );
+        assert_eq!(
+            actions,
+            [
+                Action::Conflict {
+                    rel: "b.txt".into()
+                },
+                delete("a.txt")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rename_onto_a_journaled_name_is_not_a_move() {
+        // The server deleted b while a was renamed to b here.
+        let actions = plan(
+            &[loc("b.txt", 5, 100, 7)],
+            &[rem("a.txt", "e", None)],
+            &[dbi("a.txt", 5, 100, 7), dbi("b.txt", 9, 90, 8)],
+        );
+        assert_eq!(actions, [upload("b.txt"), delete("a.txt")]);
+    }
+
+    #[test]
+    fn a_rename_below_a_file_of_the_server_is_not_a_move() {
+        let actions = plan(
+            &[ldir("docs"), loc("docs/b.txt", 5, 100, 7)],
+            &[rem("a.txt", "e", None), rem("docs", "d", None)],
+            &[dbi("a.txt", 5, 100, 7)],
+        );
+        assert!(!actions
+            .iter()
+            .any(|a| matches!(a, Action::MoveRemote { .. })));
+    }
+
+    #[test]
+    fn hard_links_are_not_moved() {
+        // Two new names for one file, then one new name for two files.
+        assert_eq!(
+            plan(
+                &[loc("b.txt", 5, 100, 7), loc("c.txt", 5, 100, 7)],
+                &[rem("a.txt", "e", None)],
+                &[dbi("a.txt", 5, 100, 7)],
+            ),
+            [upload("b.txt"), upload("c.txt"), delete("a.txt")]
+        );
+        assert_eq!(
+            plan(
+                &[loc("c.txt", 5, 100, 7)],
+                &[rem("a.txt", "e", None), rem("b.txt", "e", None)],
+                &[dbi("a.txt", 5, 100, 7), dbi("b.txt", 5, 100, 7)],
+            ),
+            [upload("c.txt"), delete("a.txt"), delete("b.txt")]
+        );
+    }
+
+    #[test]
+    fn swapped_names_are_uploaded() {
+        assert_eq!(
+            plan(
+                &[loc("a.txt", 9, 90, 8), loc("b.txt", 5, 100, 7)],
+                &[rem("a.txt", "e", None), rem("b.txt", "e", None)],
+                &[dbi("a.txt", 5, 100, 7), dbi("b.txt", 9, 90, 8)],
+            ),
+            [upload("a.txt"), upload("b.txt")]
+        );
+    }
+
+    #[test]
+    fn a_new_file_at_the_old_name_is_not_a_move() {
+        assert_eq!(
+            plan(
+                &[loc("a.txt", 3, 200, 9), loc("b.txt", 5, 100, 7)],
+                &[rem("a.txt", "e", None)],
+                &[dbi("a.txt", 5, 100, 7)],
+            ),
+            [upload("a.txt"), upload("b.txt")]
+        );
+    }
+
+    #[test]
+    fn a_chain_of_renames_only_deletes_what_is_gone() {
+        // b became c and then a became b: b is still a name on both sides.
+        assert_eq!(
+            plan(
+                &[loc("b.txt", 5, 100, 7), loc("c.txt", 9, 90, 8)],
+                &[rem("a.txt", "e", None), rem("b.txt", "e", None)],
+                &[dbi("a.txt", 5, 100, 7), dbi("b.txt", 9, 90, 8)],
+            ),
+            [upload("b.txt"), upload("c.txt"), delete("a.txt")]
+        );
+    }
+
+    #[test]
+    fn a_moved_folder_moves_its_files_and_goes_last() {
+        let mut old = dbi("old", 0, 0, 3);
+        old.is_dir = true;
+        let mut dir = rdir("old");
+        dir.etag = "e".into();
+        assert_eq!(
+            plan(
+                &[ldir("new"), loc("new/a.txt", 5, 100, 7)],
+                &[dir, rem("old/a.txt", "e", None)],
+                &[old, dbi("old/a.txt", 5, 100, 7)],
+            ),
+            [
+                Action::MkdirRemote { rel: "new".into() },
+                moved("old/a.txt", "new/a.txt"),
+                delete("old")
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_is_moved_without_a_complete_listing() {
+        let actions = reconcile(
+            &[loc("b.txt", 5, 100, 7)],
+            &[rem("a.txt", "e", None)],
+            &[dbi("a.txt", 5, 100, 7)],
+            false,
+            Default::default(),
+        );
+        assert_eq!(actions, [upload("b.txt")]);
     }
 }

@@ -337,14 +337,13 @@ impl HttpClient {
         }
     }
 
-    pub fn move_to(&self, from: &str, to: &str, overwrite: bool) -> Result<u16> {
-        let ov = if overwrite { "T" } else { "F" };
-        let resp = self.request(
-            "MOVE",
-            from,
-            &[("Destination", to), ("Overwrite", ov)],
-            None,
-        )?;
+    /// Renames `from` to `to`, never replacing what already has that name. With
+    /// `if_match`, only while `from` is still at that (quoted) ETag; not every
+    /// server looks at it on a MOVE.
+    pub fn move_to(&self, from: &str, to: &str, if_match: Option<&str>) -> Result<u16> {
+        let mut headers = vec![("Destination", to), ("Overwrite", "F")];
+        headers.extend(if_match.map(|etag| ("If-Match", etag)));
+        let resp = self.request("MOVE", from, &headers, None)?;
         self.check(&resp, from)
     }
 

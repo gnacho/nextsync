@@ -47,6 +47,8 @@ struct State {
     pace: Option<Pace>,
     /// How long a PUT waits for its answer.
     answer_delay: std::time::Duration,
+    /// A MOVE gives the file a new ETag.
+    moves_change_etags: bool,
 }
 
 /// How the body of a GET leaves the server.
@@ -81,6 +83,10 @@ impl State {
         self.nodes
             .insert(path.to_string(), Node { content, etag, id });
         self.touch(path);
+    }
+
+    fn is_folder(&self, path: &str) -> bool {
+        self.nodes.get(path).is_some_and(|n| n.content.is_none())
     }
 
     fn remove(&mut self, path: &str) {
@@ -208,6 +214,15 @@ impl Server {
     /// Send every file like this from now on.
     pub fn pace(&self, pace: Option<Pace>) {
         self.state.lock().unwrap().pace = pace;
+    }
+
+    /// Nextcloud and OpenCloud keep the ETag of a moved file. Stop doing so.
+    pub fn change_etags_on_move(&self) {
+        self.state.lock().unwrap().moves_change_etags = true;
+    }
+
+    pub fn id(&self, path: &str) -> u64 {
+        self.state.lock().unwrap().nodes[path].id
     }
 
     pub fn slow_answers(&self, delay: std::time::Duration) {
@@ -419,7 +434,7 @@ fn respond(
                     return (412, Vec::new());
                 }
             }
-            if !state.nodes.contains_key(&parent(path)) {
+            if !state.is_folder(&parent(path)) {
                 return (409, Vec::new());
             }
             state.put(path, Some(body));
@@ -430,6 +445,35 @@ fn respond(
                 return (405, Vec::new());
             }
             state.put(path, None);
+            (201, Vec::new())
+        }
+        "MOVE" => {
+            let target = native_engine::http::percent_decode(&headers["destination"]);
+            let (_, to) = target.split_once(PREFIX).unwrap();
+            let to = to.trim_matches('/').to_string();
+            let Some(node) = state.nodes.get(path) else {
+                return (404, Vec::new());
+            };
+            let current = format!("\"e{}\"", node.etag);
+            if headers.get("if-match").is_some_and(|etag| *etag != current) {
+                return (412, Vec::new());
+            }
+            if !state.is_folder(&parent(&to)) {
+                return (409, Vec::new());
+            }
+            let replaces = state.nodes.contains_key(&to);
+            if replaces && headers.get("overwrite").map(String::as_str) == Some("F") {
+                return (412, Vec::new());
+            }
+            let node = state.nodes.remove(path).unwrap();
+            state.nodes.insert(to.clone(), node);
+            state.touch(&parent(path));
+            let changed = if state.moves_change_etags {
+                to
+            } else {
+                parent(&to)
+            };
+            state.touch(&changed);
             (201, Vec::new())
         }
         "DELETE" => {
