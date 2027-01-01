@@ -2764,3 +2764,9 @@ msgstr "Uvnitř synchronizované složky"
 
 msgid "Contains a synced folder"
 msgstr "Obsahuje synchronizovanou složku"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "Tokeny aplikace vyprší, proto zvolte dlouhou dobu platnosti."
+
+msgid "The App Token may have expired."
+msgstr "Token aplikace mohl vypršet."

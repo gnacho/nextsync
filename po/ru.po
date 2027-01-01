@@ -3057,3 +3057,9 @@ msgstr "Внутри синхронизируемой папки"
 
 msgid "Contains a synced folder"
 msgstr "Содержит синхронизируемую папку"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "Срок действия токенов приложения ограничен, поэтому выберите большой срок."
+
+msgid "The App Token may have expired."
+msgstr "Возможно, срок действия токена приложения истёк."

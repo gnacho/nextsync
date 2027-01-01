@@ -215,9 +215,11 @@ impl SetupWidgets {
         let server_error = error_label("");
 
         let auth_title = title_label(t("Sign In"));
-        let opencloud_hint = info_box(
+        let opencloud_hint = info_box(&format!(
+            "{} {}",
             t("Create an App Token in the server web UI (account settings, App Tokens, + New) and paste it here. Your account password does not work for OpenCloud."),
-        );
+            t("App Tokens expire, so choose a long duration."),
+        ));
         opencloud_hint.set_visible(false);
 
         let browser_row = libadwaita::ActionRow::builder()
@@ -2293,6 +2295,29 @@ mod tests {
             assert_eq!(remote.text(), "Photos");
             assert!(label_texts(root).contains(&"Already synced".to_string()));
             parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn opencloud_sign_in_says_the_app_token_expires() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let parent = gtk4::Window::new();
+            let dir = tempdir().unwrap();
+            let window = SetupWindow::new(
+                parent.upcast_ref::<gtk4::Widget>(),
+                ConfigStore::with_path(dir.path().join("settings.json")),
+                SetupCallbacks::default(),
+                None,
+            );
+            let hint = window.widgets().opencloud_hint.clone();
+            let texts = crate::ui::test_helpers::label_texts(hint.upcast_ref());
+            assert!(texts
+                .iter()
+                .any(|text| text.ends_with("App Tokens expire, so choose a long duration.")));
+            window.configure_authentication_for(Provider::Nextcloud);
+            assert!(!hint.is_visible());
             reset_locale();
         });
     }

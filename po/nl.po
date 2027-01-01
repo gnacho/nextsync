@@ -2764,3 +2764,9 @@ msgstr "In een gesynchroniseerde map"
 
 msgid "Contains a synced folder"
 msgstr "Bevat een gesynchroniseerde map"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "App Tokens verlopen, kies dus een lange geldigheidsduur."
+
+msgid "The App Token may have expired."
+msgstr "Mogelijk is de App Token verlopen."

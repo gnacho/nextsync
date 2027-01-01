@@ -2846,3 +2846,9 @@ msgstr "位于已同步的文件夹内"
 
 msgid "Contains a synced folder"
 msgstr "包含已同步的文件夹"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "应用令牌会过期，请选择较长的有效期。"
+
+msgid "The App Token may have expired."
+msgstr "应用令牌可能已过期。"

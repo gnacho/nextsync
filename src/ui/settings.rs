@@ -2504,6 +2504,16 @@ fn typed_confirmation_matches(text: &str) -> bool {
     text.trim().eq_ignore_ascii_case("remove")
 }
 
+/// The explanation of the sign-in-again dialog. An OpenCloud account signs in
+/// with an App Token, which always expires (issue #395).
+fn sign_in_again_body(provider: Provider) -> String {
+    let body = t("Re-enter the credentials for this account. The previous password is replaced.");
+    match provider {
+        Provider::OpenCloud => format!("{body} {}", t("The App Token may have expired.")),
+        Provider::Nextcloud => body.to_string(),
+    }
+}
+
 /// Re-enter the credentials for an account without removing it. The dialog
 /// validates against the server, then stores the new password in the keyring
 /// and updates the login name if it changed. Stays open with an inline error
@@ -2517,9 +2527,7 @@ fn present_sign_in_again_dialog(
 ) {
     let dialog = libadwaita::AlertDialog::new(
         Some(t("Sign in again")),
-        Some(t(
-            "Re-enter the credentials for this account. The previous password is replaced.",
-        )),
+        Some(&sign_in_again_body(account.provider)),
     );
     let entry_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
 
@@ -2940,6 +2948,14 @@ mod tests {
             window.destroy();
             reset_locale();
         });
+    }
+
+    #[test]
+    fn only_opencloud_is_told_the_app_token_may_have_expired() {
+        set_locale(Locale::English);
+        assert!(sign_in_again_body(Provider::OpenCloud).ends_with("App Token may have expired."));
+        assert!(!sign_in_again_body(Provider::Nextcloud).contains("App Token"));
+        reset_locale();
     }
 
     #[test]

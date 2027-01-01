@@ -2764,3 +2764,9 @@ msgstr "Inuti en synkroniserad mapp"
 
 msgid "Contains a synced folder"
 msgstr "Innehåller en synkroniserad mapp"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "App Tokens går ut, så välj en lång giltighetstid."
+
+msgid "The App Token may have expired."
+msgstr "App Token kan ha gått ut."

@@ -3011,3 +3011,9 @@ msgstr "Dentro una cartella sincronizzata"
 
 msgid "Contains a synced folder"
 msgstr "Contiene una cartella sincronizzata"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "Gli App Token scadono, quindi scegli una durata lunga."
+
+msgid "The App Token may have expired."
+msgstr "L'App Token potrebbe essere scaduto."
