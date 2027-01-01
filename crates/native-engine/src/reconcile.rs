@@ -2,7 +2,7 @@
 
 use crate::db::DbEntry;
 use crate::http::RemoteEntry;
-use crate::local::LocalEntry;
+use crate::local::{in_state_folder, LocalEntry};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,11 +73,6 @@ impl Action {
 }
 
 const MTIME_TOLERANCE: i64 = 2;
-
-/// The engine's own folder inside the synced one. It never takes part in a plan.
-fn in_state_folder(key: &str) -> bool {
-    key == ".nextsync" || key.starts_with(".nextsync/")
-}
 
 /// True when some ancestor of `key` exists locally as a file. The remote side
 /// then describes a subtree that the local side holds as one file, which is a
