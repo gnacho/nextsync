@@ -3006,3 +3006,11 @@ msgstr "Non è in corso alcuna sincronizzazione. Il file non è stato modificato
 #: src/ui/settings.rs
 msgid "Changes here apply after you restart NextSync."
 msgstr "Le modifiche in questa sezione si applicano dopo il riavvio di NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "Il server non è riuscito a salvare le modifiche (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "Il server ha segnalato un errore interno (HTTP {status})"

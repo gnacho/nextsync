@@ -208,6 +208,7 @@ impl SyncRunner for NativeEngineRunner {
                     outcome,
                     deleted_local: 0,
                     error,
+                    server_failure: None,
                 };
                 glib::spawn_future_local(async move { on_finished(result) });
                 return;
@@ -219,6 +220,7 @@ impl SyncRunner for NativeEngineRunner {
                     outcome: SyncOutcome::Failed,
                     deleted_local: 0,
                     error: None,
+                    server_failure: None,
                 })
             });
             return;
@@ -231,6 +233,7 @@ impl SyncRunner for NativeEngineRunner {
                         outcome: SyncOutcome::NoCredentials,
                         deleted_local: 0,
                         error: None,
+                        server_failure: None,
                     })
                 });
                 return;
@@ -241,6 +244,7 @@ impl SyncRunner for NativeEngineRunner {
                         outcome: SyncOutcome::KeyringLocked,
                         deleted_local: 0,
                         error: None,
+                        server_failure: None,
                     })
                 });
                 return;
@@ -251,6 +255,7 @@ impl SyncRunner for NativeEngineRunner {
                         outcome: SyncOutcome::Failed,
                         deleted_local: 0,
                         error: None,
+                        server_failure: None,
                     })
                 });
                 return;
@@ -284,6 +289,11 @@ impl SyncRunner for NativeEngineRunner {
                 );
                 another_sync_needed.set(summary.another_sync_needed);
             }
+            let server_failure = match &result {
+                Ok(Ok(summary)) => summary.server_failure,
+                Ok(Err(e)) => e.server_failure(false),
+                Err(_) => None,
+            };
             let (outcome, error) = match result {
                 Ok(Ok(summary)) => {
                     let outcome = match summary.exit {
@@ -305,7 +315,8 @@ impl SyncRunner for NativeEngineRunner {
                             error.as_deref().unwrap_or_default()
                         );
                     }
-                    (outcome, error)
+                    // The cause says it in words; the raw answer was printed.
+                    (outcome, error.filter(|_| server_failure.is_none()))
                 }
                 Err(e) => {
                     eprintln!("native engine task failed: {e:?}");
@@ -316,6 +327,7 @@ impl SyncRunner for NativeEngineRunner {
                 outcome,
                 deleted_local: deleted_local.load(std::sync::atomic::Ordering::Relaxed),
                 error,
+                server_failure,
             });
         });
     }
@@ -767,6 +779,69 @@ mod tests {
             .unwrap()
     }
 
+    fn run_folder(account: &AccountConfig, folder: &FolderConfig) -> SyncResult {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let (tx, _rx) = async_channel::bounded(4);
+                let mut runner = NativeEngineRunner::new(
+                    account.clone(),
+                    folder.clone(),
+                    NetworkConfig::default(),
+                    tx,
+                )
+                .with_credentials(Arc::new(Password));
+                runner.config_store = None;
+                let done = Rc::new(std::cell::RefCell::new(None));
+                let slot = Rc::clone(&done);
+                runner.start(
+                    &[],
+                    Box::new(move |result| *slot.borrow_mut() = Some(result)),
+                );
+                while done.borrow().is_none() {
+                    context.iteration(true);
+                }
+                let result = done.borrow_mut().take().unwrap();
+                result
+            })
+            .unwrap()
+    }
+
+    /// Issue #478: one refused upload and a run cut short by the server both
+    /// carry the HTTP status, without the text of the answer.
+    #[test]
+    fn a_server_error_reaches_the_result_of_the_run() {
+        let server = super::webdav::Server::start();
+        server.mkdir("Docs");
+        server.write("Docs/b.txt", "b");
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("a.txt"), "a").unwrap();
+        let mut account = account(crate::nextcloud::provider::Provider::Nextcloud, &server.url);
+        account.login_name = "user".into();
+        account.custom_proxy = None;
+        account.sync.max_sync_retries = 0;
+        let folder = folder(root.path().to_str().unwrap());
+        let assert_failure = |saving| {
+            let result = run_folder(&account, &folder);
+            assert_eq!(result.outcome, SyncOutcome::Failed);
+            assert_eq!(result.error, None);
+            let failure = result.server_failure.expect("a server error");
+            assert_eq!((failure.status, failure.saving), (500, saving));
+        };
+        server.fail("PUT", "Docs/a.txt", 500, 1);
+        assert_failure(true);
+        std::fs::remove_file(root.path().join("b.txt")).unwrap();
+        server.fail("DELETE", "Docs/b.txt", 500, 1);
+        assert_failure(true);
+
+        let result = run_folder(&account, &folder);
+        assert_eq!(result.outcome, SyncOutcome::Success);
+        assert_eq!(result.server_failure, None);
+
+        server.fail("PROPFIND", "Docs", 500, usize::MAX);
+        assert_failure(false);
+    }
+
     /// Issue #467: the run that rebuilt the journal says so in the activity log.
     #[test]
     fn a_rebuilt_journal_reaches_the_activity_log() {
@@ -778,31 +853,8 @@ mod tests {
         account.custom_proxy = None;
         let folder = folder(root.path().to_str().unwrap());
         let run = || {
-            let context = glib::MainContext::new();
-            context
-                .with_thread_default(|| {
-                    let (tx, _rx) = async_channel::bounded(4);
-                    let mut runner = NativeEngineRunner::new(
-                        account.clone(),
-                        folder.clone(),
-                        NetworkConfig::default(),
-                        tx,
-                    )
-                    .with_credentials(Arc::new(Password));
-                    runner.config_store = None;
-                    let done = Rc::new(std::cell::RefCell::new(None));
-                    let slot = Rc::clone(&done);
-                    runner.start(
-                        &[],
-                        Box::new(move |result| *slot.borrow_mut() = Some(result)),
-                    );
-                    while done.borrow().is_none() {
-                        context.iteration(true);
-                    }
-                    let result = done.borrow_mut().take().unwrap();
-                    crate::core::account_runtime::activity_line("me", &server.url, "/f", &result)
-                })
-                .unwrap()
+            let result = run_folder(&account, &folder);
+            crate::core::account_runtime::activity_line("me", &server.url, "/f", &result)
         };
         assert!(!run().contains("history"));
 

@@ -576,6 +576,43 @@ fn a_rejection_mid_run_does_not_lose_finished_uploads() {
     assert_idle(&server, root.path());
 }
 
+/// #478: the run says which server error made it fail, a refused change first.
+/// A full quota (507) is not one that passes on its own.
+#[test]
+fn a_server_error_is_named_in_the_summary() {
+    type Failures<'a> = &'a [(&'static str, &'a str, u16)];
+    let cases: [(Failures, _); 7] = [
+        (&[], None),
+        (&[("PUT", "new.txt", 500)], Some((500, true))),
+        (&[("PUT", "new.txt", 507)], None),
+        (&[("PUT", "new.txt", 403)], None),
+        (&[("MKCOL", "dir", 503)], Some((503, true))),
+        (&[("PROPFIND", "docs", 500)], Some((500, false))),
+        (
+            &[("GET", "remote.txt", 502), ("PUT", "new.txt", 500)],
+            Some((500, true)),
+        ),
+    ];
+    for (failures, expected) in cases {
+        let server = Server::start();
+        server.mkdir("docs");
+        server.write("remote.txt", "remote");
+        for &(method, path, status) in failures {
+            server.fail(method, path, status, 1);
+        }
+        let root = tempfile::tempdir().unwrap();
+        write_local(root.path(), "new.txt", "new", MODIFIED_EPOCH);
+        std::fs::create_dir(root.path().join("dir")).unwrap();
+
+        let summary = sync(&server, root.path());
+        let named = summary.server_failure.map(|f| (f.status, f.saving));
+        assert_eq!(named, expected, "{failures:?}");
+        assert_eq!(summary.errors > 0, !failures.is_empty(), "{failures:?}");
+
+        assert_eq!(sync(&server, root.path()).server_failure, None);
+    }
+}
+
 /// #415: an existing remote folder must not be recreated when MKCOL is refused
 /// (a space where folders cannot be created): PROPFIND first, MKCOL after 404.
 #[test]

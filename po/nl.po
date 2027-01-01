@@ -2759,3 +2759,11 @@ msgstr "Er wordt niets gesynchroniseerd. Het bestand is niet gewijzigd: herstel 
 #: src/ui/settings.rs
 msgid "Changes here apply after you restart NextSync."
 msgstr "Wijzigingen in deze sectie gelden nadat je NextSync opnieuw hebt gestart."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "De server kon de wijzigingen niet opslaan (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "De server meldde een interne fout (HTTP {status})"

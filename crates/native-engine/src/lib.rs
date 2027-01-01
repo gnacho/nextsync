@@ -302,7 +302,29 @@ pub enum Error {
     Config(String),
 }
 
+/// A server error (HTTP 5xx) that made a run fail. It is likely to pass on its
+/// own, unlike 507: a full quota waits for the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerFailure {
+    pub status: u16,
+    /// It refused a change made here, rather than a listing or a download.
+    pub saving: bool,
+}
+
 impl Error {
+    /// The server failure behind this error, if it is one.
+    pub fn server_failure(&self, saving: bool) -> Option<ServerFailure> {
+        match self {
+            Error::Http { status, .. } if (500..600).contains(status) && *status != 507 => {
+                Some(ServerFailure {
+                    status: *status,
+                    saving,
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the journal itself is wrong, so only a rebuild can help.
     pub fn is_damaged_journal(&self) -> bool {
         matches!(self, Error::Db(e) if db::is_damage(e))

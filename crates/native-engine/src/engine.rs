@@ -8,7 +8,7 @@ use crate::reconcile::{
 };
 use crate::{
     CancelToken, ConflictPolicy, EngineConfig, Error, ExitState, Progress, ProgressSink, Provider,
-    Result,
+    Result, ServerFailure,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -167,10 +167,15 @@ struct Listing {
     complete: bool,
 }
 
+/// Entries, whether they cover the whole tree, the directories that could not be
+/// listed and the server error behind one of them.
+type Discovered = (Vec<RemoteEntry>, bool, Vec<String>, Option<ServerFailure>);
+
 /// Everything the walk has found so far.
 struct Found {
     entries: Vec<RemoteEntry>,
     unlisted: Vec<String>,
+    server_failure: Option<ServerFailure>,
     complete: bool,
     /// Ends the run: the account, not one directory, was rejected.
     fatal: Option<Error>,
@@ -202,6 +207,7 @@ impl Walk {
             found: Mutex::new(Found {
                 entries: Vec::new(),
                 unlisted: Vec::new(),
+                server_failure: None,
                 complete: true,
                 fatal: None,
                 pending: vec![(String::new(), root_url)],
@@ -266,6 +272,7 @@ impl Walk {
             Err(e) => {
                 log::warn!("propfind /{prefix}: {e}");
                 found.complete = false;
+                found.server_failure = found.server_failure.or(e.server_failure(false));
                 found.unlisted.push(prefix);
             }
         }
@@ -376,6 +383,8 @@ pub struct SyncSummary {
     pub another_sync_needed: bool,
     /// What to tell the user about a journal that had to be rebuilt (#467).
     pub journal_rebuilt: Option<String>,
+    /// A server error among `errors`, one that refused a change first (#478).
+    pub server_failure: Option<ServerFailure>,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -484,7 +493,7 @@ impl Engine {
         let root_etag = self.root_etag(&http, &endpoints)?;
         let reusable =
             !db_entries.is_empty() && root_etag.is_some() && db.get_meta("root_etag")? == root_etag;
-        let (remote, complete, unlisted) = if reusable {
+        let (remote, complete, unlisted, server_failure) = if reusable {
             log::info!("root etag unchanged, reusing the journal instead of walking the tree");
             let entries = db_entries
                 .iter()
@@ -498,7 +507,7 @@ impl Engine {
                     checksum: None,
                 })
                 .collect();
-            (entries, true, Vec::new())
+            (entries, true, Vec::new(), None)
         } else {
             self.discover_remote(&http, &endpoints, &db_entries, sink, cancel)?
         };
@@ -549,6 +558,7 @@ impl Engine {
             actions: plan.len(),
             // A run that leaves files behind must not look clean.
             errors: (unlisted.len() + blacklisted) as u32,
+            server_failure,
             ..Default::default()
         };
 
@@ -657,6 +667,12 @@ impl Engine {
                 Err(e) => {
                     eprintln!("{} failed: {e}", action.rel());
                     summary.errors += 1;
+                    summary.note_server_failure(e.server_failure(matches!(
+                        action,
+                        Action::MkdirRemote { .. }
+                            | Action::DeleteRemote { .. }
+                            | Action::MoveRemote { .. }
+                    )));
                     // The source of a failed move is still on disk too.
                     match action {
                         Action::DeleteLocal { rel } | Action::MoveLocal { from: rel, .. } => {
@@ -682,7 +698,7 @@ impl Engine {
             let failures = std::sync::Mutex::new(Vec::<String>::new());
             let ok_paths =
                 std::sync::Mutex::new(Vec::<(String, crate::transfer::DownloadedMeta)>::new());
-            let failed_paths = std::sync::Mutex::new(Vec::<(String, String, String)>::new());
+            let failed_paths = std::sync::Mutex::new(Vec::new());
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     scope.spawn(|| loop {
@@ -721,6 +737,7 @@ impl Engine {
                                         action.rel().to_string(),
                                         failure_signature(&e, action, &loc, &rem),
                                         e.to_string(),
+                                        e.server_failure(false),
                                     ));
                                 }
                                 if let Ok(mut failures) = failures.lock() {
@@ -741,7 +758,8 @@ impl Engine {
                 }
             }
             if let Ok(entries) = failed_paths.into_inner() {
-                for (path, signature, error) in entries {
+                for (path, signature, error, server_failure) in entries {
+                    summary.note_server_failure(server_failure);
                     if !signature.is_empty() {
                         let _ = db.record_failure(&path, &signature, &error);
                     }
@@ -770,7 +788,7 @@ impl Engine {
             let failures = std::sync::Mutex::new(Vec::<String>::new());
             let dirs = std::sync::Mutex::new(BTreeSet::<String>::new());
             let ok_paths = std::sync::Mutex::new(Vec::<(String, Option<String>)>::new());
-            let failed_paths = std::sync::Mutex::new(Vec::<(String, String, String)>::new());
+            let failed_paths = std::sync::Mutex::new(Vec::new());
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     scope.spawn(|| loop {
@@ -805,6 +823,7 @@ impl Engine {
                                         action.rel().to_string(),
                                         failure_signature(&e, action, &loc, &rem),
                                         e.to_string(),
+                                        e.server_failure(true),
                                     ));
                                 }
                                 if let Ok(mut failures) = failures.lock() {
@@ -823,7 +842,8 @@ impl Engine {
                 }
             }
             if let Ok(entries) = failed_paths.into_inner() {
-                for (path, signature, error) in entries {
+                for (path, signature, error, server_failure) in entries {
+                    summary.note_server_failure(server_failure);
                     if !signature.is_empty() {
                         let _ = db.record_failure(&path, &signature, &error);
                     }
@@ -1707,7 +1727,7 @@ impl Engine {
         cached: &[DbEntry],
         sink: &dyn ProgressSink,
         cancel: &CancelToken,
-    ) -> Result<(Vec<RemoteEntry>, bool, Vec<String>)> {
+    ) -> Result<Discovered> {
         let cached_by_path: BTreeMap<String, &DbEntry> = cached
             .iter()
             .map(|entry| (entry.path.clone(), entry))
@@ -1737,7 +1757,12 @@ impl Engine {
         if let Some(e) = found.fatal {
             return Err(e);
         }
-        Ok((found.entries, found.complete, found.unlisted))
+        Ok((
+            found.entries,
+            found.complete,
+            found.unlisted,
+            found.server_failure,
+        ))
     }
 
     /// One `PROPFIND` of the walk: what is in `prefix`, and which directories
@@ -1827,6 +1852,17 @@ pub fn accept_remote_entry(rel: &str, is_dir: bool, cfg: &EngineConfig) -> bool 
 }
 
 impl SyncSummary {
+    fn note_server_failure(&mut self, failure: Option<ServerFailure>) {
+        if let Some(new) = failure {
+            if self
+                .server_failure
+                .is_none_or(|old| new.saving && !old.saving)
+            {
+                self.server_failure = failure;
+            }
+        }
+    }
+
     fn processed_dry(&mut self, action: &Action, sink: &dyn ProgressSink) {
         let (kind, path) = match action {
             Action::Download { rel, .. } => ("download", rel),
@@ -2249,7 +2285,7 @@ mod tests {
             upload_root: String::new(),
             space_root: String::new(),
         };
-        let (remote, complete, _) = engine
+        let (remote, complete, ..) = engine
             .discover_remote(
                 &http,
                 &endpoints,

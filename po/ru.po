@@ -3052,3 +3052,11 @@ msgstr "Синхронизация не выполняется. Файл не и
 #: src/ui/settings.rs
 msgid "Changes here apply after you restart NextSync."
 msgstr "Изменения в этом разделе вступят в силу после перезапуска NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "Серверу не удалось сохранить изменения (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "Сервер сообщил о внутренней ошибке (HTTP {status})"

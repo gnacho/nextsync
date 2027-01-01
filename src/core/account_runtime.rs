@@ -976,7 +976,11 @@ pub fn activity_line(
         login_name,
         crate::util::url::server_host(server_url),
         local_root,
-        outcome_log_line(&result.outcome)
+        match result.server_failure {
+            Some(failure) if result.outcome == crate::core::scheduler::SyncOutcome::Failed =>
+                crate::core::scheduler::server_failure_message(failure),
+            _ => outcome_log_line(&result.outcome).to_string(),
+        }
     );
     if let Some(error) = &result.error {
         line.push(' ');
@@ -1177,10 +1181,14 @@ impl AccountRuntime {
         let folder_path = runtime.folder.local_root.clone();
         let activity = activity.clone();
         let targets = Rc::downgrade(&self.targets);
+        // A server error is retried for as long as it lasts: one notification
+        // until a run ends well (#478).
+        let server_failure_notified = Cell::new(false);
         runtime
             .scheduler()
             .set_on_completed(Some(Box::new(move |result| {
                 if matches!(result.outcome, SyncOutcome::Success | SyncOutcome::Conflict) {
+                    server_failure_notified.set(false);
                     if let Some(targets) = targets.upgrade() {
                         WatcherTargets::configure_push_if_missing(&targets);
                     }
@@ -1191,12 +1199,16 @@ impl AccountRuntime {
                     &folder_path,
                     result,
                 ));
-                if let Some(notifier) = activity.notifier.as_ref() {
-                    crate::core::notifications::notify_for_outcome(
+                let enabled = activity.notifications_enabled.get();
+                let repeated = enabled
+                    && result.server_failure.is_some()
+                    && server_failure_notified.replace(true);
+                if let Some(notifier) = activity.notifier.as_ref().filter(|_| !repeated) {
+                    crate::core::notifications::notify_for_result(
                         notifier,
-                        activity.notifications_enabled.get(),
+                        enabled,
                         &folder_path,
-                        &result.outcome,
+                        result,
                     );
                 }
             })));
@@ -3494,7 +3506,13 @@ mod tests {
             notifications_enabled: Rc::new(Cell::new(false)),
         });
         let fail = |manager: &AccountManager| {
-            engines.end_with("a", crate::core::scheduler::SyncOutcome::NoCredentials);
+            engines.end_with(
+                "a",
+                crate::core::scheduler::SyncResult {
+                    outcome: crate::core::scheduler::SyncOutcome::NoCredentials,
+                    ..Default::default()
+                },
+            );
             manager.runtimes["acc"].folders["a"].sync_now();
             run_pending(&source);
         };
@@ -3514,6 +3532,48 @@ mod tests {
         manager.set_notifications_enabled(false);
         fail(&manager);
         assert_eq!(notifier.0.get(), 1);
+    }
+
+    /// Issue #478: a server error is logged on every run, in words, and
+    /// notified once until a run ends well.
+    #[test]
+    fn a_lasting_server_error_notifies_once() {
+        use crate::core::scheduler::{ServerFailure, SyncOutcome, SyncResult};
+        let (mut manager, source, engines) = syncing_manager(&[("acc", &["a"])]);
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let logger = offline_logger();
+        let notifier = Rc::new(CountingNotifier::default());
+        manager.connect_logger(ActivitySink {
+            logger: logger.clone(),
+            notifier: Some(notifier.clone()),
+            notifications_enabled: Rc::new(Cell::new(true)),
+        });
+        let end = |result: SyncResult| {
+            engines.end_with("a", result);
+            manager.runtimes["acc"].folders["a"].sync_now();
+            run_pending(&source);
+        };
+        let failure = || SyncResult {
+            outcome: SyncOutcome::Failed,
+            server_failure: Some(ServerFailure {
+                status: 500,
+                saving: true,
+            }),
+            ..SyncResult::default()
+        };
+        for expected in [1, 1, 1] {
+            end(failure());
+            assert_eq!(notifier.0.get(), expected);
+            let line = logger.recent_lines(1).remove(0);
+            assert!(
+                line.ends_with(": The server could not save the changes (HTTP 500)"),
+                "{line}"
+            );
+        }
+        end(SyncResult::default());
+        end(failure());
+        assert_eq!(notifier.0.get(), 2);
+        crate::util::i18n::reset_locale();
     }
 
     // ---- issue #372: removing folders and accounts during a sync ----------
@@ -3540,19 +3600,15 @@ mod tests {
         fn end(&self, name: &str) {
             // Success: these tests exercise permit turn-passing, not the
             // failure retry, so a clean end must not queue a self-retry (#373).
-            self.end_with(name, crate::core::scheduler::SyncOutcome::Success);
+            self.end_with(name, crate::core::scheduler::SyncResult::default());
         }
 
-        fn end_with(&self, name: &str, outcome: crate::core::scheduler::SyncOutcome) {
+        fn end_with(&self, name: &str, result: crate::core::scheduler::SyncResult) {
             let mut state = self.0.borrow_mut();
             let index = state.alive.iter().position(|(id, _)| id == name);
             let (_, on_finished) = state.alive.remove(index.expect("engine alive"));
             drop(state);
-            on_finished(crate::core::scheduler::SyncResult {
-                outcome,
-                deleted_local: 0,
-                error: None,
-            });
+            on_finished(result);
         }
     }
 
