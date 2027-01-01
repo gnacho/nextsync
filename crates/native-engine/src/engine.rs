@@ -11,7 +11,7 @@ use crate::{
     CancelToken, ConflictPolicy, EngineConfig, Error, ExitState, Progress, ProgressSink, Provider,
     Result,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -1041,8 +1041,6 @@ impl Engine {
             let mut gone: Option<String> = None;
             // Folders found to hold something that stays.
             let mut staying: HashSet<String> = HashSet::new();
-            // Folders found to hold nothing that stays, and their ETags then.
-            let mut clean: HashMap<String, String> = HashMap::new();
             for action in remote_deletions {
                 let rel = action.rel();
                 if staying.contains(rel) {
@@ -1067,16 +1065,7 @@ impl Engine {
                 } else if went_with_its_folder {
                     db.remove(rel).map(|()| None)
                 } else if recheck || is_dir {
-                    self.reason_to_keep(
-                        &http,
-                        &endpoints,
-                        rel,
-                        &rem,
-                        &leaving,
-                        &mut staying,
-                        &mut clean,
-                        &db,
-                    )
+                    self.reason_to_keep(&http, &endpoints, rel, &rem, &leaving, &mut staying, &db)
                 } else {
                     Ok(None)
                 };
@@ -1599,9 +1588,8 @@ impl Engine {
     /// listed, and it may have been there all along.
     ///
     /// Whatever stays, or cannot be looked at, keeps every folder above it, so
-    /// those go to `staying` and are not walked again. Folders found `clean` are
-    /// only walked again if their ETag moved since, as it does with any change
-    /// below: when the server refuses to delete one, those inside come next.
+    /// those go to `staying` and are not walked again. What was found clean is
+    /// not remembered: a deletion always follows a walk of its own.
     #[allow(clippy::too_many_arguments)]
     fn reason_to_keep(
         &self,
@@ -1611,7 +1599,6 @@ impl Engine {
         rem: &BTreeMap<&str, &RemoteEntry>,
         leaving: &HashSet<&str>,
         staying: &mut HashSet<String>,
-        clean: &mut HashMap<String, String>,
         db: &StateDb,
     ) -> Result<Option<Kept>> {
         if let Some(meta) = self.scannable(rel) {
@@ -1642,11 +1629,6 @@ impl Engine {
             let same = unchanged(rel, &now.etag);
             return Ok(if same { None } else { changed(rel, &now.etag) });
         }
-        if !now.etag.is_empty() && clean.get(rel) == Some(&now.etag) {
-            return Ok(None);
-        }
-        // Each ETag is older than the listing it vouches for.
-        let mut walked = vec![(rel.to_string(), now.etag)];
         let mut stays_up_from = |dir: &str| {
             let mut dir = dir.to_string();
             let mut folders = Vec::new();
@@ -1681,7 +1663,6 @@ impl Engine {
                 }
                 let goes = leaving.contains(path.as_str());
                 if goes && entry.is_dir {
-                    walked.push((path.clone(), entry.etag));
                     pending.push(path);
                 } else if !goes || !unchanged(&path, &entry.etag) {
                     stays_up_from(&dir);
@@ -1689,7 +1670,6 @@ impl Engine {
                 }
             }
         }
-        clean.extend(walked);
         Ok(None)
     }
 

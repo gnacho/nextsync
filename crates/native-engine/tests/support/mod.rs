@@ -49,6 +49,8 @@ struct State {
     answer_delay: std::time::Duration,
     /// A MOVE gives the file a new ETag.
     moves_change_etags: bool,
+    /// A change only moves the ETag of the entry and of its folder.
+    etags_stay_below: bool,
 }
 
 /// How the body of a GET leaves the server.
@@ -69,7 +71,7 @@ impl State {
             if let Some(node) = self.nodes.get_mut(&current) {
                 node.etag = etag;
             }
-            if current.is_empty() {
+            if current.is_empty() || (self.etags_stay_below && current != path) {
                 break;
             }
             current = parent(&current);
@@ -219,6 +221,12 @@ impl Server {
     /// Nextcloud and OpenCloud keep the ETag of a moved file. Stop doing so.
     pub fn change_etags_on_move(&self) {
         self.state.lock().unwrap().moves_change_etags = true;
+    }
+
+    /// Stop telling the folders further up about a change, as can happen with
+    /// storage that is changed behind the server's back.
+    pub fn keep_etags_above(&self) {
+        self.state.lock().unwrap().etags_stay_below = true;
     }
 
     pub fn id(&self, path: &str) -> u64 {

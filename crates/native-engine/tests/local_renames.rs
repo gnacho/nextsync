@@ -660,29 +660,6 @@ fn looking_for_what_stays_costs_a_few_requests_per_folder() {
     }
 }
 
-/// The server may lock a folder, or only let it be read.
-#[test]
-fn a_refused_folder_deletion_costs_a_few_requests_per_folder() {
-    const DEPTH: usize = 50;
-    let folders: Vec<String> = (1..=DEPTH).map(|n| vec!["d"; n].join("/")).collect();
-    let (server, root) = synced(&[&format!("{}/a", folders[DEPTH - 1]), "keep.txt"]);
-    let root = root.path();
-    for folder in &folders {
-        server.fail("DELETE", folder, 423, 3);
-    }
-    let first = listings_to_delete(&server, root, "d");
-    assert!(first <= 4 * DEPTH + 10, "{first}");
-    for _ in 0..2 {
-        assert_eq!(sync_unguarded(&server, root).exit, ExitState::Failed);
-        let log = server.take_log();
-        let listings = log.iter().filter(|l| l.starts_with("PROPFIND")).count();
-        assert!(listings <= 2 * DEPTH + 10, "{listings}");
-    }
-    assert_eq!(sync_unguarded(&server, root).exit, ExitState::Success);
-    assert!(!server.exists("d"));
-    assert_settled(&server, root);
-}
-
 #[test]
 fn what_arrives_after_a_refused_deletion_survives() {
     let (server, root) = synced(&["docs/sub/b", "docs/other/c", "keep.txt"]);
@@ -702,6 +679,34 @@ fn what_arrives_after_a_refused_deletion_survives() {
     assert_eq!(server.read("docs/sub/.h").as_deref(), Some("hidden here"));
     assert!(!server.exists("docs/other"));
     assert_settled(&server, root);
+}
+
+/// An ETag that did not move does not prove that nothing changed further down,
+/// so every folder is walked right before its own deletion.
+#[test]
+fn what_arrives_deep_after_a_refused_deletion_survives_without_new_etags() {
+    for late_file in ["docs/sub/new", "docs/sub/x/y/new", "docs/sub/x/y/.h"] {
+        let (server, root) = synced(&["docs/sub/x/y/b", "keep.txt"]);
+        let root = root.path();
+        server.keep_etags_above();
+        std::fs::remove_dir_all(root.join("docs")).unwrap();
+        server.fail("DELETE", "docs", 423, 1);
+        let server = Arc::new(server);
+        let late = Arc::clone(&server);
+        let sink = OnEvent::new("delete", move || late.write(late_file, "only there"));
+        let mut cfg = config(&server, root);
+        cfg.delete_guard.enabled = false;
+        Engine::new(cfg).run(&sink, &CancelToken::new()).unwrap();
+        assert!(server.take_log().contains(&"DELETE docs".to_string()));
+        for run in 0..4 {
+            assert_eq!(
+                server.read(late_file).as_deref(),
+                Some("only there"),
+                "{late_file}, run {run}"
+            );
+            sync_unguarded(&server, root);
+        }
+    }
 }
 
 /// An older version uploaded the state of a folder configured inside this one,
