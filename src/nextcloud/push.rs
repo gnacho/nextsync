@@ -1536,6 +1536,19 @@ fn host_authority(host: &str, port: u16) -> String {
     }
 }
 
+/// A private main context for tests that may leave a push worker running.
+///
+/// A worker waking a task holds a temporary reference to its context. If the
+/// test drops the last other one meanwhile, the worker destroys the context,
+/// drops a task bound to the test thread and aborts the whole run. One leaked
+/// reference keeps that from happening.
+#[cfg(test)]
+pub(crate) fn test_main_context() -> glib::MainContext {
+    let context = glib::MainContext::new();
+    std::mem::forget(context.clone());
+    context
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1650,7 +1663,7 @@ mod tests {
         let _guard = TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let context = glib::MainContext::new();
+        let context = test_main_context();
         context
             .with_thread_default(|| {
                 let client = NotifyPushClient::new(Provider::OpenCloud, |_| {}, || {}, |_, _| {});
@@ -1682,7 +1695,7 @@ mod tests {
         let _guard = TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let context = glib::MainContext::new();
+        let context = test_main_context();
         context
             .with_thread_default(|| {
                 let (client, states, _notifications) = test_client(Provider::Nextcloud);
@@ -1708,7 +1721,7 @@ mod tests {
         let _guard = TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let context = glib::MainContext::new();
+        let context = test_main_context();
         context
             .with_thread_default(|| {
                 let (client, states, _notifications) = test_client(Provider::Nextcloud);
@@ -1732,7 +1745,7 @@ mod tests {
         let _guard = TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let context = glib::MainContext::new();
+        let context = test_main_context();
         context
             .with_thread_default(|| {
                 let (client, states, _notifications) = test_client(Provider::OpenCloud);
@@ -2367,7 +2380,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let server = FakePushServer::start("websocket", true, false);
-        let context = glib::MainContext::new();
+        let context = test_main_context();
         let (client, states, _notifications) = test_client(Provider::Nextcloud);
         context
             .with_thread_default(|| {
@@ -2407,7 +2420,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         // An unbound port: every attempt fails fast at connect time.
-        let context = glib::MainContext::new();
+        let context = test_main_context();
         let (client, states, _notifications) = test_client(Provider::Nextcloud);
         context
             .with_thread_default(|| {
@@ -2454,7 +2467,7 @@ mod tests {
         let _guard = TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let context = glib::MainContext::new();
+        let context = test_main_context();
         let (client, states, _notifications) = test_client(Provider::Nextcloud);
         context
             .with_thread_default(|| {
@@ -2505,6 +2518,31 @@ mod tests {
             .expect("the test main context is available");
     }
 
+    /// The other thread stands in for a worker in the middle of a wake, which
+    /// is when it holds a reference. Without the leaked one it would destroy
+    /// the task and abort the test run.
+    #[test]
+    fn another_thread_can_let_go_of_a_test_context_last() {
+        let context = test_main_context();
+        let held = context.clone();
+        let client = Rc::new(());
+        let task = Rc::clone(&client);
+        context
+            .with_thread_default(|| {
+                glib::spawn_future_local(async move {
+                    let _task = task;
+                    std::future::pending::<()>().await;
+                });
+                while context.iteration(false) {}
+            })
+            .expect("the test main context is available");
+        drop(context);
+        std::thread::spawn(move || drop(held))
+            .join()
+            .expect("the other thread must not destroy the task");
+        assert_eq!(Rc::strong_count(&client), 2, "the task is still there");
+    }
+
     // ---- catching up after a (re)connect -------------------------------------
 
     /// Run a client against `server_url` until `done` holds (or a deadline),
@@ -2534,7 +2572,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let server = FakePushServer::start("websocket", false, false);
-        glib::MainContext::new()
+        test_main_context()
             .with_thread_default(|| {
                 // The fake server's own hint carries an id, a catch-up does not.
                 let catch_ups = Rc::new(Cell::new(0));
@@ -2579,7 +2617,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let server = FakeSseServer::start(SseBehaviour::Quiet);
-        glib::MainContext::new()
+        test_main_context()
             .with_thread_default(|| {
                 let (client, states, notifications) = test_client(Provider::OpenCloud);
                 pump_client(&client, &server.server_url(), || {
@@ -2605,7 +2643,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let server = FakeSseServer::start(SseBehaviour::Quiet);
-        glib::MainContext::new()
+        test_main_context()
             .with_thread_default(|| {
                 let (client, states, notifications) = test_client(Provider::OpenCloud);
                 client.set_catch_up_interval(Duration::from_secs(1));
@@ -2635,7 +2673,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let server = FakePushServer::start("websocket", false, false);
-        glib::MainContext::new()
+        test_main_context()
             .with_thread_default(|| {
                 let (client, states, notifications) = test_client(Provider::Nextcloud);
                 pump_client(&client, &server.server_url(), || {
@@ -2673,7 +2711,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let server = FakeSseServer::start(SseBehaviour::Quiet);
-        glib::MainContext::new()
+        test_main_context()
             .with_thread_default(|| {
                 let (client, states, notifications) = test_client(Provider::OpenCloud);
                 client.set_catch_up_interval(Duration::from_secs(3));
@@ -2703,7 +2741,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let server = FakeSseServer::start(SseBehaviour::Quiet);
-        glib::MainContext::new()
+        test_main_context()
             .with_thread_default(|| {
                 let (client, states, notifications) = test_client(Provider::OpenCloud);
                 pump_client(&client, &server.server_url(), || {
@@ -2754,7 +2792,7 @@ mod tests {
         };
         let username = std::env::var("NEXTSYNC_PUSH_USER").unwrap_or_default();
         let password = std::env::var("NEXTSYNC_PUSH_PASSWORD").unwrap_or_default();
-        let context = glib::MainContext::new();
+        let context = test_main_context();
         let (client, states, _notifications) = test_client(Provider::Nextcloud);
         context
             .with_thread_default(|| {
