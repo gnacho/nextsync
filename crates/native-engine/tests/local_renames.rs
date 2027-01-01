@@ -422,11 +422,36 @@ fn a_lookalike_that_never_uploads_does_not_hold_a_deletion_for_good() {
 fn unrelated_deletions_do_not_wait_for_a_failed_upload() {
     let (server, root) = synced(&["gone.txt", "keep.txt"]);
     let root = root.path();
-    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    // Created first: some file systems give a new file the inode of the last
+    // one deleted, and then it could be that one, renamed and edited.
     write(root, "new.txt", "something else entirely");
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
     server.fail("PUT", "new.txt", 500, 1);
     sync(&server, root);
-    assert!(!server.exists("gone.txt"));
+    assert_eq!(work(&server), ["PUT new.txt", "DELETE gone.txt"]);
+}
+
+/// Only the file that has the inode of the failed upload waits for it, whether
+/// it was renamed and edited or a new file took the inode of a deleted one:
+/// both look the same here.
+#[test]
+fn a_failed_upload_only_holds_back_the_deletion_with_its_inode() {
+    let (server, root) = synced(&["a.txt", "gone.txt", "keep.txt"]);
+    let root = root.path();
+    rename_and_edit(root, "a.txt", "b.txt");
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    server.fail("PUT", "b.txt", 507, 2);
+    for sent in [
+        vec!["PUT b.txt", "DELETE gone.txt"],
+        vec!["PUT b.txt"],
+        vec!["PUT b.txt", "DELETE a.txt"],
+    ] {
+        assert!(server.exists("a.txt"));
+        sync(&server, root);
+        assert_eq!(work(&server), sent);
+    }
+    assert!(!server.exists("a.txt"));
+    assert_settled(&server, root);
 }
 
 #[test]
