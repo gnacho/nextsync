@@ -1655,14 +1655,6 @@ msgstr "No se pudo guardar la contraseña de la cuenta."
 msgid "Remote folder (optional, default /)"
 msgstr "Carpeta remota (opcional, por defecto /)"
 
-#: src/nextsync/ui/setup.py:353
-msgid "This local folder is already added."
-msgstr "Esta carpeta local ya está añadida."
-
-#: src/storage/config.rs
-msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
-msgstr "Esta carpeta local ya está configurada. Quítala primero para sincronizarla con otra carpeta remota."
-
 #: src/core/scheduler.rs
 msgid "This local folder is configured twice. Remove one of them."
 msgstr "Esta carpeta local está configurada dos veces. Quita una de ellas."
@@ -2886,3 +2878,11 @@ msgstr "No se pueden supervisar los cambios en {folder}: {reason}"
 #: src/core/account_runtime.rs
 msgid "Change monitoring was interrupted for {folder}: {reason}"
 msgstr "Se interrumpió la supervisión de cambios en {folder}: {reason}"
+
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
+msgstr "{folder} y {other} son la misma carpeta local, o una contiene a la otra. Elige carpetas separadas."
+
+#: src/ui/main_window.rs
+msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
+msgstr "Esta carpeta no se puede mover a la papelera porque comparte archivos con {folder}, que también se sincroniza."

@@ -22,8 +22,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::core::sync_permit::canonical_sync_root;
+use crate::core::sync_permit::{canonical_sync_root, paths_overlap};
 use crate::nextcloud::provider::Provider;
+use crate::util::i18n::t;
 
 /// Current configuration schema version.
 pub const SCHEMA_VERSION: u32 = 7;
@@ -54,7 +55,10 @@ const DROP_SAFETY_KEYS: [&str; 5] = [
 /// An error raised while validating or persisting configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
+    /// The English text, and the key into the catalogs. It may have
+    /// placeholders, which `values` fill in.
     pub message: String,
+    values: Vec<(&'static str, String)>,
 }
 
 impl ConfigError {
@@ -63,13 +67,35 @@ impl ConfigError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            values: Vec::new(),
         }
+    }
+
+    /// Same, for a message with placeholders.
+    fn with_values(message: &str, values: Vec<(&'static str, String)>) -> Self {
+        Self {
+            message: message.to_string(),
+            values,
+        }
+    }
+
+    /// The message in the user's language.
+    pub fn localized(&self) -> String {
+        self.fill(t(&self.message))
+    }
+
+    fn fill(&self, template: &str) -> String {
+        self.values
+            .iter()
+            .fold(template.to_string(), |text, (placeholder, value)| {
+                text.replacen(placeholder, value, 1)
+            })
     }
 }
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.message)
+        f.write_str(&self.fill(&self.message))
     }
 }
 
@@ -736,7 +762,7 @@ impl ConfigStore {
         }
         let mut taken = config.accounts.clone();
         for folder in &validated.folders {
-            check_local_root_free(&taken, &folder.local_root)?;
+            require_separate(local_roots(&taken), &folder.local_root)?;
             taken.push(AccountConfig {
                 folders: vec![folder.clone()],
                 ..AccountConfig::default()
@@ -751,9 +777,17 @@ impl ConfigStore {
         Ok(id)
     }
 
-    /// Fail when a folder of any account already synchronizes `local_root`.
+    /// Fail when a folder of any account is `local_root`, is inside it or
+    /// contains it.
     pub fn check_local_root_free(&self, local_root: &str) -> Result<(), ConfigError> {
-        check_local_root_free(&self.load()?.accounts, local_root)
+        require_separate(local_roots(&self.load()?.accounts), local_root)
+    }
+
+    /// The configured folder, in any account, that shares files with
+    /// `local_root`.
+    pub fn folder_overlapping(&self, local_root: &str) -> Result<Option<String>, ConfigError> {
+        let accounts = self.load()?.accounts;
+        Ok(overlapping(local_roots(&accounts), local_root).map(str::to_string))
     }
 
     /// Whether several folders synchronize `local_root`. Settings written
@@ -830,7 +864,7 @@ impl ConfigStore {
         }
         let local_root = root.to_string_lossy().into_owned();
         let remote_path = normalize_remote_path(&folder.remote_path)?;
-        check_local_root_free(&config.accounts, &local_root)?;
+        require_separate(local_roots(&config.accounts), &local_root)?;
         set_aside_unidentified_journal(&local_root)?;
         let account = &mut config.accounts[index];
         let id = folder_fingerprint(
@@ -910,16 +944,57 @@ impl ConfigStore {
     }
 }
 
+/// Every configured local folder, in any account.
+pub fn local_roots(accounts: &[AccountConfig]) -> impl Iterator<Item = &str> {
+    accounts
+        .iter()
+        .flat_map(|account| &account.folders)
+        .map(|folder| folder.local_root.as_str())
+}
+
+/// The first of `roots` that is `local_root`, is inside it or contains it.
+/// Symlinks and trailing slashes do not make it another folder.
+pub fn overlapping<'a>(
+    roots: impl IntoIterator<Item = &'a str>,
+    local_root: &str,
+) -> Option<&'a str> {
+    let wanted = canonical_sync_root(Path::new(local_root));
+    roots
+        .into_iter()
+        .find(|root| paths_overlap(&canonical_sync_root(Path::new(root)), &wanted))
+}
+
 /// Two pairs on one local folder would share its journal, and each would read
-/// the other's files as deleted (issue #371). Symlinks and trailing slashes do
-/// not make it another folder.
-fn check_local_root_free(accounts: &[AccountConfig], local_root: &str) -> Result<(), ConfigError> {
-    if folders_on(accounts, local_root) > 0 {
-        return Err(ConfigError::new(
-            "This local folder is already configured. Remove it first to synchronize it with another remote folder.",
-        ));
+/// the other's files as deleted (issue #371). One inside the other sends the
+/// same files to two places (issue #428).
+pub fn require_separate<'a>(
+    roots: impl IntoIterator<Item = &'a str>,
+    local_root: &str,
+) -> Result<(), ConfigError> {
+    match overlapping(roots, local_root) {
+        Some(other) => Err(overlap_error(local_root, other)),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+fn overlap_error(local_root: &str, other: &str) -> ConfigError {
+    ConfigError::with_values(
+        "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.",
+        vec![
+            ("{folder}", local_root.to_string()),
+            ("{other}", other.to_string()),
+        ],
+    )
+}
+
+/// The first two configured folders that overlap. Settings written before this
+/// was checked may have them: they keep working, and the user is told.
+pub fn first_overlap(accounts: &[AccountConfig]) -> Option<ConfigError> {
+    let roots: Vec<&str> = local_roots(accounts).collect();
+    roots
+        .iter()
+        .enumerate()
+        .find_map(|(index, root)| require_separate(roots[..index].iter().copied(), root).err())
 }
 
 /// How many configured folders, in any account, synchronize `local_root`.
@@ -1135,9 +1210,7 @@ fn validate_account(raw: &Value) -> Result<AccountConfig, ConfigError> {
     {
         let folder = validate_folder(&server_url, &login_name, folder)?;
         if !seen.insert(folder.id.clone()) {
-            return Err(ConfigError::new(
-                "The same local folder and remote path are configured more than once.",
-            ));
+            return Err(overlap_error(&folder.local_root, &folder.local_root));
         }
         folders.push(folder);
     }
@@ -1757,7 +1830,7 @@ mod tests {
             }]
         });
         let err = validate_config(cfg).unwrap_err();
-        assert!(err.message.contains("configured more than once"));
+        assert!(err.message.contains("are the same local folder"));
     }
 
     #[test]
@@ -2477,7 +2550,7 @@ mod tests {
         let err = store
             .add_folder(&account_id, &folder_fixture("/tmp/NextCloud", ""))
             .unwrap_err();
-        assert!(err.message.contains("already configured"));
+        assert!(err.message.contains("are the same local folder"));
 
         assert!(store.remove_folder(&account_id, &second_id).unwrap());
         assert_eq!(
@@ -2615,7 +2688,7 @@ mod tests {
                 let error = store
                     .add_folder(account, &folder_fixture(spelling, "/B"))
                     .expect_err(spelling);
-                assert!(error.message.contains("already configured"));
+                assert!(error.to_string().contains(root));
             }
         }
         let mut carol = account_fixture("https://cloud.example.com", "carol");
@@ -2628,6 +2701,96 @@ mod tests {
         ];
         assert!(store.add_account(&carol).is_err());
         assert_eq!(store.load().unwrap().accounts.len(), 2);
+    }
+
+    #[test]
+    fn a_folder_inside_or_around_another_is_refused_by_name() {
+        let dir = tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("Docs");
+        std::fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink(&root, base.join("link")).unwrap();
+        let root = root.to_str().unwrap();
+        let store = ConfigStore::with_path(base.join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let bob = store
+            .add_account(&account_fixture("https://cloud.example.com", "bob"))
+            .unwrap();
+        store
+            .add_folder(&alice, &folder_fixture(root, "/A"))
+            .unwrap();
+
+        // None of them exists, except the one around.
+        let inside = format!("{root}/work/new");
+        let linked = base.join("link/new").to_string_lossy().into_owned();
+        let around = base.to_string_lossy().into_owned();
+        for account in [&alice, &bob] {
+            for other in [&inside, &linked, &around] {
+                let error = store
+                    .add_folder(account, &folder_fixture(other, "/B"))
+                    .expect_err(other)
+                    .to_string();
+                assert!(
+                    error.contains(other.as_str()) && error.contains(root),
+                    "{error}"
+                );
+                assert!(store.check_local_root_free(other).is_err());
+            }
+        }
+        let mut carol = account_fixture("https://cloud.example.com", "carol");
+        carol.folders = vec![folder_fixture(&inside, "/C")];
+        assert!(store.add_account(&carol).is_err());
+
+        // A name that only starts the same is another folder.
+        store
+            .add_folder(&bob, &folder_fixture(&format!("{root}-2"), "/B"))
+            .unwrap();
+    }
+
+    #[test]
+    fn settings_with_overlapping_folders_still_load_and_are_reported() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let mut alice = account_fixture("https://cloud.example.com", "alice");
+        alice.folders = vec![
+            folder_fixture("/data/nc", "/"),
+            folder_fixture("/data/other", "/Other"),
+            folder_fixture("/data/nc/work", "/Work"),
+        ];
+        store
+            .save(&Config {
+                accounts: vec![alice],
+                ..Config::default()
+            })
+            .unwrap();
+
+        let config = store.load().unwrap();
+        assert_eq!(config.accounts[0].folders.len(), 3);
+        // Only an equal folder stops a sync.
+        assert!(!store.is_configured_twice("/data/nc").unwrap());
+        assert!(!store.is_configured_twice("/data/nc/work").unwrap());
+        let overlap = first_overlap(&config.accounts).unwrap().to_string();
+        assert!(overlap.starts_with("/data/nc/work and /data/nc are"));
+        // And it does not get in the way of other changes.
+        let id = config.accounts[0].id.clone();
+        store
+            .add_folder(&id, &folder_fixture("/data/third", "/Third"))
+            .unwrap();
+        let folder = config.accounts[0].folders[2].id.clone();
+        assert!(store.remove_folder(&id, &folder).unwrap());
+        assert!(first_overlap(&store.load().unwrap().accounts).is_none());
+    }
+
+    #[test]
+    fn an_error_that_names_folders_is_translated() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::Spanish);
+        let error = require_separate(["/data/nc"], "/data/nc/work").unwrap_err();
+        let localized = error.localized();
+        crate::util::i18n::reset_locale();
+        assert!(localized.contains("/data/nc/work") && localized.contains("/data/nc "));
+        assert_ne!(localized, error.to_string());
     }
 
     #[test]

@@ -1511,14 +1511,6 @@ msgstr "Nie można zapisać hasła konta."
 msgid "Remote folder (optional, default /)"
 msgstr "Folder zdalny (opcjonalny, domyślnie /)"
 
-#: src/nextsync/ui/setup.py:353
-msgid "This local folder is already added."
-msgstr "Ten folder lokalny jest już dodany."
-
-#: src/storage/config.rs
-msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
-msgstr "Ten folder lokalny jest już skonfigurowany. Usuń go najpierw, aby zsynchronizować go z innym folderem zdalnym."
-
 #: src/core/scheduler.rs
 msgid "This local folder is configured twice. Remove one of them."
 msgstr "Ten folder lokalny jest skonfigurowany dwukrotnie. Usuń jeden z nich."
@@ -2723,3 +2715,11 @@ msgstr "Nie można monitorować zmian w {folder}: {reason}"
 #: src/core/account_runtime.rs
 msgid "Change monitoring was interrupted for {folder}: {reason}"
 msgstr "Monitorowanie zmian zostało przerwane dla {folder}: {reason}"
+
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
+msgstr "{folder} i {other} to ten sam folder lokalny lub jeden zawiera drugi. Wybierz oddzielne foldery."
+
+#: src/ui/main_window.rs
+msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
+msgstr "Tego folderu nie można przenieść do kosza, ponieważ pokrywa się z {folder}, który też jest synchronizowany."

@@ -1511,14 +1511,6 @@ msgstr "Det gick inte att spara kontots lösenord."
 msgid "Remote folder (optional, default /)"
 msgstr "Fjärrmapp (valfri, standard /)"
 
-#: src/nextsync/ui/setup.py:353
-msgid "This local folder is already added."
-msgstr "Den här lokala mappen är redan tillagd."
-
-#: src/storage/config.rs
-msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
-msgstr "Den här lokala mappen är redan konfigurerad. Ta bort den först för att synkronisera den med en annan fjärrmapp."
-
 #: src/core/scheduler.rs
 msgid "This local folder is configured twice. Remove one of them."
 msgstr "Den här lokala mappen är konfigurerad två gånger. Ta bort en av dem."
@@ -2723,3 +2715,11 @@ msgstr "Det går inte att övervaka ändringar i {folder}: {reason}"
 #: src/core/account_runtime.rs
 msgid "Change monitoring was interrupted for {folder}: {reason}"
 msgstr "Ändringsövervakningen avbröts för {folder}: {reason}"
+
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
+msgstr "{folder} och {other} är samma lokala mapp, eller så innehåller den ena den andra. Välj separata mappar."
+
+#: src/ui/main_window.rs
+msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
+msgstr "Den här mappen kan inte flyttas till papperskorgen eftersom den överlappar {folder}, som också synkroniseras."

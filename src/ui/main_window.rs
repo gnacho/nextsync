@@ -20,7 +20,7 @@ use libadwaita::prelude::*;
 use crate::core::account_runtime::{AccountManager, AccountRuntime};
 use crate::nextcloud::provider::Provider;
 use crate::state::{AppState, StateSnapshot};
-use crate::storage::config::{Config, ConfigStore};
+use crate::storage::config::{first_overlap, overlapping, Config, ConfigStore};
 use crate::ui::about;
 use crate::ui::folder_status::{pair_folder_runtimes, FolderRowCallbacks, FolderStatusRow};
 use crate::ui::settings::{
@@ -100,6 +100,86 @@ pub fn folder_removal_for_response(response: &str) -> Option<FolderRemoval> {
         "trash" => Some(FolderRemoval::Trash),
         _ => None,
     }
+}
+
+/// Why a removed folder stayed where it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TrashError {
+    /// Another configured folder is the same one, is inside it or contains it.
+    Shared(String),
+    Failed(String),
+}
+
+impl TrashError {
+    fn message(&self) -> String {
+        match self {
+            Self::Shared(other) => shared_folder_message(other),
+            Self::Failed(_) => t("The folder could not be moved to the trash.").to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for TrashError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Shared(other) => write!(f, "it overlaps {other}, which is also synchronized"),
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+fn shared_folder_message(other: &str) -> String {
+    t("This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized.")
+        .replacen("{folder}", other, 1)
+}
+
+/// Trash a folder that is no longer configured, unless one that still is
+/// shares files with it. The settings are read again here: they may have
+/// changed since the dialog was opened (issue #428).
+fn trash_removed_folder(
+    store: &ConfigStore,
+    local_root: &str,
+    trash: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), TrashError> {
+    match store.folder_overlapping(local_root) {
+        Ok(None) => trash(local_root).map_err(TrashError::Failed),
+        Ok(Some(other)) => Err(TrashError::Shared(other)),
+        Err(error) => Err(TrashError::Failed(error.to_string())),
+    }
+}
+
+/// Ask what to do with a folder that is leaving the app (issue #37): "keep"
+/// only unconfigures it, "trash" also trashes the local folder. The trash is
+/// not offered when `shared_with`, another configured folder, has files in it.
+fn folder_removal_dialog(shared_with: Option<&str>) -> libadwaita::AlertDialog {
+    let Some(other) = shared_with else {
+        let dialog = libadwaita::AlertDialog::new(
+            Some(t("Move folder to trash?")),
+            Some(t(
+                "Remove the synchronization and move the local folder to the \
+                 trash, or keep the folder on disk without synchronizing it.",
+            )),
+        );
+        dialog.add_response("keep", t("Keep Folder"));
+        dialog.add_response("trash", t("Move Folder to Trash"));
+        dialog.set_response_appearance("trash", libadwaita::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("keep"));
+        dialog.set_response_appearance("keep", libadwaita::ResponseAppearance::Suggested);
+        return dialog;
+    };
+    let dialog = libadwaita::AlertDialog::new(
+        Some(t("Remove this folder from synchronization?")),
+        Some(&format!(
+            "{}\n\n{}",
+            t("The local folder and all files inside it will remain untouched."),
+            shared_folder_message(other)
+        )),
+    );
+    dialog.add_response("cancel", t("Cancel"));
+    dialog.add_response("keep", t("Remove synchronization"));
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog
 }
 
 /// Shared holder for the Settings header-button handler, installed after the
@@ -602,6 +682,9 @@ pub struct MainWindow {
     accounts_list: gtk4::ListBox,
     content_stack: gtk4::Stack,
     toast_overlay: libadwaita::ToastOverlay,
+    /// Says that two configured folders overlap. New ones are refused, but
+    /// older settings may have them.
+    overlap_banner: libadwaita::Banner,
     account_rows: std::collections::HashMap<String, gtk4::ListBoxRow>,
     /// Sidebar avatar widgets by account id, for avatar repaints (issue
     /// #50); rebuilt together with the rows.
@@ -731,6 +814,9 @@ impl MainWindow {
         header.pack_end(&hamburger);
 
         toolbar.add_top_bar(&header);
+        let overlap_banner = libadwaita::Banner::new("");
+        overlap_banner.set_use_markup(false);
+        toolbar.add_top_bar(&overlap_banner);
 
         let toast_overlay = libadwaita::ToastOverlay::new();
 
@@ -843,6 +929,7 @@ impl MainWindow {
             accounts_list,
             content_stack,
             toast_overlay,
+            overlap_banner,
             account_rows: std::collections::HashMap::new(),
             avatar_widgets: std::collections::HashMap::new(),
             account_view: None,
@@ -865,6 +952,7 @@ impl MainWindow {
             // Replaced after construction via `install_settings_handler`.
         }));
         main.refresh_sidebar();
+        main.refresh_overlap_banner();
         main.present_account(None);
         main
     }
@@ -1290,7 +1378,7 @@ impl MainWindow {
         });
         let overlay = self.toast_overlay.clone();
         let on_error = Rc::new(move |message: String| {
-            overlay.add_toast(libadwaita::Toast::new(&message));
+            overlay.add_toast(crate::ui::plain_toast(&message));
         });
         present_active_add_folder_dialog(self.active_account_id.as_deref(), |account_id| {
             present_add_folder_dialog(
@@ -1327,8 +1415,17 @@ impl MainWindow {
         self.account_manager.apply_guard_config(&self.config);
         self.account_manager.configuration_changed();
         self.refresh_sidebar();
+        self.refresh_overlap_banner();
         let account_id = self.active_account_id.clone();
         self.present_account(account_id.as_deref());
+    }
+
+    fn refresh_overlap_banner(&self) {
+        let overlap = first_overlap(&self.config.accounts);
+        if let Some(error) = &overlap {
+            self.overlap_banner.set_title(&error.localized());
+        }
+        self.overlap_banner.set_revealed(overlap.is_some());
     }
 
     /// Reconcile the active account runtimes with the current configuration.
@@ -2036,22 +2133,21 @@ impl MainWindow {
                     // Issue #37: confirm before removing. "Keep Folder"
                     // only unconfigures (the previous behavior); "Move
                     // Folder to Trash" also trashes the local folder.
-                    let dialog = libadwaita::AlertDialog::new(
-                        Some(t("Move folder to trash?")),
-                        Some(t(
-                            "Remove the synchronization and move the local folder to the \
-                             trash, or keep the folder on disk without synchronizing it.",
-                        )),
-                    );
-                    dialog.add_response("keep", t("Keep Folder"));
-                    dialog.add_response("trash", t("Move Folder to Trash"));
-                    dialog.set_response_appearance(
-                        "trash",
-                        libadwaita::ResponseAppearance::Destructive,
-                    );
-                    dialog.set_default_response(Some("keep"));
-                    dialog
-                        .set_response_appearance("keep", libadwaita::ResponseAppearance::Suggested);
+                    let shared_with = local_root.as_deref().and_then(|local_root| {
+                        let others = main
+                            .config
+                            .accounts
+                            .iter()
+                            .flat_map(|account| {
+                                account.folders.iter().map(move |folder| (account, folder))
+                            })
+                            .filter(|(account, folder)| {
+                                account.id != account_id || folder.id != folder_id
+                            })
+                            .map(|(_, folder)| folder.local_root.as_str());
+                        overlapping(others, local_root)
+                    });
+                    let dialog = folder_removal_dialog(shared_with);
                     let store = store.clone();
                     let weak = weak.clone();
                     let overlay = overlay.clone();
@@ -2064,7 +2160,15 @@ impl MainWindow {
                         };
                         // The configuration changes identically for both
                         // answers; only the folder's fate differs.
-                        let _ = store.remove_folder(&account_id, &folder_id);
+                        if let Err(error) = store.remove_folder(&account_id, &folder_id) {
+                            logger.append(&format!("folder removal: {error}"));
+                            overlay.add_toast(crate::ui::plain_toast(&format!(
+                                "{}: {}",
+                                t("Could not remove the folder"),
+                                error.localized()
+                            )));
+                            return;
+                        }
                         if let Some(main) = weak.upgrade() {
                             main.borrow_mut().refresh_after_config_change();
                         }
@@ -2084,9 +2188,13 @@ impl MainWindow {
                             // a toast plus a log line (the removal itself
                             // already succeeded).
                             let local_root_for_trash = local_root.clone();
+                            let store = store.clone();
                             let handle = gio::spawn_blocking(move || {
-                                gio::File::for_path(&local_root_for_trash)
-                                    .trash(None::<&gio::Cancellable>)
+                                trash_removed_folder(&store, &local_root_for_trash, |folder| {
+                                    gio::File::for_path(folder)
+                                        .trash(None::<&gio::Cancellable>)
+                                        .map_err(|error| error.to_string())
+                                })
                             });
                             let local_root = local_root.clone();
                             let logger = logger.clone();
@@ -2098,9 +2206,7 @@ impl MainWindow {
                                          {error}",
                                         local_root
                                     ));
-                                    overlay.add_toast(libadwaita::Toast::new(t(
-                                        "The folder could not be moved to the trash.",
-                                    )));
+                                    overlay.add_toast(crate::ui::plain_toast(&error.message()));
                                 }
                             });
                         }
@@ -2470,6 +2576,106 @@ mod tests {
         );
         assert_eq!(folder_removal_for_response("other"), None);
         assert_eq!(folder_removal_for_response(""), None);
+    }
+
+    #[test]
+    fn the_trash_is_not_offered_for_a_folder_shared_with_another() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dialog = folder_removal_dialog(None);
+            assert!(dialog.has_response("keep") && dialog.has_response("trash"));
+
+            let dialog = folder_removal_dialog(Some("/data/nc & co/work"));
+            assert!(dialog.has_response("keep") && !dialog.has_response("trash"));
+            assert!(dialog.body().contains("/data/nc & co/work"));
+            reset_locale();
+        });
+    }
+
+    /// The settings decide at the moment of trashing, not the dialog.
+    #[test]
+    fn a_folder_shared_with_another_is_not_trashed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let mut account = window_account();
+        account.folders = vec![crate::storage::config::FolderConfig {
+            id: String::new(),
+            local_root: "/data/nc/work".to_string(),
+            remote_path: "/Work".to_string(),
+            space_id: None,
+            size_confirmed: false,
+        }];
+        store.add_account(&account).unwrap();
+        let trashed = Cell::new(0);
+        let trash = |_: &str| {
+            trashed.set(trashed.get() + 1);
+            Ok(())
+        };
+
+        for shared in ["/data/nc", "/data/nc/work", "/data/nc/work/deep"] {
+            assert_eq!(
+                trash_removed_folder(&store, shared, trash),
+                Err(TrashError::Shared("/data/nc/work".to_string()))
+            );
+        }
+        assert_eq!(trashed.get(), 0);
+        trash_removed_folder(&store, "/data/nc/other", trash).unwrap();
+        assert_eq!(trashed.get(), 1);
+
+        std::fs::write(store.path(), "{").unwrap();
+        assert!(trash_removed_folder(&store, "/data/nc/other", trash).is_err());
+        assert_eq!(trashed.get(), 1);
+    }
+
+    #[test]
+    fn overlapping_folders_of_older_settings_show_a_banner() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let mut account = window_account();
+            account.folders = ["/data/nc", "/data/nc/work"]
+                .map(|local_root| crate::storage::config::FolderConfig {
+                    id: String::new(),
+                    local_root: local_root.to_string(),
+                    remote_path: "/".to_string(),
+                    space_id: None,
+                    size_confirmed: false,
+                })
+                .to_vec();
+            store
+                .save(&Config {
+                    accounts: vec![account],
+                    ..Config::default()
+                })
+                .unwrap();
+            let config = store.load().unwrap();
+            let (account_id, folder_id) = (
+                config.accounts[0].id.clone(),
+                config.accounts[0].folders[1].id.clone(),
+            );
+            let app = libadwaita::Application::builder()
+                .application_id("io.github.gnacho.nextsync")
+                .build();
+            let mut manager = AccountManager::new(Rc::new(RefCell::new(
+                crate::core::debounce::FakeTimeoutSource::default(),
+            )));
+            manager.start(&config);
+            let mut window = MainWindow::new(
+                &app,
+                config,
+                store.clone(),
+                manager,
+                crate::core::log::LogBuffer::new(),
+                None,
+                Weak::new(),
+            );
+            assert!(window.overlap_banner.is_revealed());
+            assert!(window.overlap_banner.title().contains("/data/nc/work"));
+
+            store.remove_folder(&account_id, &folder_id).unwrap();
+            window.refresh_after_config_change();
+            assert!(!window.overlap_banner.is_revealed());
+        });
     }
 
     /// The real GIO trash round-trip for removed folders (issue #37). Like

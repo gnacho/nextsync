@@ -1662,14 +1662,6 @@ msgstr "Não foi possível armazenar a senha da conta."
 msgid "Remote folder (optional, default /)"
 msgstr "Pasta remota (opcional, padrão /)"
 
-#: src/nextsync/ui/setup.py:353
-msgid "This local folder is already added."
-msgstr "Esta pasta local já foi adicionada."
-
-#: src/storage/config.rs
-msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
-msgstr "Esta pasta local já está configurada. Remova-a primeiro para sincronizá-la com outra pasta remota."
-
 #: src/core/scheduler.rs
 msgid "This local folder is configured twice. Remove one of them."
 msgstr "Esta pasta local está configurada duas vezes. Remova uma delas."
@@ -2894,3 +2886,11 @@ msgstr "Não é possível monitorar alterações em {folder}: {reason}"
 #: src/core/account_runtime.rs
 msgid "Change monitoring was interrupted for {folder}: {reason}"
 msgstr "O monitoramento de alterações foi interrompido para {folder}: {reason}"
+
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
+msgstr "{folder} e {other} são a mesma pasta local, ou uma contém a outra. Escolha pastas separadas."
+
+#: src/ui/main_window.rs
+msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
+msgstr "Esta pasta não pode ser movida para a lixeira porque se sobrepõe a {folder}, que também é sincronizada."

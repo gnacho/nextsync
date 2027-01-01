@@ -1800,7 +1800,7 @@ pub fn present_add_folder_dialog(
                 );
             }
             Err(error) => {
-                let message = t(&error.to_string()).to_string();
+                let message = error.localized();
                 on_error_for_response(message.clone());
                 // Re-open with the typed values and an inline error so the user
                 // can correct them without losing what was entered.
@@ -1932,7 +1932,7 @@ fn review_then_add_folder(
                 ) {
                     Ok(_) => on_folder_added(),
                     Err(error) => {
-                        let message = t(&error.to_string()).to_string();
+                        let message = error.localized();
                         on_error(message.clone());
                         present_add_folder_dialog(
                             store.clone(),
@@ -3023,7 +3023,7 @@ mod tests {
         };
         store.add_folder(&account_id, &folder).unwrap();
         let error = store.add_folder(&account_id, &folder).unwrap_err();
-        assert!(error.message.contains("already configured"));
+        assert!(error.to_string().contains("/tmp/nsync-settings-b"));
     }
 
     // ---- i18n --------------------------------------------------------------

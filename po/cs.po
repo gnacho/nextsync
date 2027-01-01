@@ -1511,14 +1511,6 @@ msgstr "Heslo účtu se nepodařilo uložit."
 msgid "Remote folder (optional, default /)"
 msgstr "Vzdálená složka (volitelná, výchozí /)"
 
-#: src/nextsync/ui/setup.py:353
-msgid "This local folder is already added."
-msgstr "Tato místní složka je již přidána."
-
-#: src/storage/config.rs
-msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
-msgstr "Tato místní složka je již nastavena. Nejprve ji odeberte, chcete-li ji synchronizovat s jinou vzdálenou složkou."
-
 #: src/core/scheduler.rs
 msgid "This local folder is configured twice. Remove one of them."
 msgstr "Tato místní složka je nastavena dvakrát. Odeberte jednu z nich."
@@ -2723,3 +2715,11 @@ msgstr "Nelze sledovat změny ve složce {folder}: {reason}"
 #: src/core/account_runtime.rs
 msgid "Change monitoring was interrupted for {folder}: {reason}"
 msgstr "Sledování změn ve složce {folder} bylo přerušeno: {reason}"
+
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
+msgstr "{folder} a {other} jsou stejná místní složka, nebo jedna obsahuje druhou. Vyberte oddělené složky."
+
+#: src/ui/main_window.rs
+msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
+msgstr "Tuto složku nelze přesunout do koše, protože se překrývá se složkou {folder}, která se také synchronizuje."

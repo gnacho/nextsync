@@ -1736,16 +1736,6 @@ msgstr "Не удалось сохранить пароль учётной за�
 msgid "Remote folder (optional, default /)"
 msgstr "Удалённая папка (необязательно, по умолчанию /)"
 
-#: src/nextsync/ui/setup.py:353
-msgid "This local folder is already added."
-msgstr "Эта локальная папка уже добавлена."
-
-#: src/storage/config.rs
-msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
-msgstr ""
-"Эта локальная папка уже настроена. Сначала удалите её, чтобы "
-"синхронизировать с другой удалённой папкой."
-
 #: src/core/scheduler.rs
 msgid "This local folder is configured twice. Remove one of them."
 msgstr "Эта локальная папка настроена дважды. Удалите одну из них."
@@ -3018,3 +3008,11 @@ msgstr "Не удаётся отслеживать изменения в пап�
 #: src/core/account_runtime.rs
 msgid "Change monitoring was interrupted for {folder}: {reason}"
 msgstr "Мониторинг изменений в папке {folder} прерван: {reason}"
+
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
+msgstr "{folder} и {other}: это одна и та же локальная папка, или одна содержит другую. Выберите отдельные папки."
+
+#: src/ui/main_window.rs
+msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
+msgstr "Эту папку нельзя переместить в корзину: она пересекается с {folder}, которая тоже синхронизируется."

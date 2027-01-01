@@ -1511,14 +1511,6 @@ msgstr "Kan het wachtwoord van het account niet opslaan."
 msgid "Remote folder (optional, default /)"
 msgstr "Externe map (optioneel, standaard /)"
 
-#: src/nextsync/ui/setup.py:353
-msgid "This local folder is already added."
-msgstr "Deze lokale map is al toegevoegd."
-
-#: src/storage/config.rs
-msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
-msgstr "Deze lokale map is al geconfigureerd. Verwijder deze eerst om hem met een andere externe map te synchroniseren."
-
 #: src/core/scheduler.rs
 msgid "This local folder is configured twice. Remove one of them."
 msgstr "Deze lokale map is twee keer geconfigureerd. Verwijder er een."
@@ -2723,3 +2715,11 @@ msgstr "Kan wijzigingen in {folder} niet volgen: {reason}"
 #: src/core/account_runtime.rs
 msgid "Change monitoring was interrupted for {folder}: {reason}"
 msgstr "Het volgen van wijzigingen is onderbroken voor {folder}: {reason}"
+
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
+msgstr "{folder} en {other} zijn dezelfde lokale map, of de ene bevat de andere. Kies afzonderlijke mappen."
+
+#: src/ui/main_window.rs
+msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
+msgstr "Deze map kan niet naar de prullenbak worden verplaatst, omdat deze overlapt met {folder}, die ook wordt gesynchroniseerd."

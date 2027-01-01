@@ -1584,14 +1584,6 @@ msgstr "无法保存账户密码。"
 msgid "Remote folder (optional, default /)"
 msgstr "远程文件夹（可选，默认 /）"
 
-#: src/nextsync/ui/setup.py:353
-msgid "This local folder is already added."
-msgstr "此本地文件夹已添加。"
-
-#: src/storage/config.rs
-msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
-msgstr "此本地文件夹已配置。请先移除它，再将其与另一个远程文件夹同步。"
-
 #: src/core/scheduler.rs
 msgid "This local folder is configured twice. Remove one of them."
 msgstr "此本地文件夹被配置了两次。请移除其中一个。"
@@ -2805,3 +2797,11 @@ msgstr "无法监视 {folder} 中的更改：{reason}"
 #: src/core/account_runtime.rs
 msgid "Change monitoring was interrupted for {folder}: {reason}"
 msgstr "对 {folder} 的更改监视已中断：{reason}"
+
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
+msgstr "{folder} 和 {other} 是同一个本地文件夹，或者其中一个包含另一个。请选择互相独立的文件夹。"
+
+#: src/ui/main_window.rs
+msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
+msgstr "无法将此文件夹移到回收站，因为它与同样在同步的 {folder} 重叠。"

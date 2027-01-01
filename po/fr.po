@@ -1764,16 +1764,6 @@ msgstr "Impossible d'enregistrer le mot de passe du compte."
 msgid "Remote folder (optional, default /)"
 msgstr "Dossier distant (facultatif, par défaut /)"
 
-#: src/nextsync/ui/setup.py:353
-msgid "This local folder is already added."
-msgstr "Ce dossier local est déjà ajouté."
-
-#: src/storage/config.rs
-msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
-msgstr ""
-"Ce dossier local est déjà configuré. Supprimez-le d'abord pour le synchroniser"
-" avec un autre dossier distant."
-
 #: src/core/scheduler.rs
 msgid "This local folder is configured twice. Remove one of them."
 msgstr "Ce dossier local est configuré deux fois. Supprimez l'un des deux."
@@ -3064,3 +3054,11 @@ msgstr "Impossible de surveiller les modifications dans {folder} : {reason}"
 #: src/core/account_runtime.rs
 msgid "Change monitoring was interrupted for {folder}: {reason}"
 msgstr "La surveillance des modifications a été interrompue pour {folder} : {reason}"
+
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
+msgstr "{folder} et {other} sont le même dossier local, ou l'un contient l'autre. Choisissez des dossiers distincts."
+
+#: src/ui/main_window.rs
+msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
+msgstr "Ce dossier ne peut pas être mis à la corbeille, car il chevauche {folder}, qui est également synchronisé."
