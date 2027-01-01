@@ -6,6 +6,9 @@
 //! resolution actions ([`keep`]). It never runs `nextcloudcmd`; it only scans
 //! the synchronized folder.
 //!
+//! Copies made by the official client (`<name> (conflicted copy [<user>]
+//! <date>)<ext>`) are listed too.
+//!
 //! The working file keeps the server version and the conflicted copy holds the
 //! local one. Whatever a resolution discards goes to the trash.
 //!
@@ -44,6 +47,8 @@ use crate::storage::config::expanduser;
 /// The literal marker the engine inserts before the conflict timestamp,
 /// matched case-insensitively (like the Python `re.IGNORECASE`).
 const CONFLICT_MARKER: &str = " (Nextcloud conflicted copy ";
+/// The one of the official desktop client, optionally followed by a user name.
+const CLIENT_MARKER: &str = " (conflicted copy ";
 
 /// The parse result of one conflicted-copy name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,7 +110,7 @@ pub fn parse_conflict_name(name: &str) -> Option<ConflictNameParts> {
         let after = &name[marker_start + CONFLICT_MARKER.len()..];
         if let Some((date, rest)) = parse_date(after) {
             if let Some(rest) = rest.strip_prefix(')') {
-                let (extension, tail) = parse_extension(rest);
+                let (extension, tail) = parse_extension(skip_number(rest));
                 if tail.is_empty() {
                     return Some(ConflictNameParts {
                         stem: stem.to_string(),
@@ -117,7 +122,51 @@ pub fn parse_conflict_name(name: &str) -> Option<ConflictNameParts> {
         }
         from = marker_start + 1;
     }
+    parse_client_name(name)
+}
+
+/// `<stem> (conflicted copy [<user> ]YYYY-MM-DD HHMMSS)<extension>`.
+fn parse_client_name(name: &str) -> Option<ConflictNameParts> {
+    let lower = name.to_ascii_lowercase();
+    for (marker_start, marker) in lower.match_indices(CLIENT_MARKER) {
+        let after = &name[marker_start + marker.len()..];
+        for (close, _) in after.match_indices(')') {
+            let Some((user, date)) = after[..close]
+                .len()
+                .checked_sub(17)
+                .and_then(|at| after[..close].split_at_checked(at))
+            else {
+                continue;
+            };
+            let dated = date.bytes().enumerate().all(|(at, byte)| match at {
+                4 | 7 => byte == b'-',
+                10 => byte == b' ',
+                _ => byte.is_ascii_digit(),
+            });
+            let (extension, tail) = parse_extension(&after[close + 1..]);
+            if dated && (user.is_empty() || user.ends_with(' ')) && tail.is_empty() {
+                return Some(ConflictNameParts {
+                    stem: name[..marker_start].to_string(),
+                    date: date.to_string(),
+                    extension: extension.map(str::to_string),
+                });
+            }
+        }
+    }
     None
+}
+
+/// Skip the ` 2`, ` 3`... the engine adds when the name is already taken.
+fn skip_number(rest: &str) -> &str {
+    let Some(number) = rest.strip_prefix(' ') else {
+        return rest;
+    };
+    let tail = number.trim_start_matches(|c: char| c.is_ascii_digit());
+    if tail.len() < number.len() {
+        tail
+    } else {
+        rest
+    }
 }
 
 /// Parse `\d{4}-\d{2}-\d{2}(?:[- ][\d: -]+)?` at the start of `rest`, returning
@@ -172,10 +221,19 @@ fn parse_extension(rest: &str) -> (Option<&str>, &str) {
 /// Walk a sync folder and return every conflicted copy inside it.
 ///
 /// Only regular files matching the engine's naming pattern are returned; the
-/// walk is iterative, never follows symlinks and skips excluded names. The
+/// walk is iterative, never follows symlinks and skips excluded names and
+/// trash folders. The
 /// original path is derived from the file name (stripping the conflict
 /// suffix), so the "original" may not exist locally.
 pub fn find_conflicts(root: &Path, matcher: &ExclusionMatcher) -> Vec<ConflictFile> {
+    find_outside_trash(root, matcher, &glib::user_data_dir().join("Trash"))
+}
+
+fn find_outside_trash(
+    root: &Path,
+    matcher: &ExclusionMatcher,
+    home_trash: &Path,
+) -> Vec<ConflictFile> {
     let root = absolute_root(root);
     let mut matches: Vec<ConflictFile> = Vec::new();
     if !root.is_dir() {
@@ -184,10 +242,20 @@ pub fn find_conflicts(root: &Path, matcher: &ExclusionMatcher) -> Vec<ConflictFi
 
     let mut stack: Vec<PathBuf> = vec![root];
     while let Some(directory) = stack.pop() {
-        stack.extend(scan_dir(&directory, Some(matcher), &mut matches));
+        let found = scan_dir(&directory, Some(matcher), &mut matches);
+        stack.extend(found.into_iter().filter(|dir| !is_trash(dir, home_trash)));
     }
     matches.sort_by(|a, b| a.path.file_name().cmp(&b.path.file_name()));
     matches
+}
+
+/// The user's trash, or the one at the top of a mounted file system.
+fn is_trash(directory: &Path, home_trash: &Path) -> bool {
+    directory == home_trash
+        || directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == ".Trash" || name.starts_with(".Trash-"))
 }
 
 /// Collect the conflicted copies found directly inside `directory` and return
@@ -534,7 +602,71 @@ mod tests {
         assert_eq!(parts.extension.as_deref(), Some(".txt"));
     }
 
+    /// Issue #423: the names the engine gives when the first one is taken.
+    #[test]
+    fn numbered_copies_are_listed() {
+        let dir = root();
+        for (file, n) in [("notes.txt", 2), ("notes.txt", 13), ("LICENSE", 2)] {
+            let name = native_engine::engine::conflict_name_n(&dir.path().join(file), n)
+                .expect("a valid name");
+            write(dir.path(), &name);
+        }
+        let mut originals: Vec<_> = find_conflicts(dir.path(), &empty_matcher())
+            .into_iter()
+            .map(|conflict| conflict.original_name)
+            .collect();
+        originals.sort();
+        assert_eq!(originals, ["LICENSE", "notes.txt", "notes.txt"]);
+        for name in [
+            "a (Nextcloud conflicted copy 2026-08-11) .txt",
+            "a (Nextcloud conflicted copy 2026-08-11) b.txt",
+            "a (Nextcloud conflicted copy 2026-08-11) 2b.txt",
+        ] {
+            assert!(parse_conflict_name(name).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn copies_of_the_official_client_are_listed() {
+        for name in [
+            "a (conflicted copy 2026-01-15 103000).txt",
+            "a (conflicted copy Ann (work) 2026-01-15 103000).txt",
+        ] {
+            let parts = parse_conflict_name(name).expect(name);
+            assert_eq!(parts.stem, "a");
+            assert_eq!(parts.date, "2026-01-15 103000");
+            assert_eq!(parts.extension.as_deref(), Some(".txt"));
+        }
+        for name in [
+            "a (conflicted copy).txt",
+            "a (conflicted copy of my notes).txt",
+            "a (conflicted copy x2026-01-15 103000).txt",
+            "a (conflicted copy añañañañaña).txt",
+        ] {
+            assert!(parse_conflict_name(name).is_none(), "{name}");
+        }
+    }
+
     // ---- find_conflicts -----------------------------------------------------
+
+    /// Issue #423: what was thrown away is not listed again.
+    #[test]
+    fn copies_in_trash_folders_are_not_listed() {
+        let dir = root();
+        let name = "a (Nextcloud conflicted copy 2026-08-11).txt";
+        for folder in [
+            ".Trash-1000/files",
+            ".Trash/1000/files",
+            "share/Trash/files",
+        ] {
+            write(dir.path(), &format!("{folder}/{name}"));
+        }
+        write(dir.path(), &format!("Trash/{name}"));
+        let home_trash = dir.path().join("share/Trash");
+        let found = find_outside_trash(dir.path(), &empty_matcher(), &home_trash);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, dir.path().join("Trash").join(name));
+    }
 
     #[test]
     fn finds_only_conflicted_copies() {

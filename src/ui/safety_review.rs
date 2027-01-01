@@ -45,6 +45,11 @@ pub fn review_sections(
                 // One line is enough (issue #74): the Keep/Start Fresh
                 // buttons below carry the decision and its consequences.
                 sections.push(t("This folder was synchronized before.").to_string());
+                // Issue #427: nothing is moved without being named first.
+                sections.push(
+                    t("Start Fresh moves to the trash: {names}")
+                        .replace("{names}", &facts.journal_names.join(", ")),
+                );
             }
             FirstSyncWarning::Oversized => {
                 let Some(size) = facts.remote_size else {
@@ -158,17 +163,21 @@ mod tests {
     }
 
     #[test]
-    fn journal_facts_say_it_in_one_line() {
+    fn journal_facts_name_what_start_fresh_moves() {
         set_locale(Locale::English);
         let sections = review_sections(
             &facts(&[".sync_1.db", ".sync_2.db"], true, Some(true)),
             None,
             "/tmp/nc",
         );
-        assert_eq!(sections.len(), 1);
-        // One short line (issue #74); the buttons carry the decision, so the
-        // journal names and the trash explanation stay out of the body.
-        assert_eq!(sections[0], "This folder was synchronized before.");
+        // One short line each (issue #74), and the files by name (issue #427).
+        assert_eq!(
+            sections,
+            [
+                "This folder was synchronized before.",
+                "Start Fresh moves to the trash: .sync_1.db, .sync_2.db",
+            ]
+        );
         reset_locale();
     }
 
@@ -198,9 +207,10 @@ mod tests {
         set_locale(Locale::English);
         let sections =
             review_sections(&facts(&[".sync_1.db"], false, Some(false)), None, "/tmp/nc");
-        assert_eq!(sections.len(), 2);
+        assert_eq!(sections.len(), 3);
         assert!(sections[0].contains("merge"));
         assert_eq!(sections[1], "This folder was synchronized before.");
+        assert_eq!(sections[2], "Start Fresh moves to the trash: .sync_1.db");
         reset_locale();
     }
 

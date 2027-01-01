@@ -2050,6 +2050,10 @@ msgid "This folder was synchronized before."
 msgstr "Tato složka byla již dříve synchronizována."
 
 #: src/ui/safety_review.rs
+msgid "Start Fresh moves to the trash: {names}"
+msgstr "„Začít znovu“ přesune do koše: {names}"
+
+#: src/ui/safety_review.rs
 msgid "Keep Synchronization History"
 msgstr "Ponechat historii synchronizace"
 
@@ -2651,6 +2655,10 @@ msgstr "1 kopii se nepodařilo obnovit."
 
 msgid "{count} copies could not be restored."
 msgstr "{count} kopií se nepodařilo obnovit."
+
+#: src/ui/deletion_restore.rs
+msgid "Files written again in the meantime were left as they are, and their copies are still on disk: {count}."
+msgstr "Soubory mezitím znovu zapsané zůstaly beze změny a jejich kopie jsou stále na disku: {count}."
 
 msgid "Delete these files on the server too"
 msgstr "Smazat tyto soubory také na serveru"

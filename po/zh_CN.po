@@ -2132,6 +2132,10 @@ msgid "This folder was synchronized before."
 msgstr "此文件夹之前已同步过。"
 
 #: src/ui/safety_review.rs
+msgid "Start Fresh moves to the trash: {names}"
+msgstr "“重新开始”会将以下内容移至回收站：{names}"
+
+#: src/ui/safety_review.rs
 msgid "Keep Synchronization History"
 msgstr "保留同步历史"
 
@@ -2733,6 +2737,10 @@ msgstr "1 个副本无法恢复。"
 
 msgid "{count} copies could not be restored."
 msgstr "{count} 个副本无法恢复。"
+
+#: src/ui/deletion_restore.rs
+msgid "Files written again in the meantime were left as they are, and their copies are still on disk: {count}."
+msgstr "在此期间重新写入的文件保持原样，其副本仍在磁盘上：{count}。"
 
 msgid "Delete these files on the server too"
 msgstr "同时在服务器上删除这些文件"

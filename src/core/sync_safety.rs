@@ -12,15 +12,15 @@ use gio::prelude::*;
 
 use crate::core::delete_guard::is_sync_database_name;
 
-/// Whether a file name looks like an engine sync artifact: journal
-/// databases (see [`is_sync_database_name`]) plus the other hidden
-/// `.sync*` side files the engine leaves at the folder root.
+/// Whether a file name is a journal left by `nextcloudcmd` (see
+/// [`is_sync_database_name`]) or `opencloudcmd`. These go to the trash on a
+/// fresh start, so a shared prefix is not enough: `.sync-exclude.lst` and
+/// Syncthing's `.syncthing.*.tmp` belong to others.
 pub fn is_stale_sync_artifact(name: &str) -> bool {
-    if is_sync_database_name(name) {
-        return true;
-    }
-    let lower = name.to_ascii_lowercase();
-    lower.starts_with(".sync") || lower.starts_with("._sync") || lower.starts_with(".-sync")
+    is_sync_database_name(name)
+        || name
+            .strip_prefix(".sync_journal.db")
+            .is_some_and(|suffix| matches!(suffix, "" | "-wal" | "-shm" | "-journal"))
 }
 
 /// The stale engine artifacts at the top of a sync folder, sorted by name.
@@ -49,12 +49,12 @@ pub fn find_stale_sync_artifacts(root: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Base names of the stale artifacts at the top of a local root.
+/// The stale artifacts of a local root, as paths relative to it.
 pub fn stale_artifact_names(root: &Path) -> Vec<String> {
     find_stale_sync_artifacts(root)
         .iter()
-        .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
-        .map(str::to_owned)
+        .filter_map(|path| path.strip_prefix(root).ok())
+        .map(|path| path.to_string_lossy().into_owned())
         .collect()
 }
 
@@ -101,7 +101,7 @@ pub struct FirstSyncFacts {
     pub remote_empty: Option<bool>,
     /// Estimated remote size in bytes; `None` when unknown (issue #36).
     pub remote_size: Option<u64>,
-    /// Base names of the engine journals found in the local roots.
+    /// The engine journals found in the local roots, relative to them.
     pub journal_names: Vec<String>,
 }
 
@@ -157,12 +157,32 @@ mod tests {
     fn stale_artifact_names_cover_journals_and_side_files() {
         assert!(is_stale_sync_artifact(".sync_abc.db"));
         assert!(is_stale_sync_artifact("._sync_abc.db"));
-        assert!(is_stale_sync_artifact(".-sync_abc.db"));
-        assert!(is_stale_sync_artifact(".sync_journal"));
+        assert!(is_stale_sync_artifact(".sync_abc.db-wal"));
+        assert!(is_stale_sync_artifact(".sync_journal.db"));
+        assert!(is_stale_sync_artifact(".sync_journal.db-shm"));
         assert!(!is_stale_sync_artifact("notes.txt"));
         assert!(!is_stale_sync_artifact(".gitignore"));
         // User files that merely contain "sync" stay untouched.
         assert!(!is_stale_sync_artifact("synced-report.pdf"));
+    }
+
+    /// Issue #427.
+    #[test]
+    fn files_of_other_tools_are_left_alone() {
+        let dir = tempdir().expect("tempdir");
+        for name in [
+            ".sync-exclude.lst",
+            ".syncthing.report.odt.tmp",
+            ".syncignore",
+            "._sync notes.txt",
+            ".-sync_abc.db",
+            ".sync_journal",
+            ".sync_journal.db.bak",
+            "sync_clients.db",
+        ] {
+            write(dir.path(), name);
+        }
+        assert_eq!(stale_artifact_names(dir.path()), [""; 0]);
     }
 
     #[test]
@@ -266,7 +286,7 @@ mod tests {
         std::fs::create_dir(dir.path().join(".nextsync")).expect("mkdir");
         write(&dir.path().join(".nextsync"), "state.db");
         write(dir.path(), "keep.txt");
-        assert_eq!(stale_artifact_names(dir.path()), ["state.db"]);
+        assert_eq!(stale_artifact_names(dir.path()), [".nextsync/state.db"]);
 
         assert_eq!(trash_stale_artifacts(dir.path()), 1);
 

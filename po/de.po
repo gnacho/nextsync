@@ -2268,6 +2268,10 @@ msgid "This folder was synchronized before."
 msgstr "Dieser Ordner wurde bereits zuvor synchronisiert."
 
 #: src/ui/safety_review.rs
+msgid "Start Fresh moves to the trash: {names}"
+msgstr "„Neu beginnen“ verschiebt in den Papierkorb: {names}"
+
+#: src/ui/safety_review.rs
 msgid "Keep Synchronization History"
 msgstr "Synchronisierungsverlauf behalten"
 
@@ -2931,6 +2935,10 @@ msgstr "1 Kopie konnte nicht wiederhergestellt werden."
 
 msgid "{count} copies could not be restored."
 msgstr "{count} Kopien konnten nicht wiederhergestellt werden."
+
+#: src/ui/deletion_restore.rs
+msgid "Files written again in the meantime were left as they are, and their copies are still on disk: {count}."
+msgstr "Inzwischen neu geschriebene Dateien wurden unverändert gelassen, ihre Kopien sind noch auf dem Datenträger: {count}."
 
 msgid "Delete these files on the server too"
 msgstr "Diese Dateien auch auf dem Server löschen"

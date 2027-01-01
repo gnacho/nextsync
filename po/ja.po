@@ -2202,6 +2202,10 @@ msgid "This folder was synchronized before."
 msgstr "このフォルダーは以前に同期されています。"
 
 #: src/ui/safety_review.rs
+msgid "Start Fresh moves to the trash: {names}"
+msgstr "「最初からやり直す」でゴミ箱に移動するもの: {names}"
+
+#: src/ui/safety_review.rs
 msgid "Keep Synchronization History"
 msgstr "同期履歴を保持"
 
@@ -2803,6 +2807,10 @@ msgstr "1 件のコピーを復元できませんでした。"
 
 msgid "{count} copies could not be restored."
 msgstr "{count} 件のコピーを復元できませんでした。"
+
+#: src/ui/deletion_restore.rs
+msgid "Files written again in the meantime were left as they are, and their copies are still on disk: {count}."
+msgstr "その間に書き直されたファイルはそのまま残し、コピーもディスクに残っています: {count} 件。"
 
 msgid "Delete these files on the server too"
 msgstr "サーバー上でもこれらのファイルを削除"

@@ -954,6 +954,36 @@ fn a_restored_copy_survives_an_approved_deletion_after_a_failed_rescan() {
     });
 }
 
+/// Issue #448: a file written again while the review is open is newer than its
+/// copy. It syncs as an edit, and the copy stays.
+#[test]
+fn a_file_written_again_during_the_review_is_not_restored_over() {
+    for policy in [ConflictPolicy::KeepBoth, ConflictPolicy::KeepNewest] {
+        with_context(|context| {
+            let [rewritten, restored] = COPIED;
+            let folder = with_copies_and_policy(context, policy, |folder| {
+                folder.drop_from_server(restored);
+            });
+            let copies = folder.copies();
+            std::fs::write(folder.path(&name(rewritten)), "written again").unwrap();
+            let before = folder.runs.get();
+
+            assert_eq!(folder.restore_with(copies, promotion(policy)), Some(1));
+            folder.pump("the rescan", || folder.runs.get() > before);
+
+            let mine = Some("written again".to_string());
+            assert_eq!(
+                (folder.local(rewritten), folder.remote(rewritten)),
+                (mine.clone(), mine)
+            );
+            assert_eq!(folder.local(restored), copy(restored));
+            let kept = std::fs::read_to_string(folder.copy_of(rewritten)).ok();
+            assert_eq!(kept, copy(rewritten));
+            assert_eq!(folder.deletes(), 0);
+        });
+    }
+}
+
 /// Press the button and stop while the first copy is being put back. The
 /// restore goes on when the sender is dropped, and leaves its result.
 fn pause_restoring(folder: &Fixture) -> (Sender<()>, Rc<Cell<Option<usize>>>) {
@@ -1288,6 +1318,68 @@ fn renames_to_taken_names_are_not_losses_after_a_rescan() {
         assert_eq!(folder.answer(), (false, 0));
         (50..62).for_each(|n| std::fs::remove_file(folder.path(&taken(n))).unwrap());
         assert_eq!(folder.answer(), (true, 0), "real losses are still asked");
+    });
+}
+
+/// The `DELETE` of each of these files answers 503 from now on.
+fn refuse_deletes(folder: &Fixture, files: std::ops::Range<usize>) {
+    for n in files {
+        let path = format!("{}/{}", folder.base, name(n));
+        folder.server.fail("DELETE", &path, 503, usize::MAX);
+    }
+}
+
+fn missing_in_review(folder: &Fixture) -> Option<usize> {
+    let alert = folder.scheduler.delete_alert();
+    alert.map(|alert| alert.missing_paths.len())
+}
+
+/// Issue #436: deletions the server refused are still pending, so they add up
+/// with the next ones. 18 of 200 files stay below the engine guard's 20 %.
+#[test]
+fn deletions_the_server_refused_still_count() {
+    with_context(|context| {
+        let folder =
+            Fixture::with_files(context, Provider::Nextcloud, ConflictPolicy::KeepBoth, 200);
+        refuse_deletes(&folder, 0..18);
+        folder.remove(0..9);
+        let (reviewed, deletes) = folder.answer();
+        assert!(!reviewed);
+        assert!(deletes >= 9, "{deletes}");
+        assert_eq!(folder.scheduler.state().snapshot().state, AppState::Error);
+        assert_eq!(folder.present_remotely(), 200);
+
+        folder.remove(9..18);
+
+        assert_eq!(folder.answer(), (true, 0));
+        assert_eq!(missing_in_review(&folder), Some(18));
+    });
+}
+
+/// Issue #436, second case: one deletion reaches the server in a run that
+/// fails for lack of space, and files are removed while it is going.
+#[test]
+fn files_removed_during_a_failed_run_with_a_deletion_are_reviewed() {
+    with_context(|context| {
+        let folder =
+            Fixture::with_files(context, Provider::Nextcloud, ConflictPolicy::KeepBoth, 200);
+        folder.remove(0..1);
+        std::fs::write(folder.path("new.txt"), "new").unwrap();
+        folder.server.fail("PUT", "docs/new.txt", 507, usize::MAX);
+        let root = folder.root.path().to_path_buf();
+        folder.server.on("PUT", "docs/new.txt", move || {
+            for n in 50..80 {
+                std::fs::remove_file(root.join(name(n))).unwrap();
+            }
+        });
+
+        assert_eq!(folder.answer(), (false, 1));
+        assert_eq!(folder.scheduler.state().snapshot().state, AppState::Error);
+        assert_eq!(folder.present_locally(), 200 - 31);
+
+        assert_eq!(folder.answer(), (true, 0));
+        assert_eq!(missing_in_review(&folder), Some(30));
+        assert_eq!(folder.present_remotely(), 199);
     });
 }
 

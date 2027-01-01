@@ -2050,6 +2050,10 @@ msgid "This folder was synchronized before."
 msgstr "Deze map is eerder gesynchroniseerd."
 
 #: src/ui/safety_review.rs
+msgid "Start Fresh moves to the trash: {names}"
+msgstr "‘Opnieuw beginnen’ verplaatst naar de prullenbak: {names}"
+
+#: src/ui/safety_review.rs
 msgid "Keep Synchronization History"
 msgstr "Synchronisatiegeschiedenis behouden"
 
@@ -2651,6 +2655,10 @@ msgstr "1 kopie kon niet worden hersteld."
 
 msgid "{count} copies could not be restored."
 msgstr "{count} kopieën konden niet worden hersteld."
+
+#: src/ui/deletion_restore.rs
+msgid "Files written again in the meantime were left as they are, and their copies are still on disk: {count}."
+msgstr "Bestanden die intussen opnieuw zijn geschreven zijn ongemoeid gelaten, en hun kopieën staan nog op de schijf: {count}."
 
 msgid "Delete these files on the server too"
 msgstr "Deze bestanden ook op de server verwijderen"
