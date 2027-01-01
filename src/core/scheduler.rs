@@ -2732,7 +2732,7 @@ mod tests {
 
     #[test]
     fn a_pause_during_the_run_still_shows_after_a_network_drop() {
-        let (scheduler, source, runner) = make_scheduler(None);
+        let (scheduler, source, _runner) = make_scheduler(None);
         scheduler.request(Trigger::Manual);
         run_idle(&source);
         scheduler.set_user_paused(true);

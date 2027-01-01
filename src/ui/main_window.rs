@@ -698,8 +698,6 @@ pub struct MainWindow {
     /// Quit item is the only way to fully exit (issue #34). The launcher sets
     /// it once the tray is up; without a tray the close keeps quitting.
     tray_active: Rc<Cell<bool>>,
-    /// Whether every account is paused (pause/resume all, issue #42).
-    all_paused: Cell<bool>,
     /// Fired when the global pause state changes (issue #42).
     on_pause_all_changed: Option<Rc<dyn Fn(bool)>>,
     _subscription: Option<crate::state::Subscription>,
@@ -937,7 +935,6 @@ impl MainWindow {
             add_account_handler,
             self_weak,
             tray_active,
-            all_paused: Cell::new(false),
             on_pause_all_changed: None,
             _subscription: None,
             _sidebar_page: sidebar_page,
@@ -972,16 +969,10 @@ impl MainWindow {
         self.tray_active.set(active);
     }
 
-    /// Pause or resume every account at once (issue #42). Iterates the
-    /// account runtimes toggling each folder runtime's pause flag, then
-    /// refreshes the header button state.
+    /// Pause or resume every account at once (issue #42), then refresh the
+    /// header button state.
     pub fn set_all_accounts_paused(&mut self, paused: bool) {
-        for runtime in self.account_manager.runtimes().values() {
-            for folder in runtime.folders().values() {
-                folder.set_paused(paused);
-            }
-        }
-        self.all_paused.set(paused);
+        self.account_manager.set_all_paused(paused);
         if let Some(on_change) = &self.on_pause_all_changed {
             on_change(paused);
         }
@@ -995,7 +986,7 @@ impl MainWindow {
 
     /// Whether every account is currently paused (issue #42).
     pub fn all_accounts_paused(&self) -> bool {
-        self.all_paused.get()
+        self.account_manager.all_paused()
     }
 
     /// Wire the Settings header button to open this window's Preferences.
@@ -1029,7 +1020,7 @@ impl MainWindow {
     /// to this window on the main loop to present the deletion review, even
     /// when the app runs only in the tray (background).
     pub fn install_delete_review_handler(
-        &self,
+        &mut self,
         notifier: Rc<dyn crate::core::notifications::DesktopNotifier>,
         window_weak: Weak<RefCell<MainWindow>>,
     ) {
@@ -1046,42 +1037,33 @@ impl MainWindow {
             }
             glib::ControlFlow::Continue
         });
-        for (account_id, runtime) in self.account_manager.runtimes() {
-            for (folder_id, folder) in runtime.folders() {
-                let notifier = notifier.clone();
-                let account_id = account_id.clone();
-                let folder_id = folder_id.clone();
-                let review_tx = tx.clone();
-                let cb: Rc<dyn Fn(bool, Option<crate::core::scheduler::DeleteAlert>)> = Rc::new(
-                    move |raised, alert| {
-                        if !raised {
-                            return;
-                        }
-                        let Some(alert) = alert else {
-                            return;
-                        };
-                        let count = alert.missing_paths.len();
-                        let summary = t("Review Deletions").to_string();
-                        let body = plural(
-                            count as u64,
-                            t("Synchronization was paused before {count} file could be deleted from Nextcloud."),
-                            t("Synchronization was paused before {count} files could be deleted from Nextcloud."),
-                        )
-                        .replace("{count}", &count.to_string());
-                        let on_review: Box<dyn Fn(&str) + Send + 'static> = Box::new({
-                            let review_tx = review_tx.clone();
-                            let account_id = account_id.clone();
-                            let folder_id = folder_id.clone();
-                            move |_action| {
-                                let _ = review_tx.send((account_id.clone(), folder_id.clone()));
-                            }
-                        });
-                        notifier.send_delete_review(&summary, &body, on_review);
-                    },
-                );
-                folder.scheduler().set_on_delete_review(Some(cb));
-            }
-        }
+        self.account_manager.set_delete_review_handler(Rc::new(
+            move |account_id, folder_id, raised, alert| {
+                if !raised {
+                    return;
+                }
+                let Some(alert) = alert else {
+                    return;
+                };
+                let count = alert.missing_paths.len();
+                let summary = t("Review Deletions").to_string();
+                let body = plural(
+                    count as u64,
+                    t("Synchronization was paused before {count} file could be deleted from Nextcloud."),
+                    t("Synchronization was paused before {count} files could be deleted from Nextcloud."),
+                )
+                .replace("{count}", &count.to_string());
+                let on_review: Box<dyn Fn(&str) + Send + 'static> = Box::new({
+                    let review_tx = tx.clone();
+                    let account_id = account_id.to_string();
+                    let folder_id = folder_id.to_string();
+                    move |_action| {
+                        let _ = review_tx.send((account_id.clone(), folder_id.clone()));
+                    }
+                });
+                notifier.send_delete_review(&summary, &body, on_review);
+            },
+        ));
     }
 
     /// Open (or bring to front) the account setup wizard.

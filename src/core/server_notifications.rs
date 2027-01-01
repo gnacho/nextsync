@@ -89,9 +89,8 @@ impl ServerNotificationWatcher {
         }
     }
 
-    /// Start the periodic poller. The caller keeps the `Rc` alive; the GLib
-    /// timer closure also holds a clone, so the watcher survives until the
-    /// application quits.
+    /// Start the periodic poller. The GLib timer closure holds a clone, so the
+    /// watcher survives until [`Self::stop`].
     pub fn start(self: &Rc<Self>) {
         if self.source_id.borrow().is_some() {
             return;
@@ -102,6 +101,13 @@ impl ServerNotificationWatcher {
             glib::ControlFlow::Continue
         });
         self.source_id.borrow_mut().replace(id);
+    }
+
+    /// Stop the poller: its account was removed or signed in again.
+    pub fn stop(&self) {
+        if let Some(id) = self.source_id.borrow_mut().take() {
+            id.remove();
+        }
     }
 
     /// Request an immediate fetch (wired to the push `notify_notification`

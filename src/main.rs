@@ -15,7 +15,6 @@ use nextsync::core::account_runtime::AccountManager;
 use nextsync::core::autostart;
 use nextsync::core::debounce::GlibTimeoutSource;
 use nextsync::nextcloud::credentials::CredentialsStore;
-use nextsync::nextcloud::push::NotifyPushClient;
 use nextsync::state::StateSnapshot;
 use nextsync::storage::config::{ConfigError, ConfigStore};
 use nextsync::ui::main_window::MainWindow;
@@ -156,77 +155,24 @@ fn main() {
             // (main-loop consumers, production only).
             account_manager.connect_all_glue();
 
-            // Show the server's own notifications (shares, comments, mentions)
-            // as desktop notifications when the preference is on (issue #31).
-            // One watcher per Nextcloud account: OpenCloud has no notifications
-            // API. Its own predicate since issue #346: OpenCloud does have a
-            // remote change channel now, which says nothing about this one.
-            // The notify_push `notify_notification` hint pokes the watcher for
-            // near-instant delivery; a periodic poll covers the rest. The
-            // watchers stay alive through their GLib timers and the push hook.
-            for runtime in account_manager.runtimes().values() {
-                if !nextsync::nextcloud::push::server_notifications_supported(
-                    runtime.account.provider,
-                ) {
-                    continue;
-                }
-                let watcher = std::rc::Rc::new(
-                    nextsync::core::server_notifications::ServerNotificationWatcher::new(
-                        config_store.clone(),
-                        runtime.account.id.clone(),
-                        runtime.account.server_url.clone(),
-                        runtime.account.login_name.clone(),
-                        notifier.clone(),
-                        logger.clone(),
-                    ),
-                );
-                runtime.set_on_server_notification(std::rc::Rc::new({
-                    let watcher = std::rc::Rc::clone(&watcher);
-                    move || watcher.poke()
-                }));
-                watcher.start();
-            }
+            account_manager.connect_server_notifications(config_store.clone());
 
-            // Wire notify_push for every account that has a push client,
-            // resolving the keyring password off the main thread so the
-            // startup stays instant. A locked/missing credential just leaves
-            // the client disabled (remote_interval still polls). The client
-            // handle is shared with the runtime, so configuring the clone
-            // reaches the running push channel.
-            {
-                let push_clients: Vec<(NotifyPushClient, String, String, String, bool)> =
-                    account_manager
-                        .runtimes()
-                        .values()
-                        .filter_map(|runtime| {
-                            runtime.push_client().map(|client| {
-                                (
-                                    client,
-                                    runtime.account.id.clone(),
-                                    runtime.account.server_url.clone(),
-                                    runtime.account.login_name.clone(),
-                                    runtime.account.sync.remote_push_enabled,
-                                )
-                            })
-                        })
-                        .collect();
-                for (client, account_id, server, username, enabled) in push_clients {
-                    let server_for_lookup = server.clone();
-                    let username_for_lookup = username.clone();
-                    let task = gio::spawn_blocking(move || {
-                        CredentialsStore::get_for_account(
-                            &account_id,
-                            &server_for_lookup,
-                            &username_for_lookup,
-                        )
-                    });
-                    glib::spawn_future_local(async move {
-                        if let Ok(Ok(Some(password))) = task.await {
-                            client.configure(&server, &username, &password, enabled);
-                        }
-                    });
-                }
-            }
+            // Resolve the keyring password off the main thread so the startup
+            // stays instant. Without one the push client stays off and
+            // remote_interval still polls.
+            account_manager.connect_push(Rc::new(|account, reply| {
+                let account = account.clone();
+                let task = gio::spawn_blocking(move || {
+                    CredentialsStore::get_for_account(
+                        &account.id,
+                        &account.server_url,
+                        &account.login_name,
+                    )
+                });
+                glib::spawn_future_local(async move {
+                    reply(task.await.ok().and_then(Result::ok).flatten());
+                });
+            }));
 
             // `show_about` lives on `MainWindow`, so it needs the shared cell
             // that does not exist until the `Rc` is built. `new_cyclic` hands
@@ -276,7 +222,7 @@ fn main() {
             // #203): raises a critical notification when a folder's guard flags
             // a mass deletion and routes "Review Now" back to this window.
             main_window
-                .borrow()
+                .borrow_mut()
                 .install_delete_review_handler(notifier.clone(), Rc::downgrade(&main_window));
 
             // Register the tray (best effort; the app works without one).
