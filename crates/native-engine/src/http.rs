@@ -256,6 +256,20 @@ impl HttpClient {
         })
     }
 
+    /// The description of the signed-in user, `None` when it cannot be read.
+    pub(crate) fn current_user(&self, base: &str) -> Option<Vec<u8>> {
+        let url = format!("{base}{}", crate::user_id::ENDPOINT);
+        let answer = self.fetch(&url, &[("OCS-APIRequest", "true")]);
+        let mut body = Vec::new();
+        match answer.and_then(|mut a| Ok(a.reader.read_to_end(&mut body)?)) {
+            Ok(_) => Some(body),
+            Err(e) => {
+                log::warn!("user id lookup failed, using the login name: {e}");
+                None
+            }
+        }
+    }
+
     /// GET that may resume: sends `Range: bytes=<offset>-` when `offset > 0`.
     pub fn get_reader_from(&self, url: &str, offset: u64) -> Result<Fetched> {
         let range;

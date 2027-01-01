@@ -17,6 +17,7 @@ pub mod local;
 pub mod reconcile;
 mod rename;
 pub mod transfer;
+pub mod user_id;
 
 pub use db::{DbEntry, StateDb};
 pub use engine::{account_identity, Engine, SyncSummary};
@@ -95,6 +96,8 @@ pub struct EngineConfig {
     pub provider: Provider,
     /// Scheme, host and port, no trailing slash, e.g. `https://cloud.example.com`.
     pub base_url: String,
+    /// The login name. It signs in and names the journal; DAV paths use the
+    /// user id instead, see [`user_id`].
     pub username: String,
     pub password: String,
     pub local_root: PathBuf,
