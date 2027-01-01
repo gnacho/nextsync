@@ -42,7 +42,7 @@
 - **Change detection that stays quiet.** Local changes arrive through inotify with event coalescing, remote ones through `notify_push` or a polling interval, and a single queue per account merges them. A folder whose ETag did not change is skipped, and that ETag survives restarts.
 - **Conflicts you settle in the app.** Keep the local copy, keep the remote one, per file or in bulk, without opening a terminal.
 - **A deletion guard.** A mass local deletion stops before reaching the server and asks you first, grouped by top-level folder. The official command line clients do not ask in non-interactive mode.
-- **A tray icon that tells the truth.** Synced, syncing, paused, offline or needs attention, with a menu to open the app, read the log or quit. Closing the window leaves everything running. The interface ships in English and Spanish.
+- **A tray icon that tells the truth.** Synced, syncing, paused, offline or needs attention, with a menu to open the app, read the log or quit. Closing the window leaves everything running. The interface ships in English, Spanish, German, French, Italian, Portuguese (Brazil), Russian, Simplified Chinese, Japanese, Dutch, Polish, Czech and Swedish.
 - **Failures back off instead of looping.** If the server stops answering, the account goes offline and NextSync keeps probing until it returns. Rejected credentials pause the automatic syncs for that account, and a locked keyring retries with a capped backoff.
 - **Credentials in the keyring.** Login Flow v2 in the browser for Nextcloud, an app password for OpenCloud, secrets stored in the Secret Service. Nothing leaves your machine except sync traffic with your own server.
 
@@ -136,7 +136,7 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-The suite covers configuration, credentials, the scheduler, the sync engine, the push protocol, the deletion review, and the interface logic, with GTK smoke tests that tolerate headless environments. CI runs the same checks plus an i18n parity test that fails if any interface string lacks its Spanish translation, and a coverage job.
+The suite covers configuration, credentials, the scheduler, the sync engine, the push protocol, the deletion review, and the interface logic, with GTK smoke tests that tolerate headless environments. CI runs the same checks plus an i18n parity test that fails if a catalog is out of sync or an interface string lacks its translation, and a coverage job.
 
 More in [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and the [CHANGELOG](CHANGELOG.md).
 

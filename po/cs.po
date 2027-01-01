@@ -1,0 +1,2713 @@
+#: src/nextsync/ui/settings.py:366
+msgid ""
+msgstr ""
+"Project-Id-Version: NextSync 0.1.19\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-08-13 09:35+0200\n"
+"PO-Revision-Date: 2026-12-31 12:00+0100\n"
+"Last-Translator: NextSync contributors\n"
+"Language-Team: none\n"
+"Language: cs\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n==1) ? 0 : (n>=2 && n<=4) ? 1 : 2;\n"
+
+#: src/nextsync/application.py:172
+msgid "Checking for Updates"
+msgstr "Hledání aktualizací"
+
+#: src/nextsync/application.py:173
+msgid "Contacting the GitHub version service…"
+msgstr "Kontaktování služby verzí GitHubu…"
+
+#: src/nextsync/application.py:183
+msgid "Could Not Check for Updates"
+msgstr "Nepodařilo se zkontrolovat aktualizace"
+
+#: src/nextsync/application.py:185
+msgid ""
+"The version information could not be obtained. Check your connection and try "
+"again later."
+msgstr "Informace o verzi se nepodařilo získat. Zkontrolujte připojení a zkuste to znovu později."
+
+#: src/nextsync/application.py:198
+msgid "NextSync Is Up to Date"
+msgstr "NextSync je aktuální"
+
+#: src/nextsync/application.py:199
+msgid "You are already using the latest available version."
+msgstr "Už používáte nejnovější dostupnou verzi."
+
+#: src/nextsync/application.py:215 src/nextsync/ui/conflict_resolver.py:74
+msgid "Close"
+msgstr "Zavřít"
+
+#: src/nextsync/application.py:582
+msgid "Nextcloud account needs attention"
+msgstr "Účet Nextcloud vyžaduje pozornost"
+
+#: src/nextsync/application.py:584
+#, python-brace-format
+msgid "{account}: open NextSync to check the account credential."
+msgstr "{account}: otevřete NextSync a zkontrolujte přihlašovací údaje účtu."
+
+#: src/nextsync/application.py:591
+msgid "Synchronization failed"
+msgstr "Synchronizace se nezdařila"
+
+#: src/nextsync/application.py:594
+#, python-brace-format
+msgid ""
+"{account}: synchronization failed after {retries} retries. Open the log for "
+"details."
+msgstr "{account}: synchronizace se nezdařila po {retries} pokusech. Podrobnosti najdete v protokolu."
+
+#: src/nextsync/application.py:602
+msgid "Many local files disappeared"
+msgstr "Zmizelo mnoho místních souborů"
+
+#: src/nextsync/application.py:606
+#, python-brace-format
+msgid ""
+"{account}: {count} local files disappeared. Synchronization was blocked "
+"before Nextcloud could be changed."
+msgstr "{account}: zmizelo {count} místních souborů. Synchronizace byla zablokována, než mohlo dojít ke změně Nextcloudu."
+
+#: src/nextsync/application.py:611
+#, python-brace-format
+msgid ""
+"{account}: the local synchronization folder changed unexpectedly. "
+"Synchronization was blocked."
+msgstr "{account}: místní složka synchronizace se nečekaně změnila. Synchronizace byla zablokována."
+
+#: src/nextsync/application.py:627
+msgid "Synchronization blocked"
+msgstr "Synchronizace zablokována"
+
+#: src/nextsync/application.py:630
+msgid "Keep Paused"
+msgstr "Ponechat pozastaveno"
+
+#: src/nextsync/application.py:656
+msgid "Finishing synchronization"
+msgstr "Dokončování synchronizace"
+
+#: src/nextsync/application.py:658
+msgid "NextSync will quit when the current synchronization finishes."
+msgstr "NextSync se ukončí po dokončení aktuální synchronizace."
+
+msgid ""
+"NextSync is an independent, unofficial third-party project. It is not affiliated with, sponsored by, endorsed by, maintained by, or otherwise connected to Nextcloud GmbH. Nextcloud is a registered trademark of Nextcloud GmbH.\n"
+"\n"
+"Bidirectional synchronization can upload, download, replace, conflict, or delete files on both the computer and the configured server. Use this software entirely at your own risk, test it with non-critical data, and maintain independent, restorable backups. The authors and contributors are not responsible for lost, corrupted, deleted, or otherwise damaged data.\n"
+"\n"
+"The application reconciles files and resolves conflicts with its own synchronization engine. Availability of notify_push and other server features depends on the Nextcloud installation. This release was tested against Nextcloud 33 and OpenCloud on self-hosted installations. Compatibility with other or future Nextcloud versions is not guaranteed.\n"
+"\n"
+"No telemetry, advertising, or usage tracking is included. Credentials are stored through the desktop Secret Service. Use of this software is also subject to the GNU General Public License version 3 or later and its warranty disclaimer."
+msgstr "NextSync je nezávislý, neoficiální projekt třetí strany. Není nijak propojen, sponzorován, schválen ani spravován společností Nextcloud GmbH. Nextcloud je registrovaná ochranná známka společnosti Nextcloud GmbH.\n\nObousměrná synchronizace může na počítači i na nastaveném serveru nahrávat, stahovat, nahrazovat, vytvářet konflikty nebo mazat soubory. Tento software používejte zcela na vlastní nebezpečí, otestujte jej s nekritickými daty a udržujte nezávislé obnovitelné zálohy. Autoři a přispěvatelé nenesou odpovědnost za ztracená, poškozená, smazaná nebo jinak znehodnocená data.\n\nAplikace slučuje soubory a řeší konflikty vlastním synchronizačním jádrem. Dostupnost notify_push a dalších funkcí serveru závisí na instalaci Nextcloudu. Toto vydání bylo testováno s Nextcloud 33 a OpenCloud na vlastních instalacích. Kompatibilita s jinými ani budoucími verzemi Nextcloudu není zaručena.\n\nNeobsahuje žádnou telemetrii, reklamu ani sledování používání. Přihlašovací údaje se ukládají prostřednictvím služby Secret Service na ploše. Použití tohoto softwaru se rovněž řídí licencí GNU General Public License verze 3 nebo novější a jejím odmítnutím záruk."
+
+#: src/nextsync/ui/about_content.py:34
+msgid "Version 0.2.0"
+msgstr "Verze 0.2.0"
+
+#: src/nextsync/ui/about_content.py:36
+msgid ""
+"Each account can now hold several sync folders instead of one: every folder "
+"maps a local root to an optional remote path and runs its own "
+"synchronization, filesystem watch, deletion guard, exclusions, and "
+"nextcloudcmd invocation."
+msgstr "Každý účet nyní může mít několik složek synchronizace místo jedné: každá složka přiřazuje místní kořen k volitelné vzdálené cestě a provozuje vlastní synchronizaci, sledování systému souborů, ochranu proti mazání, vyloučení i spouštění nextcloudcmd."
+
+#: src/nextsync/ui/about_content.py:37
+msgid ""
+"The setup wizard lets you finish the login without choosing any folder, and "
+"folders can be added or removed later from Settings."
+msgstr "Průvodce nastavením umožňuje dokončit přihlášení bez výběru složky a složky lze později přidat nebo odebrat v Nastavení."
+
+#: src/nextsync/ui/about_content.py:38
+msgid "The account view lists every sync folder of the active account."
+msgstr "Zobrazení účtu uvádí všechny složky synchronizace aktivního účtu."
+
+#: src/nextsync/ui/about_content.py:42 src/nextsync/ui/about_content.py:226
+msgid "Version 0.1.0"
+msgstr "Verze 0.1.0"
+
+#: src/nextsync/ui/about_content.py:44
+msgid ""
+"NextSync is a fork of PyNextCloud-Sync by ehstbr, renamed and versioned "
+"independently from 0.1.0 (each release adds +0.1)."
+msgstr "NextSync je fork projektu PyNextCloud-Sync od ehstbr, přejmenovaný a verzovaný nezávisle od verze 0.1.0 (každé vydání přidává +0.1)."
+
+#: src/nextsync/ui/about_content.py:45
+msgid ""
+"Thin-wrapper redesign: the bootstrap staging, safety baseline, run markers, "
+"and deletion guard are removed. nextcloudcmd now owns synchronization, "
+"conflict resolution, and safety."
+msgstr "Přepracování na tenký obal: vymístění při bootstrapu, bezpečnostní základna, značky běhu a ochrana proti mazání byly odstraněny. Synchronizaci, řešení konfliktů a bezpečnost nyní zajišťuje nextcloudcmd."
+
+#: src/nextsync/ui/about_content.py:46
+msgid ""
+"The config schema bumps from v4 to v5 and drops the safety fields "
+"automatically; leftover staging trees are removed and legacy safety "
+"manifests are archived on first run after upgrade."
+msgstr "Schéma konfigurace se zvyšuje z v4 na v5 a automaticky zahazuje bezpečnostní pole; zbylé stromy vymístění se odstraní a starší bezpečnostní manifesty se po aktualizaci při prvním spuštění archivují."
+
+#: src/nextsync/ui/about_content.py:47
+msgid ""
+"A first-sync confirmation dialog appears before the initial run when the "
+"local folder, the remote folder, or both are empty, probing the remote side "
+"with a shallow WebDAV PROPFIND."
+msgstr "Před prvním spuštěním se zobrazí dialog pro potvrzení první synchronizace, pokud je místní složka, vzdálená složka nebo obě prázdné; vzdálená strana se přitom ověří mělkým požadavkem WebDAV PROPFIND."
+
+#: src/nextsync/ui/about_content.py:48
+msgid ""
+"A new view with Recent activity and conflicted copies lists the files "
+"nextcloudcmd preserves as '* (Nextcloud conflicted copy <date>).*' with Keep "
+"Local, Keep Remote, and Open in Files actions."
+msgstr "Nové zobrazení s nedávnou aktivitou a konfliktními kopiemi vypisuje soubory, které nextcloudcmd uchovává jako '* (Nextcloud conflicted copy <date>).*', s akcemi Ponechat místní, Ponechat vzdálenou a Otevřít v Souborech."
+
+#: src/nextsync/ui/about_content.py:49
+msgid ""
+"A lightweight deletion guard blocks synchronization before nextcloudcmd "
+"starts when a large share of previously known local files disappears, with "
+"Keep Paused, Restore from Nextcloud, or Approve These Deletions Once."
+msgstr "Lehká ochrana proti mazání zablokuje synchronizaci před spuštěním nextcloudcmd, když zmizí velký podíl dříve známých místních souborů, s volbami Ponechat pozastaveno, Obnovit z Nextcloudu nebo Schválit tato smazání jednou."
+
+#: src/nextsync/ui/about_content.py:50
+msgid ""
+"The account view and tray tooltip now show the current file and processed "
+"count during a sync, falling back to the state label when the engine emits "
+"no per-file output."
+msgstr "Zobrazení účtu a popisek v systémové liště nyní během synchronizace zobrazují aktuální soubor a počet zpracovaných souborů, případně se vrátí k označení stavu, pokud jádro nevypisuje výstup po souborech."
+
+#: src/nextsync/ui/about_content.py:54
+msgid "Version 2.1.0"
+msgstr "Verze 2.1.0"
+
+#: src/nextsync/ui/about_content.py:56
+msgid ""
+"Added an optional Remote Folder field to the setup wizard so an account can "
+"mirror a specific Nextcloud folder instead of the entire account root."
+msgstr "Do průvodce nastavením bylo přidáno volitelné pole Vzdálená složka, takže účet může zrcadlit konkrétní složku Nextcloudu místo celého kořene účtu."
+
+#: src/nextsync/ui/about_content.py:57
+msgid ""
+"When a remote folder is configured, the --path argument is passed to "
+"nextcloudcmd; leaving the field as / keeps the previous root-to-root "
+"behaviour."
+msgstr "Je-li nastavena vzdálená složka, předává se nextcloudcmd argument --path; ponechání pole jako / zachová předchozí chování od kořene ke kořeni."
+
+#: src/nextsync/ui/about_content.py:58
+msgid ""
+"Existing configurations migrate transparently to schema version 4 with the "
+"remote path defaulting to the account root."
+msgstr "Stávající konfigurace se průhledně migrují na verzi schématu 4, přičemž vzdálená cesta standardně ukazuje na kořen účtu."
+
+#: src/nextsync/ui/about_content.py:59
+msgid ""
+"Two accounts against the same server, user, and local folder but different "
+"remote folders are now treated as distinct accounts."
+msgstr "Dva účty ke stejnému serveru, uživateli a místní složce, ale s různými vzdálenými složkami, se nyní považují za různé účty."
+
+#: src/nextsync/ui/about_content.py:63
+msgid "Version 2.0.0"
+msgstr "Verze 2.0.0"
+
+#: src/nextsync/ui/about_content.py:65
+msgid ""
+"Added support for multiple Nextcloud accounts, each with its own "
+"synchronization, safety, and runtime settings."
+msgstr "Přidána podpora více účtů Nextcloudu, každý s vlastním nastavením synchronizace, bezpečnosti a běhu."
+
+#: src/nextsync/ui/about_content.py:66
+msgid ""
+"Existing single-account configurations are migrated automatically on first "
+"launch."
+msgstr "Stávající konfigurace s jedním účtem se při prvním spuštění automaticky migrují."
+
+#: src/nextsync/ui/about_content.py:67
+msgid ""
+"The main window now has an accounts sidebar and a per-account status and "
+"activity panel."
+msgstr "Hlavní okno má nyní postranní panel účtů a panel stavu a aktivity pro každý účet."
+
+#: src/nextsync/ui/about_content.py:68
+msgid ""
+"The tray shows an aggregated state and per-account actions for syncing, "
+"opening, and pausing."
+msgstr "Systémová lišta zobrazuje souhrnný stav a akce pro jednotlivé účty: synchronizaci, otevření a pozastavení."
+
+#: src/nextsync/ui/about_content.py:69
+msgid ""
+"Synchronizations are serialized across accounts so concurrent "
+"reconciliations do not saturate the network."
+msgstr "Synchronizace napříč účty jsou serializovány, aby souběžná slučování nezahlcovala síť."
+
+#: src/nextsync/ui/about_content.py:73
+msgid "Version 0.1.19"
+msgstr "Verze 0.1.19"
+
+#: src/nextsync/ui/about_content.py:75
+msgid ""
+"Relicensed NextSync under the GNU General Public License version 3 or later."
+msgstr "NextSync byl přelicencován na GNU General Public License verze 3 nebo novější."
+
+#: src/nextsync/ui/about_content.py:76
+msgid ""
+"About now identifies and displays the GPLv3 license using GTK's native "
+"license presentation."
+msgstr "Okno O aplikaci nyní identifikuje a zobrazuje licenci GPLv3 pomocí nativního zobrazení licence v GTK."
+
+#: src/nextsync/ui/about_content.py:77
+msgid ""
+"Updated project, Debian, AppStream, documentation, terms, and translation "
+"metadata to consistently identify the new license."
+msgstr "Aktualizovány metadata projektu, Debianu, AppStreamu, dokumentace, podmínek a překladů pro jednotné označení nové licence."
+
+#: src/nextsync/ui/about_content.py:81
+msgid "Version 0.1.18"
+msgstr "Verze 0.1.18"
+
+#: src/nextsync/ui/about_content.py:83
+msgid ""
+"Recovered explicitly from Linux inotify queue overflow by rebuilding "
+"filesystem monitoring and requesting a protected nextcloudcmd reconciliation."
+msgstr "Explicitní obnova po přetečení fronty inotify v Linuxu: znovu se vytvoří sledování systému souborů a vyžádá se chráněné sloučení přes nextcloudcmd."
+
+#: src/nextsync/ui/about_content.py:84
+msgid ""
+"Added a durable marker around nextcloudcmd that is cleared only after a "
+"successful safety baseline commit."
+msgstr "Přidána trvalá značka kolem nextcloudcmd, která se vymaže až po úspěšném uložení bezpečnostní základny."
+
+#: src/nextsync/ui/about_content.py:85
+msgid ""
+"Retained the previous last-known-good safety baseline after interrupted runs."
+msgstr "Po přerušených bězích se zachovala předchozí poslední platná bezpečnostní základna."
+
+#: src/nextsync/ui/about_content.py:89
+msgid "Version 0.1.17"
+msgstr "Verze 0.1.17"
+
+#: src/nextsync/ui/about_content.py:91
+msgid ""
+"Automatic update notices now wait until the main window is fully mapped "
+"before they are created."
+msgstr "Automatická oznámení o aktualizaci nyní čekají, až bude hlavní okno plně zobrazeno, než se vytvoří."
+
+#: src/nextsync/ui/about_content.py:92
+msgid ""
+"Update windows are no longer reassociated after becoming visible, preventing "
+"placement on another monitor at the desktop origin."
+msgstr "Okna aktualizací se po zobrazení již znovu nepřiřazují, což brání jejich zobrazení na jiném monitoru u počátku plochy."
+
+#: src/nextsync/ui/about_content.py:93
+msgid ""
+"Mandatory updates now show only Download New Version and Close Application."
+msgstr "Povinné aktualizace nyní zobrazují pouze Stáhnout novou verzi a Ukončit aplikaci."
+
+#: src/nextsync/ui/about_content.py:97
+msgid "Version 0.1.16"
+msgstr "Verze 0.1.16"
+
+#: src/nextsync/ui/about_content.py:99
+msgid ""
+"The update notice now remains above the main window when the application is "
+"opened from its launcher."
+msgstr "Oznámení o aktualizaci zůstává nad hlavním oknem, i když se aplikace otevře z nabídky spouštěče."
+
+#: src/nextsync/ui/about_content.py:100
+msgid ""
+"Download and dismissal actions remain visible above the scrollable release "
+"details."
+msgstr "Akce pro stažení a zavření zůstávají viditelné nad posuvnými podrobnostmi vydání."
+
+#: src/nextsync/ui/about_content.py:101
+msgid "Download New Version now opens the latest GitHub release directly."
+msgstr "Stáhnout novou verzi nyní otevře přímo nejnovější vydání na GitHubu."
+
+#: src/nextsync/ui/about_content.py:102
+msgid ""
+"Mandatory updates use an urgent warning presentation and keep Not Now "
+"disabled."
+msgstr "Povinné aktualizace používají urgentní upozornění a ponechávají tlačítko Teď ne zakázané."
+
+#: src/nextsync/ui/about_content.py:106
+msgid "Version 0.1.15"
+msgstr "Verze 0.1.15"
+
+#: src/nextsync/ui/about_content.py:108
+msgid ""
+"Added automatic startup update checks through a validated GitHub version "
+"manifest."
+msgstr "Přidány automatické kontroly aktualizací při spuštění prostřednictvím ověřeného manifestu verzí na GitHubu."
+
+#: src/nextsync/ui/about_content.py:109
+msgid ""
+"Optional updates remain non-blocking, while mandatory updates prevent the "
+"synchronization runtime from starting."
+msgstr "Volitelné aktualizace neblokují provoz, zatímco povinné aktualizace brání spuštění synchronizačního běhu."
+
+#: src/nextsync/ui/about_content.py:110
+msgid ""
+"Added a manual update check in About, semantic version comparison, safe "
+"failure handling, and UTC release dates."
+msgstr "Přidána ruční kontrola aktualizací v okně O aplikaci, sémantické porovnávání verzí, bezpečné ošetření chyb a data vydání v UTC."
+
+#: src/nextsync/ui/about_content.py:111
+msgid ""
+"The update window now shows a short summary and an expandable full changelog."
+msgstr "Okno aktualizace nyní zobrazuje krátký souhrn a rozbalitelný úplný seznam změn."
+
+#: src/nextsync/ui/about_content.py:115
+msgid "Version 0.1.14"
+msgstr "Verze 0.1.14"
+
+#: src/nextsync/ui/about_content.py:117
+msgid ""
+"Added a protected first synchronization with a fresh isolated server "
+"snapshot and an explicit merge review."
+msgstr "Přidána chráněná první synchronizace s čerstvým izolovaným snímkem serveru a výslovnou kontrolou sloučení."
+
+#: src/nextsync/ui/about_content.py:118
+msgid ""
+"Existing synchronization databases are archived and never silently reused "
+"during initialization."
+msgstr "Stávající databáze synchronizace se při inicializaci archivují a nikdy se tiše znovu nepoužijí."
+
+#: src/nextsync/ui/about_content.py:119
+msgid ""
+"Added a persistent safety baseline that blocks missing, replaced, empty, "
+"unreadable, or abnormally reduced local folders before nextcloudcmd starts."
+msgstr "Přidána trvalá bezpečnostní základna, která před spuštěním nextcloudcmd blokuje chybějící, nahrazené, prázdné, nečitelné nebo abnormálně zmenšené místní složky."
+
+#: src/nextsync/ui/about_content.py:120
+msgid ""
+"Added safe recovery, one-time deletion approval, preserved conflict copies, "
+"and configurable review thresholds."
+msgstr "Přidána bezpečná obnova, jednorázové schválení mazání, uchování konfliktních kopií a nastavitelné prahy kontroly."
+
+#: src/nextsync/ui/about_content.py:124
+msgid "Version 0.1.13"
+msgstr "Verze 0.1.13"
+
+#: src/nextsync/ui/about_content.py:126
+msgid ""
+"The default GNOME password collection is now unlocked before searching for "
+"the Nextcloud credential after biometric login."
+msgstr "Výchozí sbírka hesel GNOME se nyní po biometrickém přihlášení odemkne před hledáním údajů Nextcloudu."
+
+#: src/nextsync/ui/about_content.py:127
+msgid ""
+"A locked Login collection is no longer misreported as a missing stored "
+"credential during desktop autostart."
+msgstr "Uzamčená sbírka Přihlášení se při automatickém spuštění na ploše již mylně nehlásí jako chybějící uložené přihlašovací údaje."
+
+#: src/nextsync/ui/about_content.py:128
+msgid ""
+"Added diagnostic logging and a regression test for credentials hidden while "
+"the keyring is locked."
+msgstr "Přidáno diagnostické protokolování a regresní test pro přihlašovací údaje skryté při uzamčené klíčence."
+
+#: src/nextsync/ui/about_content.py:132
+msgid "Version 0.1.12"
+msgstr "Verze 0.1.12"
+
+#: src/nextsync/ui/about_content.py:134
+msgid ""
+"Fixed Debian upgrade detection by querying the live D-Bus owner instead of "
+"treating list-apps as a process list."
+msgstr "Opravena detekce aktualizací Debianu dotazem na živého vlastníka D-Bus namísto toho, aby se seznam aplikací považoval za seznam procesů."
+
+#: src/nextsync/ui/about_content.py:135
+msgid ""
+"The package now confirms that the old instance has exited before replacing "
+"application files."
+msgstr "Balíček nyní potvrzuje, že stará instance skončila, než nahradí soubory aplikace."
+
+#: src/nextsync/ui/about_content.py:136
+msgid ""
+"Replaced the inaccurate package-upgrade fixture with a regression test that "
+"matches the real GLib behavior."
+msgstr "Nepřesný scénář aktualizace balíčku byl nahrazen regresním testem odpovídajícím skutečnému chování GLib."
+
+#: src/nextsync/ui/about_content.py:140
+msgid "Version 0.1.11"
+msgstr "Verze 0.1.11"
+
+#: src/nextsync/ui/about_content.py:142
+msgid ""
+"Fixed detection of running application instances during Debian upgrades when "
+"APT/dpkg does not preserve SUDO_UID."
+msgstr "Opravena detekce běžících instancí aplikace při aktualizacích Debianu, když APT/dpkg nezachovává SUDO_UID."
+
+#: src/nextsync/ui/about_content.py:143
+msgid ""
+"Upgrades now stop and restart the application through its real per-user D-"
+"Bus session."
+msgstr "Aktualizace nyní zastaví a znovu spustí aplikaci prostřednictvím skutečné relace D-Bus uživatele."
+
+#: src/nextsync/ui/about_content.py:144
+msgid ""
+"Added an executable regression test for graceful package-upgrade shutdown "
+"and restart."
+msgstr "Přidán spustitelný regresní test pro bezpečné zastavení a restart při aktualizaci balíčku."
+
+#: src/nextsync/ui/about_content.py:148
+msgid "Version 0.1.10"
+msgstr "Verze 0.1.10"
+
+#: src/nextsync/ui/about_content.py:150
+msgid ""
+"Added the native GNOME Keyring unlock prompt required after biometric "
+"desktop login."
+msgstr "Přidána nativní výzva k odemčení GNOME Keyring, potřebná po biometrickém přihlášení na plochu."
+
+#: src/nextsync/ui/about_content.py:151
+msgid ""
+"Canceled unlocks now remain separate from invalid Nextcloud credentials "
+"without repeated automatic prompts."
+msgstr "Zrušená odemčení se nyní odlišují od neplatných přihlašovacích údajů Nextcloudu bez opakovaných automatických výzev."
+
+#: src/nextsync/ui/about_content.py:152
+msgid ""
+"File synchronization and notify_push resume together after the keyring is "
+"unlocked."
+msgstr "Synchronizace souborů a notify_push se po odemčení klíčenky obnoví společně."
+
+#: src/nextsync/ui/about_content.py:153
+msgid ""
+"Interactive Debian upgrades now gracefully stop and restart a running "
+"application."
+msgstr "Interaktivní aktualizace Debianu nyní bezpečně zastaví a restartují běžící aplikaci."
+
+#: src/nextsync/ui/about_content.py:157
+msgid "Version 0.1.9"
+msgstr "Verze 0.1.9"
+
+#: src/nextsync/ui/about_content.py:159
+msgid ""
+"Published the corrected website, source, issue, and changelog links under "
+"the canonical repository."
+msgstr "Opravené odkazy na web, zdrojový kód, hlášení problémů a seznam změn byly zveřejněny pod kanonickým repozitářem."
+
+#: src/nextsync/ui/about_content.py:163
+msgid "Version 0.1.8"
+msgstr "Verze 0.1.8"
+
+#: src/nextsync/ui/about_content.py:165
+msgid ""
+"Added native Files sidebar and desktop shortcuts for the synchronized folder."
+msgstr "Přidány nativní zástupce synchronizované složky na postranní panel Souborů a na plochu."
+
+#: src/nextsync/ui/about_content.py:166
+msgid ""
+"Added a branded folder icon and settings for all three desktop integrations."
+msgstr "Přidána ikona složky s vlastním značením a nastavení pro všechny tři integrace s plochou."
+
+#: src/nextsync/ui/about_content.py:167
+msgid ""
+"Removing the Files bookmark outside the application now updates Settings "
+"without recreating it."
+msgstr "Odebrání záložky v Souborech mimo aplikaci nyní aktualizuje Nastavení, aniž by ji znovu vytvořilo."
+
+#: src/nextsync/ui/about_content.py:171
+msgid "Version 0.1.7"
+msgstr "Verze 0.1.7"
+
+#: src/nextsync/ui/about_content.py:173
+msgid ""
+"Settings now opens independently from the tray without opening the main "
+"window."
+msgstr "Nastavení se nyní otevírá nezávisle z lišty, aniž by otevřelo hlavní okno."
+
+#: src/nextsync/ui/about_content.py:174
+msgid ""
+"The independent Settings window is released after closing to preserve the "
+"low-memory interface lifecycle."
+msgstr "Nezávislé okno Nastavení se po zavření uvolní, aby se zachoval nízkoodběrový životní cyklus rozhraní."
+
+#: src/nextsync/ui/about_content.py:178
+msgid "Version 0.1.6"
+msgstr "Verze 0.1.6"
+
+#: src/nextsync/ui/about_content.py:180
+msgid "Fixed opening Settings from the tray while the main window is closed."
+msgstr "Opraveno otevírání Nastavení z lišty, když je hlavní okno zavřené."
+
+#: src/nextsync/ui/about_content.py:181
+msgid ""
+"Reduced background memory by creating the main interface only when needed "
+"and releasing it when closed."
+msgstr "Snížena paměťová náročnost na pozadí: hlavní rozhraní se vytvoří jen v případě potřeby a po zavření se uvolní."
+
+#: src/nextsync/ui/about_content.py:182
+msgid ""
+"Bounded command output, log display, activity history, and browser login "
+"polling."
+msgstr "Omezen výstup příkazů, zobrazení protokolu, historie aktivity a dotazování přihlášení v prohlížeči."
+
+#: src/nextsync/ui/about_content.py:183
+msgid ""
+"Avoided unnecessary filesystem watcher and push connection reconfiguration."
+msgstr "Odstraněno zbytečné znovunastavování sledování systému souborů a push spojení."
+
+#: src/nextsync/ui/about_content.py:187
+msgid "Version 0.1.5"
+msgstr "Verze 0.1.5"
+
+#: src/nextsync/ui/about_content.py:189
+msgid ""
+"Activity messages can now be expanded with one click and copied from a right-"
+"click menu."
+msgstr "Zprávy aktivity lze nyní rozbalit jedním kliknutím a zkopírovat z kontextové nabídky pravým tlačítkem."
+
+#: src/nextsync/ui/about_content.py:190
+msgid ""
+"Fixed Spanish loading and completed the application translation catalog."
+msgstr "Opraveno načítání španělštiny a dokončen katalog překladů aplikace."
+
+#: src/nextsync/ui/about_content.py:194
+msgid "Version 0.1.4"
+msgstr "Verze 0.1.4"
+
+#: src/nextsync/ui/about_content.py:196
+msgid ""
+"Made the tray icon and details follow synchronization state changes live."
+msgstr "Ikona v liště a podrobnosti nyní živě sledují změny stavu synchronizace."
+
+#: src/nextsync/ui/about_content.py:197
+msgid ""
+"Added compatible StatusNotifierItem and D-Bus property change notifications."
+msgstr "Přidána kompatibilní oznámení o změnách vlastností StatusNotifierItem a D-Bus."
+
+#: src/nextsync/ui/about_content.py:201
+msgid "Version 0.1.3"
+msgstr "Verze 0.1.3"
+
+#: src/nextsync/ui/about_content.py:203
+msgid "Fixed the application icon displayed by GNOME tray hosts."
+msgstr "Opravena ikona aplikace zobrazovaná v liště GNOME."
+
+#: src/nextsync/ui/about_content.py:204
+msgid "Added icon theme, absolute SVG, and pixel fallback support."
+msgstr "Přidána podpora motivu ikon, absolutní SVG a záložní pixely."
+
+#: src/nextsync/ui/about_content.py:208
+msgid "Version 0.1.2"
+msgstr "Verze 0.1.2"
+
+#: src/nextsync/ui/about_content.py:210
+msgid "A more compact, responsive main window with a stable status header."
+msgstr "Kompaktnější a responzivnější hlavní okno se stabilní hlavičkou stavu."
+
+#: src/nextsync/ui/about_content.py:211
+msgid ""
+"Collapsible recent activity with severity icons and single-line messages."
+msgstr "Sbalitelná nedávná aktivita s ikonami závažnosti a jednořádkovými zprávami."
+
+#: src/nextsync/ui/about_content.py:212
+msgid "A working one-click tray menu and more reliable window presentation."
+msgstr "Funkční nabídka lišty jedním kliknutím a spolehlivější zobrazování oken."
+
+#: src/nextsync/ui/about_content.py:213
+msgid "Optional daily log files with configurable retention."
+msgstr "Volitelné denní soubory protokolu s nastavitelnou dobou uchování."
+
+#: src/nextsync/ui/about_content.py:214
+msgid ""
+"Expanded About, legal terms, license, credits, and changelog information."
+msgstr "Rozšířeny informace O aplikaci, právní podmínky, licence, autoři a seznam změn."
+
+#: src/nextsync/ui/about_content.py:215
+msgid ""
+"Fixed D-Bus menu variants, literal log rendering, and numeric log formatting."
+msgstr "Opraveny varianty nabídky D-Bus, doslovné vykreslování protokolu a číselné formátování protokolu."
+
+#: src/nextsync/ui/about_content.py:219
+msgid "Version 0.1.1"
+msgstr "Verze 0.1.1"
+
+#: src/nextsync/ui/about_content.py:221
+msgid ""
+"Fixed GNOME Keyring compatibility for saving, reading, and removing "
+"credentials."
+msgstr "Opravena kompatibilita s GNOME Keyring pro ukládání, čtení a odstraňování přihlašovacích údajů."
+
+#: src/nextsync/ui/about_content.py:222
+msgid "Moved Keyring operations away from the GTK main thread."
+msgstr "Operace s klíčenkou přesunuty z hlavního vlákna GTK."
+
+#: src/nextsync/ui/about_content.py:228
+msgid ""
+"Initial development release with browser login, nextcloudcmd "
+"synchronization, inotify, timers, notify_push, exclusions, logs, and GNOME "
+"integration."
+msgstr "První vývojové vydání s přihlášením v prohlížeči, synchronizací nextcloudcmd, inotify, časovači, notify_push, vyloučeními, protokoly a integrací s GNOME."
+
+#: src/nextsync/ui/about.py:36
+msgid "A lightweight Nextcloud synchronization client for Linux."
+msgstr "Nenáročný klient synchronizace Nextcloudu pro Linux."
+
+#: src/nextsync/ui/about.py:46
+msgid "Source code on GitHub"
+msgstr "Zdrojový kód na GitHubu"
+
+#: src/nextsync/ui/about.py:48
+msgid "Check for Updates"
+msgstr "Zkontrolovat aktualizace"
+
+#: src/nextsync/ui/about.py:58
+msgid "Report a problem"
+msgstr "Nahlásit problém"
+
+#: src/nextsync/ui/about.py:59
+msgid "Complete changelog"
+msgstr "Úplný seznam změn"
+
+#: src/nextsync/ui/about.py:60 src/nextsync/ui/about.py:72
+msgid "Terms of Use"
+msgstr "Podmínky užití"
+
+#: src/nextsync/ui/about.py:61
+msgid "Third-party projects and licenses"
+msgstr "Projekty třetích stran a licence"
+
+#: src/nextsync/ui/about.py:63
+msgid "Synchronization Engine"
+msgstr "Synchronizační jádro"
+
+#: src/nextsync/ui/about.py:66
+msgid "Desktop Technologies"
+msgstr "Technologie plochy"
+
+#: src/nextsync/ui/about.py:69
+msgid "Languages"
+msgstr "Jazyky"
+
+#: src/nextsync/ui/conflict_resolver.py:41
+msgid "Sync Activity and Conflicts"
+msgstr "Aktivita synchronizace a konflikty"
+
+#: src/nextsync/ui/conflict_resolver.py:71
+msgid "Refresh"
+msgstr "Obnovit"
+
+#: src/nextsync/ui/conflict_resolver.py:88
+msgid "Recent"
+msgstr "Nedávné"
+
+#: src/nextsync/ui/conflict_resolver.py:102
+msgid "Conflicts"
+msgstr "Konflikty"
+
+#: src/nextsync/ui/conflict_resolver.py:110
+msgid "No Conflicts"
+msgstr "Žádné konflikty"
+
+#: src/nextsync/ui/conflict_resolver.py:111
+msgid "No Nextcloud conflicted copies were found in this folder."
+msgstr "V této složce nebyly nalezeny žádné konfliktní kopie Nextcloudu."
+
+#: src/nextsync/ui/conflict_resolver.py:195
+#, python-brace-format
+msgid "No conflicted copies found in {folder}."
+msgstr "V {folder} nebyly nalezeny žádné konfliktní kopie."
+
+#: src/nextsync/ui/conflict_resolver.py:199
+#, python-brace-format
+msgid "{count} conflicted copy(ies) found in {folder}."
+msgstr "V {folder} bylo nalezeno {count} konfliktních kopií."
+
+#: src/nextsync/ui/conflict_resolver.py:225
+#, python-brace-format
+msgid "Original: {original} · {date} · {size} bytes"
+msgstr "Původní: {original} · {date} · {size} bajtů"
+
+#: src/nextsync/ui/conflict_resolver.py:238
+msgid "Keep Local"
+msgstr "Ponechat místní"
+
+#: src/nextsync/ui/conflict_resolver.py:239
+msgid "Keep your version, from the conflicted copy. The server version goes to the trash."
+msgstr "Ponechte svou verzi z konfliktní kopie. Verze na serveru se přesune do koše."
+
+#: src/nextsync/ui/conflict_resolver.py:243
+msgid "Keep Remote"
+msgstr "Ponechat vzdálenou"
+
+#: src/nextsync/ui/conflict_resolver.py:244
+msgid "Keep the server version. The conflicted copy, with your changes, goes to the trash."
+msgstr "Ponechte verzi na serveru. Konfliktní kopie s vašimi změnami se přesune do koše."
+
+#: src/nextsync/ui/conflict_resolver.py:249
+msgid "Open in Files"
+msgstr "Otevřít v Souborech"
+
+#: src/nextsync/ui/conflict_resolver.py:258
+#, python-brace-format
+msgid "Kept local version of {name}"
+msgstr "Ponechána místní verze souboru {name}"
+
+#: src/nextsync/ui/conflict_resolver.py:263
+#, python-brace-format
+msgid "Kept remote version of {name}"
+msgstr "Ponechána vzdálená verze souboru {name}"
+
+#: src/nextsync/ui/folder_status.py:18
+msgid "Not Configured"
+msgstr "Nenastaveno"
+
+#: src/nextsync/ui/folder_status.py:19
+msgid "Synchronized"
+msgstr "Synchronizováno"
+
+#: src/nextsync/ui/folder_status.py:20
+msgid "Automatic Sync Is Off"
+msgstr "Automatická synchronizace je vypnutá"
+
+#: src/nextsync/ui/folder_status.py:22
+msgid "Synchronizing…"
+msgstr "Synchronizace…"
+
+#: src/nextsync/ui/folder_status.py:23
+msgid "Paused"
+msgstr "Pozastaveno"
+
+#: src/nextsync/ui/folder_status.py:24
+msgid "Paused on Battery"
+msgstr "Pozastaveno na baterii"
+
+#: src/nextsync/ui/folder_status.py:25
+msgid "Offline"
+msgstr "Offline"
+
+#: src/nextsync/ui/folder_status.py:26
+msgid "Synchronization Error"
+msgstr "Chyba synchronizace"
+
+#: src/nextsync/ui/folder_status.py:27
+msgid "Account Needs Attention"
+msgstr "Účet vyžaduje pozornost"
+
+#: src/nextsync/ui/folder_status.py:28
+msgid "Password Keyring Locked"
+msgstr "Klíčenka hesel je uzamčená"
+
+#: src/nextsync/ui/folder_status.py:29 src/nextsync/ui/main_window.py:148
+msgid "Review Deletions"
+msgstr "Zkontrolovat mazání"
+
+#: src/core/notifications.rs
+msgid "Review Now"
+msgstr "Zkontrolovat nyní"
+
+#: src/core/notifications.rs
+msgid "Synchronization was paused before {count} files could be deleted from Nextcloud."
+msgstr "Synchronizace byla pozastavena, než bylo možné z Nextcloudu smazat {count} souborů."
+
+#: src/ui/main_window.rs
+msgid "Synchronization was paused before {count} file could be deleted from Nextcloud."
+msgstr "Synchronizace byla pozastavena, než bylo možné z Nextcloudu smazat {count} soubor."
+
+#: src/ui/folder_status.rs
+msgid "Review deletions"
+msgstr "Zkontrolovat mazání"
+
+#: src/nextsync/ui/folder_status.py:97
+msgid "Folder options"
+msgstr "Možnosti složky"
+
+#: src/nextsync/ui/folder_status.py:138
+msgid "Open local folder"
+msgstr "Otevřít místní složku"
+
+#: src/nextsync/ui/folder_status.py:140
+msgid "Edit ignored files"
+msgstr "Upravit ignorované soubory"
+
+#: src/nextsync/ui/folder_status.py:142
+msgid "Force sync now"
+msgstr "Vynutit synchronizaci nyní"
+
+#: src/nextsync/ui/folder_status.py:146
+msgid "Resume sync"
+msgstr "Obnovit synchronizaci"
+
+#: src/nextsync/ui/folder_status.py:146
+msgid "Pause sync"
+msgstr "Pozastavit synchronizaci"
+
+#: src/nextsync/ui/folder_status.py:153
+msgid "Remove synchronization"
+msgstr "Odebrat synchronizaci"
+
+#: src/nextsync/ui/folder_status.py:173
+#, python-brace-format
+msgid "Remote: {path}"
+msgstr "Vzdálená: {path}"
+
+#: src/nextsync/ui/log_view.py:17
+msgid "Synchronization Log"
+msgstr "Protokol synchronizace"
+
+#: src/nextsync/ui/log_view.py:46
+msgid "Auto-scroll"
+msgstr "Automatické posouvání"
+
+#: src/nextsync/ui/log_view.py:49
+msgid "Copy"
+msgstr "Kopírovat"
+
+#: src/nextsync/ui/log_view.py:52
+msgid "Open Log Folder"
+msgstr "Otevřít složku protokolů"
+
+#: src/nextsync/ui/main_window.py:109
+msgid "No Synchronization Folders"
+msgstr "Žádné složky synchronizace"
+
+#: src/nextsync/ui/main_window.py:110
+msgid "Add folders from Settings"
+msgstr "Přidejte složky v Nastavení"
+
+#: src/nextsync/ui/main_window.py:118 src/nextsync/ui/main_window.py:157
+msgid "Sync Now"
+msgstr "Synchronizovat nyní"
+
+#: src/nextsync/ui/main_window.py:124 src/nextsync/ui/main_window.py:143
+msgid "Pause Sync"
+msgstr "Pozastavit synchronizaci"
+
+#: src/nextsync/ui/main_window.py:143
+msgid "Resume Sync"
+msgstr "Obnovit synchronizaci"
+
+#: src/nextsync/ui/main_window.py:151
+msgid "Unlock Password Keyring"
+msgstr "Odemknout klíčenku hesel"
+
+#: src/nextsync/ui/main_window.py:155 src/nextsync/ui/main_window.py:237
+msgid "Sync Once"
+msgstr "Synchronizovat jednou"
+
+#: src/nextsync/ui/main_window.py:164
+msgid "Not yet synchronized"
+msgstr "Zatím nesynchronizováno"
+
+#: src/nextsync/ui/main_window.py:197
+msgid "Remove this folder from synchronization?"
+msgstr "Odebrat tuto složku ze synchronizace?"
+
+#: src/nextsync/ui/main_window.py:198
+msgid "The local folder and all files inside it will remain untouched."
+msgstr "Místní složka a všechny soubory v ní zůstanou nedotčeny."
+
+#: src/nextsync/ui/main_window.py:200 src/nextsync/ui/main_window.py:236
+#: src/nextsync/ui/settings.py:263 src/nextsync/ui/settings.py:711
+#: src/nextsync/ui/settings.py:731 src/nextsync/ui/setup.py:162
+#: src/nextsync/ui/setup.py:331
+msgid "Cancel"
+msgstr "Zrušit"
+
+#: src/nextsync/ui/main_window.py:201
+msgid "Remove Synchronization"
+msgstr "Odebrat synchronizaci"
+
+#: src/nextsync/ui/main_window.py:214
+msgid "Could not remove the folder"
+msgstr "Složku se nepodařilo odebrat"
+
+#: src/nextsync/ui/main_window.py:233
+msgid "Synchronization is paused on battery"
+msgstr "Synchronizace je pozastavena na baterii"
+
+#: src/nextsync/ui/main_window.py:234
+msgid "Run one synchronization without changing the power preference?"
+msgstr "Spustit jednu synchronizaci bez změny předvolby napájení?"
+
+#: src/nextsync/ui/main_window.py:310
+msgid "File synchronization for GNOME"
+msgstr "Synchronizace souborů pro GNOME"
+
+#: src/nextsync/ui/main_window.py:312 src/nextsync/ui/settings.py:123
+#: src/nextsync/ui/tray.py:346
+msgid "Settings"
+msgstr "Nastavení"
+
+#: src/ui/main_window.rs (hamburger menu)
+msgid "Preferences"
+msgstr "Předvolby"
+
+#: src/ui/main_window.rs:317
+msgid "About"
+msgstr "O aplikaci"
+
+#: src/ui/main_window.rs
+msgid "At the top level"
+msgstr "Na nejvyšší úrovni"
+
+#: src/nextsync/ui/main_window.py:337 src/nextsync/ui/main_window.py:351
+msgid "Accounts"
+msgstr "Účty"
+
+#: src/nextsync/ui/main_window.py:363
+msgid "Add Account"
+msgstr "Přidat účet"
+
+#: src/nextsync/ui/settings.py:26 src/nextsync/ui/settings.py:476
+msgid "Excluded Files"
+msgstr "Vyloučené soubory"
+
+#: src/nextsync/ui/settings.py:32
+msgid "Done"
+msgstr "Hotovo"
+
+#: src/nextsync/ui/settings.py:42
+msgid ""
+"Only file names, extensions, and wildcard patterns are allowed. Folders and "
+"paths cannot be excluded."
+msgstr "Povoleny jsou pouze názvy souborů, přípony a zástupné vzory. Složky a cesty nelze vyloučit."
+
+#: src/nextsync/ui/settings.py:51
+msgid "Example: *.swp"
+msgstr "Příklad: *.swp"
+
+#: src/nextsync/ui/settings.py:54
+msgid "Add Pattern"
+msgstr "Přidat vzor"
+
+#: src/nextsync/ui/settings.py:60
+msgid "Restore Defaults"
+msgstr "Obnovit výchozí"
+
+#: src/nextsync/ui/settings.py:78
+msgid "Remove pattern"
+msgstr "Odebrat vzor"
+
+#: src/nextsync/ui/settings.py:143
+msgid "General"
+msgstr "Obecné"
+
+#: src/nextsync/ui/settings.py:144
+msgid "Startup"
+msgstr "Spuštění"
+
+#: src/nextsync/ui/settings.py:146
+msgid "Start NextSync when I sign in"
+msgstr "Spouštět NextSync při přihlášení"
+
+#: src/nextsync/ui/settings.py:152
+msgid "Power"
+msgstr "Napájení"
+
+#: src/nextsync/ui/settings.py:154
+msgid "Pause synchronization while on battery"
+msgstr "Pozastavit synchronizaci na baterii"
+
+#: src/nextsync/ui/settings.py:155
+msgid "A running synchronization is allowed to finish."
+msgstr "Právě probíhající synchronizace může doběhnout."
+
+#: src/nextsync/ui/settings.py:161 src/nextsync/ui/setup.py:188
+msgid "Synchronization Folders"
+msgstr "Složky synchronizace"
+
+#: src/nextsync/ui/settings.py:166 src/nextsync/ui/settings.py:237
+#: src/nextsync/ui/setup.py:203 src/nextsync/ui/setup.py:315
+msgid "Add Folder"
+msgstr "Přidat složku"
+
+#: src/nextsync/ui/settings.py:167 src/nextsync/ui/setup.py:204
+msgid "Mirror another local folder from this account"
+msgstr "Zrcadlit další místní složku z tohoto účtu"
+
+#: src/nextsync/ui/settings.py:183
+msgid "Show in Files sidebar"
+msgstr "Zobrazit na postranním panelu Souborů"
+
+#: src/nextsync/ui/settings.py:184
+msgid "Adds the synchronized folder to the file manager sidebar."
+msgstr "Přidá synchronizovanou složku na postranní panel správce souborů."
+
+#: src/nextsync/ui/settings.py:192
+msgid "Show on Desktop"
+msgstr "Zobrazit na ploše"
+
+#: src/nextsync/ui/settings.py:193
+msgid "Creates a link to the synchronized folder on the desktop."
+msgstr "Vytvoří na ploše odkaz na synchronizovanou složku."
+
+#: src/nextsync/ui/settings.py:201
+msgid "Use special folder icon"
+msgstr "Použít speciální ikonu složky"
+
+#: src/nextsync/ui/settings.py:202
+msgid "Identifies the synchronized folder and its shortcuts in Files."
+msgstr "Označí synchronizovanou složku a její zástupce v Souborech."
+
+#: src/nextsync/ui/settings.py:218 src/nextsync/ui/setup.py:362
+#, python-brace-format
+msgid "Remote: {remote}"
+msgstr "Vzdálená: {remote}"
+
+#: src/nextsync/ui/settings.py:224
+msgid "Remove folder"
+msgstr "Odebrat složku"
+
+#: src/nextsync/ui/settings.py:238 src/nextsync/ui/setup.py:316
+msgid ""
+"Choose a local folder and an optional remote folder to mirror from this "
+"account."
+msgstr "Vyberte místní složku a volitelnou vzdálenou složku, kterou chcete z tohoto účtu zrcadlit."
+
+#: src/nextsync/ui/settings.py:242 src/nextsync/ui/setup.py:320
+msgid "Local folder"
+msgstr "Místní složka"
+
+#: src/nextsync/ui/settings.py:252
+msgid "Remote folder (empty: use the local folder name)"
+msgstr "Vzdálená složka (prázdná: použije se název místní složky)"
+
+#: src/nextsync/ui/settings.py:258
+msgid "Choose an existing remote folder"
+msgstr "Vybrat existující vzdálenou složku"
+
+#: src/nextsync/ui/settings.py:264 src/nextsync/ui/setup.py:332
+msgid "Add"
+msgstr "Přidat"
+
+#: src/nextsync/ui/settings.py:273 src/nextsync/ui/setup.py:344
+msgid "Choose an absolute local folder."
+msgstr "Vyberte absolutní místní složku."
+
+#: src/nextsync/ui/settings.py:334 src/nextsync/ui/setup.py:377
+msgid "Choose NextCloud Folder"
+msgstr "Vybrat složku NextCloud"
+
+msgid "Choose OpenCloud Folder"
+msgstr "Vybrat složku OpenCloud"
+
+msgid "This space has no folders."
+msgstr "Tento prostor nemá žádné složky."
+
+msgid "shared"
+msgstr "sdílená"
+
+#: src/nextsync/ui/settings.py:419
+msgid "Synchronization"
+msgstr "Synchronizace"
+
+#: src/nextsync/ui/settings.py:422
+msgid "Automatic synchronization is off. Files synchronize only with Sync Now."
+msgstr "Automatická synchronizace je vypnutá. Soubory se synchronizují jen po Synchronizovat nyní."
+
+#: src/nextsync/ui/settings.py:428
+msgid "Local Changes"
+msgstr "Místní změny"
+
+#: src/nextsync/ui/settings.py:430
+msgid "Monitor filesystem changes"
+msgstr "Sledovat změny systému souborů"
+
+#: src/nextsync/ui/settings.py:431
+msgid "Synchronizes shortly after a local file changes."
+msgstr "Synchronizuje krátce po změně místního souboru."
+
+#: src/nextsync/ui/settings.py:435
+msgid "Run a local interval"
+msgstr "Spouštět místní interval"
+
+#: src/nextsync/ui/settings.py:438
+msgid "Local interval (minutes)"
+msgstr "Místní interval (minuty)"
+
+#: src/nextsync/ui/settings.py:449
+msgid "Remote Changes"
+msgstr "Vzdálené změny"
+
+#: src/nextsync/ui/settings.py:451
+msgid "Use server push notifications"
+msgstr "Používat push oznámení serveru"
+
+#: src/nextsync/ui/settings.py:452
+msgid "Near-real-time detection when notify_push is supported."
+msgstr "Detekce téměř v reálném čase, pokud je podporován notify_push."
+
+#: src/nextsync/ui/settings.py:456
+msgid "Run a remote interval"
+msgstr "Spouštět vzdálený interval"
+
+#: src/nextsync/ui/settings.py:457
+msgid "Recommended because push delivery is best effort."
+msgstr "Doporučeno, protože doručování push je nejlepší snahou."
+
+#: src/nextsync/ui/settings.py:461
+msgid "Remote interval (minutes)"
+msgstr "Vzdálený interval (minuty)"
+
+#: src/ui/settings.rs
+msgid "Sync hidden files and folders"
+msgstr "Synchronizovat skryté soubory a složky"
+
+#: src/ui/settings.rs
+msgid ""
+"Dot-prefixed files and folders are skipped when off. Exclude patterns still "
+"apply."
+msgstr "Při vypnutí se přeskakují soubory a složky začínající tečkou. Vzory vyloučení se stále uplatňují."
+
+#: src/nextsync/ui/settings.py:471
+msgid "Push connection"
+msgstr "Push spojení"
+
+#: src/nextsync/ui/settings.py:471
+msgid "Not connected"
+msgstr "Nepřipojeno"
+
+#: src/nextsync/ui/settings.py:478
+msgid "Exclude disposable files"
+msgstr "Vyloučit jednorázové soubory"
+
+#: src/nextsync/ui/settings.py:479
+msgid "Hidden files remain synchronized unless a rule matches."
+msgstr "Skryté soubory se synchronizují, dokud neodpovídají nějakému pravidlu."
+
+#: src/nextsync/ui/settings.py:485
+msgid "File patterns"
+msgstr "Vzory souborů"
+
+#: src/nextsync/ui/settings.py:486
+msgid "Names, extensions, and wildcard patterns"
+msgstr "Názvy, přípony a zástupné vzory"
+
+#: src/nextsync/ui/settings.py:494
+msgid "Reliability"
+msgstr "Spolehlivost"
+
+#: src/nextsync/ui/settings.py:495
+msgid "Maximum sync retries"
+msgstr "Maximální počet pokusů synchronizace"
+
+#: src/nextsync/ui/settings.py:502
+msgid "Network"
+msgstr "Síť"
+
+#: src/nextsync/ui/settings.py:503 src/nextsync/ui/setup.py:398
+msgid "Server"
+msgstr "Server"
+
+#: src/nextsync/ui/settings.py:507
+msgid "Proxy"
+msgstr "Proxy"
+
+#: src/nextsync/ui/settings.py:508 src/nextsync/ui/settings.py:695
+msgid "Custom HTTP proxy"
+msgstr "Vlastní HTTP proxy"
+
+#: src/nextsync/ui/settings.py:514
+msgid "TLS"
+msgstr "TLS"
+
+#: src/nextsync/ui/settings.py:516 src/nextsync/ui/setup.py:122
+msgid "Allow invalid or self-signed certificates"
+msgstr "Povolit neplatné nebo samopodepsané certifikáty"
+
+#: src/nextsync/ui/settings.py:517 src/nextsync/ui/setup.py:123
+msgid "This weakens connection security. Enable only for a server you trust."
+msgstr "Toto oslabuje zabezpečení připojení. Zapněte pouze pro server, kterému důvěřujete."
+
+#: src/nextsync/ui/settings.py:526
+msgid "Advanced"
+msgstr "Pokročilé"
+
+#: src/ui/settings.rs
+msgid "Advanced synchronization"
+msgstr "Pokročilá synchronizace"
+
+#: src/nextsync/ui/settings.py:527
+msgid "Logging"
+msgstr "Protokolování"
+
+#: src/nextsync/ui/settings.py:530
+msgid "Save log files"
+msgstr "Ukládat soubory protokolu"
+
+#: src/nextsync/ui/settings.py:531
+msgid "Live activity remains available when file logging is off."
+msgstr "Živá aktivita zůstává dostupná i při vypnutém souborovém protokolování."
+
+#: src/nextsync/ui/settings.py:537
+msgid "Keep daily logs (days)"
+msgstr "Uchovávat denní protokoly (dny)"
+
+#: src/nextsync/ui/settings.py:543
+msgid "Log folder"
+msgstr "Složka protokolů"
+
+#: src/nextsync/ui/settings.py:553
+msgid "Daily file naming"
+msgstr "Pojmenování denních souborů"
+
+#: src/nextsync/ui/settings.py:559
+msgid "Detailed synchronization output"
+msgstr "Podrobný výstup synchronizace"
+
+#: src/nextsync/ui/settings.py:567
+msgid "Deletion Guard"
+msgstr "Ochrana proti mazání"
+
+#: src/nextsync/ui/settings.py:569
+msgid ""
+"Blocks synchronization before nextcloudcmd starts when too many previously "
+"synchronized local files disappear."
+msgstr "Zablokuje synchronizaci před spuštěním nextcloudcmd, když zmizí příliš mnoho dříve synchronizovaných místních souborů."
+
+#: src/nextsync/ui/settings.py:573
+msgid "Protect against mass local deletion"
+msgstr "Chránit před hromadným místním mazáním"
+
+#: src/nextsync/ui/settings.py:574
+msgid "Recommended. Stops sync when the local folder loses many files at once."
+msgstr "Doporučeno. Zastaví synchronizaci, když místní složka najednou ztratí mnoho souborů."
+
+#: src/nextsync/ui/settings.py:580
+msgid "Review after this many missing files"
+msgstr "Zkontrolovat po tomto počtu chybějících souborů"
+
+#: src/nextsync/ui/settings.py:586
+msgid "Review after this percentage is missing"
+msgstr "Zkontrolovat po tomto procentu chybějících"
+
+#: src/nextsync/ui/settings.py:596
+msgid "Diagnostics"
+msgstr "Diagnostika"
+
+#: src/nextsync/ui/settings.py:599
+msgid "inotify watches"
+msgstr "inotify sledování"
+
+#: src/nextsync/ui/settings.py:603
+msgid "notify_push"
+msgstr "notify_push"
+
+#: src/nextsync/ui/settings.py:607
+msgid "Last exit code"
+msgstr "Kód posledního ukončení"
+
+#: src/nextsync/ui/settings.py:607
+msgid "None"
+msgstr "Žádný"
+
+#: src/nextsync/ui/settings.py:611 src/nextsync/ui/setup.py:399
+msgid "Account"
+msgstr "Účet"
+
+#: src/nextsync/ui/settings.py:613
+msgid ""
+"Removing the account only removes the connection; your local folders and "
+"files are never touched."
+msgstr "Odebrání účtu pouze zruší připojení; vaše místní složky a soubory nikdy nebudou dotčeny."
+
+#: src/nextsync/ui/settings.py:617 src/nextsync/ui/settings.py:732
+msgid "Remove Account"
+msgstr "Odebrat účet"
+
+#: src/nextsync/ui/settings.py:618
+msgid "Rarely needed. Keeps all local files."
+msgstr "Málokdy potřeba. Zachová všechny místní soubory."
+
+#: src/nextsync/ui/settings.py:699
+msgid "Invalid HTTP proxy URL"
+msgstr "Neplatná URL HTTP proxy"
+
+#: src/nextsync/ui/settings.py:708
+msgid "Remove Nextcloud Account?"
+msgstr "Odebrat účet Nextcloud?"
+
+#: src/nextsync/ui/settings.py:709
+msgid ""
+"No files are deleted: neither the local synchronized folders nor anything "
+"on the server. Only this app forgets the account, its credentials and its "
+"sync configuration."
+msgstr "Nesmažou se žádné soubory: ani místní synchronizované složky, ani cokoli na serveru. Pouze tato aplikace zapomene účet, jeho přihlašovací údaje a jeho konfiguraci synchronizace."
+
+#: src/nextsync/ui/settings.py:712 src/nextsync/ui/setup.py:133
+msgid "Continue"
+msgstr "Pokračovat"
+
+#: src/nextsync/ui/settings.py:722
+#, python-brace-format
+msgid "Remove {name}?"
+msgstr "Odebrat {name}?"
+
+#: src/nextsync/ui/settings.py:725
+msgid ""
+"Type “remove” to confirm. This cannot be undone and stops synchronization "
+"immediately. No files are deleted, locally or on the server; the account "
+"is simply forgotten in this app."
+msgstr "Pro potvrzení napište „remove“. Tuto akci nelze vrátit zpět a okamžitě zastaví synchronizaci. Nesmažou se žádné soubory, místně ani na serveru; účet se v této aplikaci jednoduše zapomene."
+
+#: src/nextsync/ui/settings.py:727
+msgid "Type “remove”"
+msgstr "Napište „remove“"
+
+#: src/nextsync/ui/settings.py:746
+msgid "Type “remove” to confirm account removal."
+msgstr "Pro potvrzení odebrání účtu napište „remove“."
+
+#: src/nextsync/ui/setup.py:84
+msgid "A lightweight desktop synchronizer for Nextcloud."
+msgstr "Nenáročný synchronizátor plochy pro Nextcloud."
+
+#: src/nextsync/ui/setup.py:89
+msgid ""
+"Your complete Nextcloud file tree will be stored physically on this computer "
+"and synchronized in both directions."
+msgstr "Celý strom souborů Nextcloudu se uloží fyzicky na tomto počítači a bude synchronizován oběma směry."
+
+#: src/nextsync/ui/setup.py:101
+msgid "Get Started"
+msgstr "Začít"
+
+#: src/nextsync/ui/setup.py:108
+msgid "Connect to Nextcloud"
+msgstr "Připojit k Nextcloudu"
+
+#: src/nextsync/ui/setup.py:111
+msgid "Enter the address you normally use to open Nextcloud in a browser."
+msgstr "Zadejte adresu, kterou běžně používáte k otevření Nextcloudu v prohlížeči."
+
+#: src/nextsync/ui/setup.py:118
+msgid "Nextcloud server URL"
+msgstr "URL serveru Nextcloud"
+
+#: src/nextsync/ui/setup.py:130 src/nextsync/ui/setup.py:177
+#: src/nextsync/ui/setup.py:213 src/nextsync/ui/setup.py:235
+msgid "Back"
+msgstr "Zpět"
+
+#: src/nextsync/ui/setup.py:141
+msgid "Sign In"
+msgstr "Přihlásit se"
+
+#: src/nextsync/ui/setup.py:144
+msgid "Sign in with browser"
+msgstr "Přihlásit se přes prohlížeč"
+
+#: src/nextsync/ui/setup.py:145
+msgid "Recommended. Supports two-factor authentication."
+msgstr "Doporučeno. Podporuje dvoufaktorové ověření."
+
+#: src/nextsync/ui/setup.py:156
+msgid "Waiting for authorization in your browser…"
+msgstr "Čekání na autorizaci v prohlížeči…"
+
+#: src/nextsync/ui/setup.py:159
+msgid "Open Browser Again"
+msgstr "Znovu otevřít prohlížeč"
+
+#: src/nextsync/ui/setup.py:168
+msgid "Manual Sign In"
+msgstr "Ruční přihlášení"
+
+#: src/nextsync/ui/setup.py:169
+msgid "Username"
+msgstr "Uživatelské jméno"
+
+#: src/nextsync/ui/setup.py:170
+msgid "Password or app password"
+msgstr "Heslo nebo heslo aplikace"
+
+#: src/nextsync/ui/setup.py:180
+msgid "Sign In Manually"
+msgstr "Přihlásit se ručně"
+
+#: src/nextsync/ui/setup.py:191
+msgid ""
+"Choose the local folders to mirror from this account. You can add several, "
+"or finish now and add folders later from Settings."
+msgstr "Vyberte místní složky, které chcete z tohoto účtu zrcadlit. Můžete jich přidat několik nebo nyní skončit a složky přidat později v Nastavení."
+
+#: src/nextsync/ui/setup.py:216
+msgid "Review Setup"
+msgstr "Zkontrolovat nastavení"
+
+#: src/nextsync/ui/setup.py:224
+msgid "Ready to Synchronize"
+msgstr "Připraveno k synchronizaci"
+
+#: src/nextsync/ui/setup.py:228 src/nextsync/ui/setup.py:415
+msgid ""
+"The chosen folders will be mirrored in both directions using the Nextcloud "
+"synchronization engine."
+msgstr "Vybrané složky budou zrcadleny oběma směry pomocí synchronizačního jádra Nextcloudu."
+
+#: src/nextsync/ui/setup.py:238 src/nextsync/ui/setup.py:413
+msgid "Start Synchronizing"
+msgstr "Spustit synchronizaci"
+
+#: src/nextsync/ui/setup.py:268
+msgid "Browser sign-in was cancelled."
+msgstr "Přihlášení v prohlížeči bylo zrušeno."
+
+#: src/nextcloud/login_flow.rs
+msgid "Network error."
+msgstr "Chyba sítě."
+
+#: src/nextcloud/login_flow.rs
+msgid "Login Flow returned HTTP {status}."
+msgstr "Login Flow vrátil HTTP {status}."
+
+#: src/nextcloud/login_flow.rs
+msgid "Invalid Login Flow response."
+msgstr "Neplatná odpověď Login Flow."
+
+#: src/nextcloud/login_flow.rs
+msgid "Login authorization returned HTTP {status}."
+msgstr "Autorizace přihlášení vrátila HTTP {status}."
+
+#: src/nextcloud/login_flow.rs
+msgid "Invalid authorization response."
+msgstr "Neplatná odpověď autorizace."
+
+#: src/ui/setup.rs
+msgid "Browser authorization expired after 20 minutes."
+msgstr "Autorizace v prohlížeči vypršela po 20 minutách."
+
+#: src/ui/setup.rs
+msgid "Copy Link"
+msgstr "Kopírovat odkaz"
+
+#: src/ui/setup.rs
+msgid "Could not store the account password: {message}"
+msgstr "Heslo účtu se nepodařilo uložit: {message}"
+
+#: src/nextsync/ui/setup.py:283
+msgid "Enter a username and password or app password."
+msgstr "Zadejte uživatelské jméno a heslo nebo heslo aplikace."
+
+#: src/nextsync/ui/setup.py:286
+msgid "Checking account…"
+msgstr "Kontrola účtu…"
+
+#: src/nextsync/ui/setup.py:291
+msgid "Could not sign in."
+msgstr "Přihlášení se nezdařilo."
+
+#: src/nextsync/ui/setup.py:300
+msgid "Saving account securely…"
+msgstr "Bezpečné ukládání účtu…"
+
+#: src/nextsync/ui/setup.py:304
+msgid "Could not store the account password."
+msgstr "Heslo účtu se nepodařilo uložit."
+
+#: src/nextsync/ui/setup.py:327
+msgid "Remote folder (optional, default /)"
+msgstr "Vzdálená složka (volitelná, výchozí /)"
+
+#: src/nextsync/ui/setup.py:353
+msgid "This local folder is already added."
+msgstr "Tato místní složka je již přidána."
+
+#: src/storage/config.rs
+msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
+msgstr "Tato místní složka je již nastavena. Nejprve ji odeberte, chcete-li ji synchronizovat s jinou vzdálenou složkou."
+
+#: src/core/scheduler.rs
+msgid "This local folder is configured twice. Remove one of them."
+msgstr "Tato místní složka je nastavena dvakrát. Odeberte jednu z nich."
+
+#: src/storage/config.rs
+msgid "The previous synchronization history of this folder could not be set aside. Try again in a moment."
+msgstr "Předchozí historii synchronizace této složky se nepodařilo odložit. Zkuste to za chvíli znovu."
+
+#: src/nextsync/ui/setup.py:403
+msgid "No Folders"
+msgstr "Žádné složky"
+
+#: src/nextsync/ui/setup.py:404
+msgid ""
+"Connected without synchronization folders. Add them later from Settings."
+msgstr "Připojeno bez složek synchronizace. Přidejte je později v Nastavení."
+
+#: src/nextsync/ui/setup.py:408
+msgid "Finish Setup"
+msgstr "Dokončit nastavení"
+
+#: src/nextsync/ui/setup.py:410
+msgid ""
+"The account will be connected without synchronizing any folder. You can add "
+"folders later from Settings."
+msgstr "Účet bude připojen bez synchronizace jakékoli složky. Složky můžete později přidat v Nastavení."
+
+#: src/nextsync/ui/setup.py:421
+msgid "Local Folder"
+msgstr "Místní složka"
+
+#: src/nextsync/ui/setup.py:428
+msgid "Remote Folder"
+msgstr "Vzdálená složka"
+
+#: src/nextsync/ui/setup.py:433
+msgid "Local Detection"
+msgstr "Místní detekce"
+
+#: src/nextsync/ui/setup.py:433
+msgid "Filesystem monitor"
+msgstr "Sledování systému souborů"
+
+#: src/nextsync/ui/setup.py:434
+msgid "Remote Detection"
+msgstr "Vzdálená detekce"
+
+#: src/nextsync/ui/setup.py:434
+msgid "Server push + every 10 minutes"
+msgstr "Push serveru + každých 10 minut"
+
+#: src/nextsync/ui/setup.py:476
+#, python-brace-format
+msgid ""
+"Connect {account} and start syncing {count} folder(s) ({folders}) now? Both "
+"sides are empty; synchronization will keep them in sync as empty mirrors."
+msgstr "Připojit {account} a začít nyní synchronizovat {count} složek ({folders})? Obě strany jsou prázdné; synchronizace je udrží jako prázdná zrcadla."
+
+#: src/nextsync/ui/setup.py:481
+#, python-brace-format
+msgid ""
+"Connect {account} and start syncing {count} folder(s) ({folders}) now? The "
+"remote folders already contain files; they will be downloaded."
+msgstr "Připojit {account} a začít nyní synchronizovat {count} složek ({folders})? Vzdálené složky již obsahují soubory; budou staženy."
+
+#: src/nextsync/ui/setup.py:486
+#, python-brace-format
+msgid ""
+"Connect {account} and start syncing {count} folder(s) ({folders}) now? The "
+"local folders already contain files; they will be uploaded."
+msgstr "Připojit {account} a začít nyní synchronizovat {count} složek ({folders})? Místní složky již obsahují soubory; budou nahrány."
+
+#: src/nextsync/ui/setup.py:491
+#, python-brace-format
+msgid ""
+"Connect {account} and start syncing {count} folder(s) ({folders}) now? Files "
+"that changed on both sides will be preserved as {conflict} (Nextcloud "
+"conflicted copy <date>).<ext>."
+msgstr "Připojit {account} a začít nyní synchronizovat {count} složek ({folders})? Soubory změněné na obou stranách budou uchovány jako {conflict} (Nextcloud conflicted copy <date>).<ext>."
+
+#: src/nextsync/ui/setup.py:495
+msgid "Start Synchronizing?"
+msgstr "Spustit synchronizaci?"
+
+#: src/nextsync/ui/setup.py:496
+msgid "Back to setup"
+msgstr "Zpět na nastavení"
+
+#: src/nextsync/ui/setup.py:497
+msgid "Start"
+msgstr "Spustit"
+
+#: src/nextsync/ui/tray.py:266
+#, python-brace-format
+msgid "NextSync - {state}"
+msgstr "NextSync - {state}"
+
+#: src/nextsync/ui/tray.py:270
+msgid "Syncing"
+msgstr "Synchronizace"
+
+#: src/nextsync/ui/tray.py:345
+msgid "Open NextSync"
+msgstr "Otevřít NextSync"
+
+#: src/ui/tray.rs (tray menu, issue #32)
+msgid "Log"
+msgstr "Protokol"
+
+#: src/nextsync/ui/tray.py:347
+msgid "Quit"
+msgstr "Ukončit"
+
+#: src/nextsync/ui/update_window.py:29
+msgid "Required Update"
+msgstr "Povinná aktualizace"
+
+#: src/nextsync/ui/update_window.py:29
+msgid "Update Available"
+msgstr "Dostupná aktualizace"
+
+#: src/nextsync/ui/update_window.py:73
+msgid "Mandatory update available"
+msgstr "Je dostupná povinná aktualizace"
+
+#: src/nextsync/ui/update_window.py:75
+msgid "A new version is available"
+msgstr "Je dostupná nová verze"
+
+#: src/nextsync/ui/update_window.py:85
+msgid ""
+"This update is mandatory. NextSync will not start synchronization or allow "
+"use of the current version."
+msgstr "Tato aktualizace je povinná. NextSync nespustí synchronizaci ani neumožní používat aktuální verzi."
+
+#: src/nextsync/ui/update_window.py:90
+msgid ""
+"This update is optional. NextSync can continue running while you decide when "
+"to install it."
+msgstr "Tato aktualizace je volitelná. NextSync může dál běžet, dokud se nerozhodnete, kdy ji nainstalovat."
+
+#: src/nextsync/ui/update_window.py:106
+msgid "Download New Version"
+msgstr "Stáhnout novou verzi"
+
+#: src/nextsync/ui/update_window.py:112
+msgid "Close Application"
+msgstr "Ukončit aplikaci"
+
+#: src/nextsync/ui/update_window.py:117
+msgid "Not Now"
+msgstr "Teď ne"
+
+#: src/nextsync/ui/update_window.py:138
+msgid "Version Information"
+msgstr "Informace o verzi"
+
+#: src/nextsync/ui/update_window.py:140
+msgid "Installed version"
+msgstr "Nainstalovaná verze"
+
+#: src/nextsync/ui/update_window.py:144
+msgid "Available version"
+msgstr "Dostupná verze"
+
+#: src/nextsync/ui/update_window.py:149
+msgid "Released at"
+msgstr "Vydáno"
+
+#: src/nextsync/ui/update_window.py:154
+msgid "What's New"
+msgstr "Novinky"
+
+#: src/nextsync/ui/update_window.py:163
+msgid "Full Changelog"
+msgstr "Úplný seznam změn"
+
+#: src/nextsync/ui/update_window.py:164
+#, python-brace-format
+msgid "{count} changes in this release"
+msgstr "{count} změn v tomto vydání"
+
+#: src/ui/settings.rs
+msgid "Could not authenticate with the server."
+msgstr "Přihlášení k serveru se nezdařilo."
+
+#: src/ui/settings.rs
+msgid "Could not reach the server."
+msgstr "Server nebyl dostupný."
+
+#: src/ui/settings.rs
+msgid "No saved credentials for this account."
+msgstr "Pro tento účet nejsou uloženy žádné přihlašovací údaje."
+
+#: src/ui/main_window.rs src/ui/settings.rs src/ui/setup.rs
+msgid "Add a local folder to synchronize"
+msgstr "Přidejte místní složku k synchronizaci"
+
+#: src/ui/main_window.rs
+msgid "Add a new account"
+msgstr "Přidat nový účet"
+
+#: src/ui/settings.rs
+msgid "Choose a local folder to synchronize"
+msgstr "Vyberte místní složku k synchronizaci"
+
+#: src/ui/setup.rs
+msgid "Choose the synchronization provider"
+msgstr "Vyberte poskytovatele synchronizace"
+
+#: src/ui/setup.rs
+msgid "Continue to the next step"
+msgstr "Pokračovat na další krok"
+
+#: src/ui/settings.rs
+msgid "Disconnect this account; local files are kept"
+msgstr "Odpojit tento účet; místní soubory zůstanou zachovány"
+
+#: src/ui/setup.rs
+msgid "Finish setup and start synchronizing"
+msgstr "Dokončit nastavení a spustit synchronizaci"
+
+#: src/ui/setup.rs
+msgid "Go back to the previous step"
+msgstr "Vrátit se na předchozí krok"
+
+#: src/ui/setup.rs
+msgid "No space discovered for this account. Sign in again to retry the discovery."
+msgstr "Pro tento účet nebyl nalezen žádný prostor. Přihlaste se znovu a zkuste vyhledání opakovat."
+
+#: src/ui/setup.rs
+msgid "No OpenCloud space was discovered for this account. Sign in again to retry the discovery."
+msgstr "Pro tento účet nebyl nalezen žádný prostor OpenCloud. Přihlaste se znovu a zkuste vyhledání opakovat."
+
+#: src/ui/main_window.rs
+msgid "Pause or resume synchronization"
+msgstr "Pozastavit nebo obnovit synchronizaci"
+
+#: src/ui/settings.rs
+msgid "Reset the exclusion patterns to the recommended defaults"
+msgstr "Obnovit vzory vyloučení na doporučené výchozí hodnoty"
+
+#: src/ui/settings.rs
+msgid "Save the custom HTTP proxy"
+msgstr "Uložit vlastní HTTP proxy"
+
+#: src/ui/main_window.rs
+msgid "Synchronize this account now"
+msgstr "Synchronizovat tento účet nyní"
+
+#: src/ui/setup.rs
+msgid "The address of your Nextcloud or OpenCloud server"
+msgstr "Adresa vašeho serveru Nextcloud nebo OpenCloud"
+
+#: src/ui/setup.rs
+msgid "Your account password or app password"
+msgstr "Heslo vašeho účtu nebo heslo aplikace"
+
+#: src/ui/setup.rs
+msgid "Your account user name"
+msgstr "Uživatelské jméno vašeho účtu"
+
+#: src/ui/settings.rs
+msgid "Authentication"
+msgstr "Ověření"
+
+#: src/ui/settings.rs
+msgid "Use Sign in again when the stored credentials are missing or rejected."
+msgstr "Použijte Přihlásit se znovu, když uložené přihlašovací údaje chybí nebo jsou odmítnuty."
+
+#: src/ui/settings.rs
+msgid "Sign in again"
+msgstr "Přihlásit se znovu"
+
+#: src/ui/settings.rs
+msgid "Re-enter the username and password for this account"
+msgstr "Znovu zadejte uživatelské jméno a heslo tohoto účtu"
+
+#: src/ui/settings.rs
+msgid "Re-enter credentials without removing the account"
+msgstr "Znovu zadejte přihlašovací údaje bez odebrání účtu"
+
+#: src/ui/settings.rs
+msgid "Re-enter the credentials for this account. The previous password is replaced."
+msgstr "Znovu zadejte přihlašovací údaje tohoto účtu. Předchozí heslo bude nahrazeno."
+
+#: src/ui/settings.rs
+msgid "Username and password are required."
+msgstr "Uživatelské jméno a heslo jsou povinné."
+
+#: src/ui/settings.rs
+msgid "Checking credentials…"
+msgstr "Kontrola přihlašovacích údajů…"
+
+#: src/ui/settings.rs
+msgid "Could not save credentials."
+msgstr "Přihlašovací údaje se nepodařilo uložit."
+
+#: src/ui/settings.rs
+msgid "Could not update the account."
+msgstr "Účet se nepodařilo aktualizovat."
+
+#: src/ui/settings.rs
+msgid "Signed in."
+msgstr "Přihlášeno."
+
+#: src/ui/settings.rs
+msgid "Could not verify the credentials."
+msgstr "Přihlašovací údaje se nepodařilo ověřit."
+
+#: src/core/account_runtime.rs
+msgid "Synchronization completed"
+msgstr "Synchronizace dokončena"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization completed with conflicts"
+msgstr "Synchronizace dokončena s konflikty"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization failed: credentials rejected"
+msgstr "Synchronizace se nezdařila: přihlašovací údaje odmítnuty"
+
+#: src/core/scheduler.rs
+msgid "Synchronization failed — view the log"
+msgstr "Synchronizace se nezdařila - zobrazit protokol"
+
+#~ msgid "The local synchronization folder is missing or unavailable."
+#~ msgstr "La carpeta de sincronización local no existe o no está disponible."
+
+#~ msgid "A previously populated synchronization folder is now empty."
+#~ msgstr "Una carpeta de sincronización antes con contenido está ahora vacía."
+
+#~ msgid "Checking the local folder…"
+#~ msgstr "Comprobando la carpeta local…"
+
+#~ msgid "Could not read the account credential"
+#~ msgstr "No se pudo leer la credencial de la cuenta"
+
+#~ msgid "Your Nextcloud account needs attention"
+#~ msgstr "Tu cuenta de Nextcloud necesita atención"
+
+#~ msgid "Last Successful Sync"
+#~ msgstr "Última sincronización correcta"
+
+#~ msgid "Recent Activity"
+#~ msgstr "Actividad reciente"
+
+#~ msgid "No activity in this session"
+#~ msgstr "Sin actividad en esta sesión"
+
+#~ msgid "View Synchronization Log"
+#~ msgstr "Ver registro de sincronización"
+
+#~ msgid "Resolve Conflicts"
+#~ msgstr "Resolver conflictos"
+
+#~ msgid "Your files are ready."
+#~ msgstr "Tus archivos están listos."
+
+#~ msgid "Downloading"
+#~ msgstr "Descargando"
+
+#~ msgid "Uploading"
+#~ msgstr "Subiendo"
+
+#~ msgid "Deleting"
+#~ msgstr "Eliminando"
+
+#~ msgid "Conflict"
+#~ msgstr "Conflicto"
+
+#~ msgid "Skipped"
+#~ msgstr "Omitido"
+
+#~ msgid "Synchronizing"
+#~ msgstr "Sincronizando"
+
+#~ msgid "Information"
+#~ msgstr "Información"
+
+#~ msgid "Copy Message"
+#~ msgstr "Copiar mensaje"
+
+#~ msgid "Message copied"
+#~ msgstr "Mensaje copiado"
+
+#~ msgid "1 event in this session"
+#~ msgstr "1 evento en esta sesión"
+
+#, python-brace-format
+#~ msgid "{count} events in this session"
+#~ msgstr "{count} eventos en esta sesión"
+
+#~ msgid "Local files will not be deleted."
+#~ msgstr "Los archivos locales no se eliminarán."
+
+#~ msgid "Open NextCloud Folder"
+#~ msgstr "Abrir carpeta de Nextcloud"
+
+#~ msgid "View Sync Log"
+#~ msgstr "Ver registro de sincronización"
+
+#~ msgid "Open Folder"
+#~ msgstr "Abrir carpeta"
+
+#~ msgid "Remote folder"
+#~ msgstr "Carpeta remota"
+
+#~ msgid "Run a local safety interval"
+#~ msgstr "Ejecutar un intervalo local de seguridad"
+
+#~ msgid "Run a remote safety interval"
+#~ msgstr "Ejecutar un intervalo remoto de seguridad"
+
+#~ msgid "Choose Local Folder"
+#~ msgstr "Elegir carpeta local"
+
+#~ msgid "Local NextCloud folder"
+#~ msgstr "Carpeta local de NextCloud"
+
+#~ msgid "Open Releases Page"
+#~ msgstr "Abrir la página de versiones"
+
+#~ msgid "This version must be updated"
+#~ msgstr "Esta versión debe actualizarse"
+
+#~ msgid "This folder is not empty"
+#~ msgstr "Esta carpeta no está vacía"
+
+#~ msgid "Use This Folder"
+#~ msgstr "Usar esta carpeta"
+
+#: src/ui/main_window.rs
+msgid "System"
+msgstr "Systém"
+
+#: src/ui/main_window.rs
+msgid "Light"
+msgstr "Světlé"
+
+#: src/ui/main_window.rs
+msgid "Dark"
+msgstr "Tmavé"
+
+#: src/ui/settings.rs
+msgid "Remove account"
+msgstr "Odebrat účet"
+
+#: src/ui/settings.rs
+msgid "Show desktop notifications"
+msgstr "Zobrazovat oznámení na ploše"
+
+#: src/ui/settings.rs
+msgid "Authentication and synchronization failures"
+msgstr "Selhání ověření a synchronizace"
+
+#: src/ui/settings.rs
+msgid "Show server notifications"
+msgstr "Zobrazovat oznámení serveru"
+
+#: src/ui/settings.rs
+msgid "New shares, comments and mentions from your account"
+msgstr "Nové sdílené položky, komentáře a zmínky z vašeho účtu"
+
+#: src/ui/settings.rs
+msgid "Notifications"
+msgstr "Oznámení"
+
+#: src/core/notifications.rs
+msgid "The server rejected the account credentials."
+msgstr "Server odmítl přihlašovací údaje účtu."
+
+#: src/core/notifications.rs
+msgid "The password keyring is locked."
+msgstr "Klíčenka hesel je uzamčená."
+
+#: src/core/notifications.rs
+msgid "A synchronization failed."
+msgstr "Synchronizace se nezdařila."
+
+#: src/core/notifications.rs
+msgid "NextSync"
+msgstr "NextSync"
+
+#: src/ui/main_window.rs
+msgid "Follow system style"
+msgstr "Podle systému"
+
+#: src/ui/main_window.rs
+msgid "Light style"
+msgstr "Světlý styl"
+
+#: src/ui/main_window.rs
+msgid "Dark style"
+msgstr "Tmavý styl"
+
+#: src/ui/settings.rs
+msgid "Desktop Integration"
+msgstr "Integrace s plochou"
+
+#: src/ui/main_window.rs
+msgid "Move folder to trash?"
+msgstr "Přesunout složku do koše?"
+
+#: src/ui/main_window.rs
+msgid ""
+"Remove the synchronization and move the local folder to the trash, or keep "
+"the folder on disk without synchronizing it."
+msgstr "Odeberte synchronizaci a přesuňte místní složku do koše, nebo složku ponechte na disku bez synchronizace."
+
+#: src/ui/main_window.rs
+msgid "Keep Folder"
+msgstr "Ponechat složku"
+
+#: src/ui/main_window.rs
+msgid "Move Folder to Trash"
+msgstr "Přesunout složku do koše"
+
+#: src/ui/main_window.rs
+msgid "The folder could not be moved to the trash."
+msgstr "Složku se nepodařilo přesunout do koše."
+
+#: src/ui/folder_status.rs
+msgid "{size} local"
+msgstr "{size} místně"
+
+#: src/core/sync_safety.rs
+msgid "Both the local folder and the remote folder contain files. Confirm that you want to merge their contents."
+msgstr "Místní i vzdálená složka obsahují soubory. Potvrďte, že chcete jejich obsah sloučit."
+
+#: src/core/sync_safety.rs
+msgid "This folder was synchronized before."
+msgstr "Tato složka byla již dříve synchronizována."
+
+#: src/ui/safety_review.rs
+msgid "Keep Synchronization History"
+msgstr "Ponechat historii synchronizace"
+
+#: src/ui/safety_review.rs
+msgid "Start Fresh"
+msgstr "Začít znovu"
+
+#: src/ui/settings.rs
+msgid "Start synchronizing this folder now?"
+msgstr "Spustit synchronizaci této složky nyní?"
+
+#: src/ui/safety_review.rs
+msgid "The remote folder holds about {size}. Its files will be downloaded into {target}."
+msgstr "Vzdálená složka zabírá přibližně {size}. Její soubory budou staženy do {target}."
+
+#: src/ui/settings.rs
+msgid "Folder Size Confirmation"
+msgstr "Potvrzení velikosti složky"
+
+#: src/ui/settings.rs
+msgid "Ask before syncing folders larger than"
+msgstr "Zeptat se před synchronizací složek větších než"
+
+#: src/ui/settings.rs
+msgid "MB"
+msgstr "MB"
+
+#: src/ui/server_trash.rs
+msgid "No saved credentials"
+msgstr "Žádné uložené přihlašovací údaje"
+
+#: src/ui/server_trash.rs
+msgid "Folder"
+msgstr "Složka"
+
+#: src/ui/server_trash.rs
+msgid "File"
+msgstr "Soubor"
+
+#: src/ui/server_trash.rs
+msgid "and {count} more…"
+msgstr "a {count} dalších…"
+
+#: src/ui/server_trash.rs
+msgid "No restorable files were found in the server trash."
+msgstr "V koši serveru nebyly nalezeny žádné obnovitelné soubory."
+
+#: src/ui/server_trash.rs
+msgid "Deleted files can be restored to their original location. The retention window depends on the server settings."
+msgstr "Smazané soubory lze obnovit na jejich původní místo. Doba uchování závisí na nastavení serveru."
+
+#: src/ui/server_trash.rs
+msgid "Restore All"
+msgstr "Obnovit vše"
+
+#: src/ui/server_trash.rs
+msgid "{count} of {total} items were restored from the server trash."
+msgstr "Z koše serveru bylo obnoveno {count} z {total} položek."
+
+#: src/ui/server_trash.rs
+msgid "Items that could not be restored stay in the server trash."
+msgstr "Položky, které se nepodařilo obnovit, zůstávají v koši serveru."
+
+#: src/ui/main_window.rs
+msgid "Restore from server trash…"
+msgstr "Obnovit z koše serveru…"
+
+#: src/ui/folder_status.rs
+msgid "Pending changes…"
+msgstr "Čekající změny…"
+
+#: src/ui/pending_changes.rs
+msgid "Pending Changes"
+msgstr "Čekající změny"
+
+#: src/ui/pending_changes.rs
+msgid "New"
+msgstr "Nové"
+
+#: src/ui/pending_changes.rs
+msgid "Changed"
+msgstr "Změněné"
+
+#: src/ui/pending_changes.rs
+msgid "Deleted"
+msgstr "Smazané"
+
+#: src/ui/pending_changes.rs
+msgid "No pending local changes since the last synchronization."
+msgstr "Od poslední synchronizace nejsou žádné čekající místní změny."
+
+#: src/ui/pending_changes.rs
+msgid "Local changes since the last synchronization, compared against the local tree and the synchronization journal. Remote changes are not included."
+msgstr "Místní změny od poslední synchronizace ve srovnání s místním stromem a deníkem synchronizace. Vzdálené změny nejsou zahrnuty."
+
+#: src/ui/pending_changes.rs
+msgid "This folder has no synchronization journal yet, so every local file counts as new. Remote changes are not included."
+msgstr "Tato složka zatím nemá deník synchronizace, takže každý místní soubor se počítá jako nový. Vzdálené změny nejsou zahrnuty."
+
+#: src/ui/settings.rs
+msgid "Reduce transfer impact"
+msgstr "Snížit dopad přenosů"
+
+#: src/ui/settings.rs
+msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
+msgstr "Spouští synchronizační jádro s nečinnou prioritou V/E a nízkou prioritou CPU, aby přenosy nezahltily počítač. Je to nápověda priority, nikoli omezení rychlosti."
+
+#: src/ui/settings.rs
+msgid "Only sync on these Wi-Fi networks"
+msgstr "Synchronizovat pouze na těchto sítích Wi-Fi"
+
+#: src/ui/settings.rs
+msgid "Comma-separated network names. Leave empty to sync on any network."
+msgstr "Názvy sítí oddělené čárkou. Ponechte prázdné pro synchronizaci na jakékoli síti."
+
+#: src/ui/settings.rs
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+#: src/ui/settings.rs
+msgid "Transfers"
+msgstr "Přenosy"
+
+#: src/core/scheduler.rs
+msgid "Waiting for an unmetered network connection"
+msgstr "Čekání na síťové připojení bez omezení dat"
+
+#: src/core/scheduler.rs
+msgid "Waiting for an allowed Wi-Fi network"
+msgstr "Čekání na povolenou síť Wi-Fi"
+
+#: src/core/scheduler.rs
+msgid "Quiet hours: synchronization is suspended"
+msgstr "Klidové hodiny: synchronizace je pozastavena"
+
+#: src/ui/settings.rs
+msgid "Quiet hours"
+msgstr "Klidové hodiny"
+
+#: src/ui/settings.rs
+msgid "Suspend automatic synchronization inside a daily time window"
+msgstr "Pozastavit automatickou synchronizaci v denním časovém rozmezí"
+
+#: src/ui/settings.rs
+msgid "Starts at"
+msgstr "Začíná v"
+
+#: src/ui/settings.rs
+msgid "Ends at"
+msgstr "Končí v"
+
+#: src/ui/settings.rs
+msgid "Quiet Hours"
+msgstr "Klidové hodiny"
+
+#: src/ui/tray.rs
+msgid "Pause Everything"
+msgstr "Pozastavit vše"
+
+#: src/ui/tray.rs
+msgid "Resume Everything"
+msgstr "Obnovit vše"
+
+#: src/ui/settings.rs
+msgid "Backup"
+msgstr "Záloha"
+
+#: src/ui/settings.rs
+msgid "Passwords stored in the keyring are not included; accounts will ask to sign in again only if the keyring is empty."
+msgstr "Hesla uložená v klíčence nejsou zahrnuta; účty požádají o nové přihlášení pouze tehdy, je-li klíčenka prázdná."
+
+#: src/ui/settings.rs
+msgid "Export configuration…"
+msgstr "Exportovat konfiguraci…"
+
+#: src/ui/settings.rs
+msgid "Save every account, folder and preference to a JSON file"
+msgstr "Uložit každý účet, složku a předvolbu do souboru JSON"
+
+#: src/ui/settings.rs
+msgid "Import configuration…"
+msgstr "Importovat konfiguraci…"
+
+#: src/ui/settings.rs
+msgid "Replace the current configuration from a backup file"
+msgstr "Nahradit aktuální konfiguraci ze záložního souboru"
+
+#: src/ui/settings.rs
+msgid "Export configuration"
+msgstr "Exportovat konfiguraci"
+
+#: src/ui/settings.rs
+msgid "Import configuration"
+msgstr "Importovat konfiguraci"
+
+#: src/ui/setup.rs
+msgid "App Token"
+msgstr "Token aplikace"
+
+#: src/ui/setup.rs
+msgid "Create an App Token in the server web UI: account settings, App Tokens, + New. Your account password does not work here."
+msgstr "Vytvořte Token aplikace ve webovém rozhraní serveru: nastavení účtu, App Tokens, + New. Heslo vašeho účtu zde nefunguje."
+
+#: src/ui/setup.rs
+msgid "Create an App Token in the server web UI (account settings, App Tokens, + New) and paste it here. Your account password does not work for OpenCloud."
+msgstr "Vytvořte Token aplikace ve webovém rozhraní serveru (nastavení účtu, App Tokens, + New) a vložte jej sem. Heslo vašeho účtu pro OpenCloud nefunguje."
+
+#: src/core/scheduler.rs
+msgid "Not synchronized yet"
+msgstr "Zatím nesynchronizováno"
+
+#: src/ui/tray_state.rs
+msgid "Not Synchronized Yet"
+msgstr "Zatím nesynchronizováno"
+
+#: src/ui/main_window.rs
+msgid "Connected"
+msgstr "Připojeno"
+
+#: src/ui/main_window.rs
+msgid "Account settings"
+msgstr "Nastavení účtu"
+
+#: src/ui/account_settings.rs
+msgid "Connection"
+msgstr "Připojení"
+
+#: src/core/scheduler.rs
+msgid "Credentials rejected — sign in again to resume synchronization"
+msgstr "Přihlašovací údaje odmítnuty - přihlaste se znovu pro obnovení synchronizace"
+
+#: src/ui/setup.rs
+msgid "A lightweight desktop synchronizer for Nextcloud and OpenCloud."
+msgstr "Nenáročný synchronizátor plochy pro Nextcloud a OpenCloud."
+
+#: src/ui/about.rs
+msgid "A lightweight desktop synchronizer for your files."
+msgstr "Nenáročný synchronizátor plochy pro vaše soubory."
+
+#: src/ui/setup.rs
+msgid "Cancel the browser sign-in"
+msgstr "Zrušit přihlášení v prohlížeči"
+
+#: src/ui/setup.rs
+msgid "Connect to OpenCloud"
+msgstr "Připojit k OpenCloudu"
+
+#: src/ui/setup.rs
+msgid "Copy the login link to the clipboard"
+msgstr "Zkopírovat přihlašovací odkaz do schránky"
+
+#: src/ui/setup.rs
+msgid "Could Not Add the Account"
+msgstr "Účet se nepodařilo přidat"
+
+#: src/ui/setup.rs
+msgid "Enter the address you normally use to open the server in a browser."
+msgstr "Zadejte adresu, kterou běžně používáte k otevření serveru v prohlížeči."
+
+#: src/ui/setup.rs
+msgid "OK"
+msgstr "OK"
+
+#: src/ui/setup.rs
+msgid "Open the login page in the browser again"
+msgstr "Znovu otevřít přihlašovací stránku v prohlížeči"
+
+#: src/ui/conflict_resolver.rs
+msgid "Original: {name} · {modified} · {size} bytes"
+msgstr "Původní: {name} · {modified} · {size} bajtů"
+
+#: src/ui/settings.rs
+msgid "Password"
+msgstr "Heslo"
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked"
+msgstr "Klíčenka hesel je uzamčená"
+
+#: src/ui/setup.rs
+msgid "Provider"
+msgstr "Poskytovatel"
+
+#: src/ui/main_window.rs
+msgid "Select an account to see its synchronization"
+msgstr "Vyberte účet pro zobrazení jeho synchronizace"
+
+#: src/ui/server_trash.rs
+msgid "Server Trash"
+msgstr "Koš serveru"
+
+#: src/ui/main_window.rs
+msgid "Server, proxy and synchronization options for this account"
+msgstr "Možnosti serveru, proxy a synchronizace pro tento účet"
+
+#: src/ui/setup.rs
+msgid "Sign in by authorizing the app in your browser"
+msgstr "Přihlaste se autorizací aplikace v prohlížeči"
+
+#: src/ui/setup.rs
+msgid "Space"
+msgstr "Prostor"
+
+#: src/ui/setup.rs
+msgid "Default space: {name}"
+msgstr "Výchozí prostor: {name}"
+
+#: src/ui/setup.rs
+msgid "Sync provider"
+msgstr "Poskytovatel synchronizace"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is locked"
+msgstr "Synchronizace zablokována: klíčenka hesel je uzamčená"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: the server is unreachable"
+msgstr "Synchronizace zablokována: server není dostupný"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: review the deletion"
+msgstr "Synchronizace zablokována: zkontrolujte mazání"
+
+#: src/core/scheduler.rs
+msgid "An unusual number of files would be deleted. Review them before continuing."
+msgstr "Smazal by se nezvyklý počet souborů. Před pokračováním je zkontrolujte."
+
+#: src/core/scheduler.rs
+msgid "Waiting for local changes to settle"
+msgstr "Čekání na ustálení místních změn"
+
+#: src/ui/setup.rs
+msgid "Your complete file tree will be stored physically on this computer and synchronized in both directions."
+msgstr "Celý váš strom souborů bude fyzicky uložen na tomto počítači a synchronizován oběma směry."
+
+#: src/core/scheduler.rs
+msgid "Automatic synchronization is off"
+msgstr "Automatická synchronizace je vypnutá"
+
+#: src/ui/main_window.rs
+msgid "Connected. Add folders from Settings."
+msgstr "Připojeno. Přidejte složky v Nastavení."
+
+#: src/core/scheduler.rs
+msgid "Paused on battery"
+msgstr "Pozastaveno na baterii"
+
+#: src/core/scheduler.rs
+msgid "The local folder does not exist. Check that its disk is mounted and try again."
+msgstr "Místní složka neexistuje. Zkontrolujte, zda je její disk připojen, a zkuste to znovu."
+
+#: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed."
+msgstr "Chybějící soubory se nepodařilo obnovit. Nic se nezměnilo."
+
+#: src/core/scheduler.rs
+msgid "Synchronization is paused"
+msgstr "Synchronizace je pozastavena"
+
+#: src/core/scheduler.rs
+msgid "Synchronized with conflicts — review the log"
+msgstr "Synchronizováno s konflikty - zkontrolujte protokol"
+
+#: src/core/scheduler.rs
+msgid "Synchronizing files…"
+msgstr "Synchronizace souborů…"
+
+#: src/core/scheduler.rs
+msgid "Waiting for a network connection"
+msgstr "Čekání na síťové připojení"
+
+#: src/core/scheduler.rs
+msgid "Waiting for another folder to finish…"
+msgstr "Čekání na dokončení jiné složky…"
+
+#: src/core/scheduler.rs
+msgid "Waiting for {folder} to finish…"
+msgstr "Čekání na dokončení {folder}…"
+
+#: src/core/scheduler.rs
+msgid "Will pause after the current synchronization"
+msgstr "Po aktuální synchronizaci se pozastaví"
+
+#: src/ui/folder_status.rs
+msgid "Resolve conflicts"
+msgstr "Vyřešit konflikty"
+
+#: src/core/scheduler.rs
+msgid "Credentials rejected"
+msgstr "Přihlašovací údaje odmítnuty"
+
+#: src/core/scheduler.rs
+msgid "Credentials rejected. Sign in again in Account settings."
+msgstr "Přihlašovací údaje odmítnuty. Přihlaste se znovu v Nastavení účtu."
+
+#: src/core/scheduler.rs
+msgid "No saved credentials. Use Sign in again in Account settings."
+msgstr "Žádné uložené přihlašovací údaje. Použijte Přihlásit se znovu v Nastavení účtu."
+
+#: src/core/notifications.rs
+msgid "No credentials are saved for this account."
+msgstr "Pro tento účet nejsou uloženy žádné přihlašovací údaje."
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: no saved credentials"
+msgstr "Synchronizace zablokována: žádné uložené přihlašovací údaje"
+
+#: src/ui/folder_status.rs
+msgid "{action} · {count} files"
+msgstr "{action} · {count} souborů"
+
+#: src/ui/folder_status.rs
+msgid "{action} · {count} file"
+msgstr "{action} · {count} soubor"
+
+#: src/ui/main_window.rs
+msgid "{count} files disappeared from the local folder."
+msgstr "Z místní složky zmizelo {count} souborů."
+
+#: src/ui/main_window.rs
+msgid "{count} file disappeared from the local folder."
+msgstr "Z místní složky zmizel {count} soubor."
+
+#: src/ui/main_window.rs
+msgid "{count} files"
+msgstr "{count} souborů"
+
+#: src/ui/main_window.rs
+msgid "{count} file"
+msgstr "{count} soubor"
+
+#: src/ui/main_window.rs
+msgid "{count} synchronized files"
+msgstr "{count} synchronizovaných souborů"
+
+#: src/ui/main_window.rs
+msgid "{count} synchronized file"
+msgstr "{count} synchronizovaný soubor"
+
+#: src/ui/main_window.rs
+msgid "{count} more…"
+msgstr "a {count} dalších…"
+
+#: src/ui/main_window.rs
+msgid "Showing {count} of {total} files."
+msgstr "Zobrazeno {count} z {total} souborů."
+
+#: src/ui/main_window.rs
+msgid "These deletions will be propagated to the server when it synchronizes."
+msgstr "Tato smazání se při synchronizaci přenesou na server."
+
+#: src/ui/main_window.rs
+msgid "No deletions are pending review."
+msgstr "Žádná mazání nečekají na kontrolu."
+
+#: src/ui/conflict_resolver.rs
+msgid "Deletions"
+msgstr "Mazání"
+
+#: src/ui/conflict_resolver.rs
+msgid "No deleted files to resolve"
+msgstr "Žádné smazané soubory k vyřešení"
+
+#: src/ui/conflict_resolver.rs
+msgid "The deletion guard has not flagged any files in this folder."
+msgstr "Ochrana proti mazání v této složce neoznačila žádné soubory."
+
+msgid "Could not list the remote folders."
+msgstr "Vzdálené složky se nepodařilo vypsat."
+
+msgid "Could not list the spaces."
+msgstr "Prostory se nepodařilo vypsat."
+
+msgid "Keep Local for All"
+msgstr "Ponechat místní pro vše"
+
+msgid "Keep Remote for All"
+msgstr "Ponechat vzdálené pro vše"
+
+msgid "Keep the local version of all {count} conflicted copy(ies)? The server versions go to the trash. If a file has several copies, only the newest one is kept."
+msgstr "Ponechat místní verzi všech {count} konfliktních kopií? Verze na serveru se přesunou do koše. Má-li soubor několik kopií, ponechá se pouze nejnovější."
+
+msgid "Keep the server version of all {count} conflicted copy(ies)? The conflicted copies, which hold your changes, go to the trash."
+msgstr "Ponechat verzi na serveru všech {count} konfliktních kopií? Konfliktní kopie s vašimi změnami se přesunou do koše."
+
+msgid "Kept the local version of {count} file(s)"
+msgstr "Ponechána místní verze u {count} souborů"
+
+msgid "Kept the server version of {count} file(s)"
+msgstr "Ponechána verze na serveru u {count} souborů"
+
+msgid "Resolve All Conflicts"
+msgstr "Vyřešit všechny konflikty"
+
+msgid "Remote folder: {folder}"
+msgstr "Vzdálená složka: {folder}"
+
+msgid "Waiting to synchronize"
+msgstr "Čeká na synchronizaci"
+
+msgid "checking the server · {count} folder"
+msgstr "kontrola serveru · {count} složka"
+
+msgid "checking the server · {count} folders"
+msgstr "kontrola serveru · {count} složek"
+
+msgid "checking {file}"
+msgstr "kontrola {file}"
+
+msgid "conflict on {file}"
+msgstr "konflikt u {file}"
+
+msgid "deleting {file}"
+msgstr "mazání {file}"
+
+msgid "downloading {file}"
+msgstr "stahování {file}"
+
+msgid "processing {file}"
+msgstr "zpracování {file}"
+
+msgid "uploading {file}"
+msgstr "nahrávání {file}"
+
+msgid "{action} · {count}"
+msgstr "{action} · {count}"
+
+msgid "{used} used"
+msgstr "použito {used}"
+
+#: src/ui/setup.rs
+msgid "An account with the same server and username already exists."
+msgstr "Účet se stejným serverem a uživatelským jménem již existuje."
+
+#: src/ui/deletion_presence.rs
+msgid "checking the server…"
+msgstr "kontrola serveru…"
+
+#: src/core/server_state.rs
+msgid "still on the server"
+msgstr "stále na serveru"
+
+msgid "already gone from the server"
+msgstr "již není na serveru"
+
+msgid "server state not checked"
+msgstr "stav na serveru nezkontrolován"
+
+msgid "all still on the server"
+msgstr "všechny stále na serveru"
+
+msgid "all already gone from the server"
+msgstr "žádný již není na serveru"
+
+msgid "checked {checked} of {count}"
+msgstr "zkontrolováno {checked} z {count}"
+
+msgid "1 already gone from the server"
+msgstr "1 již není na serveru"
+
+msgid "{count} already gone from the server"
+msgstr "{count} jich již není na serveru"
+
+msgid "1 still there"
+msgstr "1 stále tam"
+
+msgid "{count} still there"
+msgstr "{count} stále tam"
+
+msgid "1 local conflicted copy"
+msgstr "1 místní konfliktní kopie"
+
+msgid "{count} local conflicted copies"
+msgstr "{count} místních konfliktních kopií"
+
+msgid "Restore 1 file from its local conflicted copy"
+msgstr "Obnovit 1 soubor z jeho místní konfliktní kopie"
+
+msgid "Restore {count} files from local conflicted copies"
+msgstr "Obnovit {count} souborů z místních konfliktních kopií"
+
+msgid "Restoring files from their local copies…"
+msgstr "Obnovování souborů z jejich místních kopií…"
+
+msgid "Restored local copies"
+msgstr "Místní kopie obnoveny"
+
+msgid "No file could be restored from its local conflicted copy."
+msgstr "Žádný soubor se nepodařilo obnovit z jeho místní konfliktní kopie."
+
+msgid "1 file was restored from a local conflicted copy. If the server has another version, the restored one may end up as a conflicted copy again."
+msgstr "1 soubor byl obnoven z místní konfliktní kopie. Má-li server jinou verzi, obnovený soubor může opět skončit jako konfliktní kopie."
+
+msgid "{count} files were restored from local conflicted copies. If the server has other versions, the restored ones may end up as conflicted copies again."
+msgstr "{count} souborů bylo obnoveno z místních konfliktních kopií. Má-li server jiné verze, obnovené soubory mohou opět skončit jako konfliktní kopie."
+
+msgid "1 copy could not be restored."
+msgstr "1 kopii se nepodařilo obnovit."
+
+msgid "{count} copies could not be restored."
+msgstr "{count} kopií se nepodařilo obnovit."
+
+msgid "Delete these files on the server too"
+msgstr "Smazat tyto soubory také na serveru"
+
+msgid "Disconnected"
+msgstr "Odpojeno"
+
+msgid "Discovering server push support…"
+msgstr "Zjišťování podpory push na serveru…"
+
+msgid "Keep my local files and stay paused"
+msgstr "Ponechat mé místní soubory a zůstat pozastaveno"
+
+msgid "Push authentication failed after several attempts."
+msgstr "Ověření push se po několika pokusech nezdařilo."
+
+msgid "Push authentication failed."
+msgstr "Ověření push se nezdařilo."
+
+msgid "Push notifications are disabled."
+msgstr "Push oznámení jsou vypnuta."
+
+msgid "Push status"
+msgstr "Stav push"
+
+msgid "Rescan the folder from the server"
+msgstr "Znovu načíst složku ze serveru"
+
+msgid "This server does not offer a push channel."
+msgstr "Tento server nenabízí kanál push."
+
+#: src/ui/settings.rs
+msgid "When a file changed on both sides"
+msgstr "Když se soubor změnil na obou stranách"
+
+#: src/ui/settings.rs
+msgid "Keeping both writes a conflicted copy. Keeping the newest drops the older version."
+msgstr "Ponechání obou zapíše konfliktní kopii. Ponechání nejnovější zahodí starší verzi."
+
+#: src/ui/settings.rs
+msgid "Keep both copies"
+msgstr "Ponechat obě kopie"
+
+#: src/ui/settings.rs
+msgid "Keep the newest"
+msgstr "Ponechat nejnovější"
+
+msgid "Some conflicts could not be resolved. No file was permanently deleted."
+msgstr "Některé konflikty se nepodařilo vyřešit. Žádný soubor nebyl trvale smazán."
+
+msgid "Some files could not be moved to the trash. Nothing was deleted."
+msgstr "Některé soubory se nepodařilo přesunout do koše. Nic nebylo smazáno."
+
+#: src/core/account_runtime.rs
+msgid "Cannot monitor changes in {folder}: {reason}"
+msgstr "Nelze sledovat změny ve složce {folder}: {reason}"
+
+#: src/core/account_runtime.rs
+msgid "Change monitoring was interrupted for {folder}: {reason}"
+msgstr "Sledování změn ve složce {folder} bylo přerušeno: {reason}"

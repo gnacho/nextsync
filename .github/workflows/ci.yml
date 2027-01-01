@@ -40,8 +40,11 @@ jobs:
 
       - name: i18n catalog parity
         run: |
-          python3 tools/gen-translations.py po/es.po /tmp/es-regenerated.rs
-          diff -u src/util/translations/es.rs /tmp/es-regenerated.rs
+          while read -r lang; do
+            [ -n "$lang" ] || continue
+            python3 tools/gen-translations.py "po/$lang.po" "/tmp/$lang-regenerated.rs"
+            diff -u "src/util/translations/$lang.rs" "/tmp/$lang-regenerated.rs"
+          done < po/LINGUAS
 
       - name: Build release
         run: cargo build --release
