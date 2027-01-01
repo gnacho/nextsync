@@ -41,6 +41,51 @@ fn presents_window(background: &std::cell::Cell<bool>) -> bool {
     !background.replace(false)
 }
 
+/// The `--background` option and the `activate` of the single instance.
+///
+/// A launch made while the app is already running only forwards `activate`,
+/// not its options, so one carrying `--background` must stop before that or it
+/// would raise the window (issue #408).
+fn connect_launch(
+    application: &libadwaita::Application,
+    window: impl Fn() -> Option<gtk4::Window> + 'static,
+) {
+    // Autostart (--background): start minimized to the tray instead of
+    // presenting the window. The tray's Open action raises it later.
+    let background = Rc::new(std::cell::Cell::new(false));
+    application.add_main_option(
+        "background",
+        glib::Char(0),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::None,
+        "Start in the background (autostart)",
+        None,
+    );
+    {
+        let background = background.clone();
+        application.connect_handle_local_options(move |application, options| {
+            if options.contains("background") {
+                background.set(true);
+                // On a registration error `run` tries again and reports it.
+                if application.register(gio::Cancellable::NONE).is_ok() && application.is_remote() {
+                    return std::ops::ControlFlow::Break(glib::ExitCode::SUCCESS);
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+    }
+    application.connect_activate(move |application| {
+        if let Some(window) = window() {
+            if presents_window(&background) {
+                window.present();
+            }
+        } else if let Some(error_window) = application.active_window() {
+            // There is no main window when startup failed.
+            error_window.present();
+        }
+    });
+}
+
 fn main() {
     let application = libadwaita::Application::builder()
         .application_id(APPLICATION_ID)
@@ -71,27 +116,7 @@ fn main() {
     let window_slot: WindowSlot = Rc::new(RefCell::new(None));
     let tray_slot: TraySlot = Rc::new(RefCell::new(None));
     let tray_subscription: TraySubscriptionSlot = Rc::new(RefCell::new(None));
-    // Autostart (--background): start minimized to the tray instead of
-    // presenting the window. The tray's Open action raises it later.
-    let background = Rc::new(std::cell::Cell::new(false));
     let startup_failed = Rc::new(std::cell::Cell::new(false));
-    application.add_main_option(
-        "background",
-        glib::Char(0),
-        glib::OptionFlags::NONE,
-        glib::OptionArg::None,
-        "Start in the background (autostart)",
-        None,
-    );
-    {
-        let background = background.clone();
-        application.connect_handle_local_options(move |_application, options| {
-            if options.contains("background") {
-                background.set(true);
-            }
-            std::ops::ControlFlow::Continue(())
-        });
-    }
 
     {
         let window_slot = window_slot.clone();
@@ -364,19 +389,12 @@ fn main() {
         });
     }
 
-    {
-        let window_slot = window_slot.clone();
-        let background = background.clone();
-        application.connect_activate(move |application| {
-            if let Some(main) = window_slot.borrow().as_ref() {
-                if presents_window(&background) {
-                    main.borrow().window().present();
-                }
-            } else if let Some(error_window) = application.active_window() {
-                error_window.present();
-            }
-        });
-    }
+    connect_launch(&application, move || {
+        window_slot
+            .borrow()
+            .as_ref()
+            .map(|main| main.borrow().window().clone().upcast())
+    });
 
     application.run();
     if startup_failed.get() {
@@ -386,8 +404,128 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::presents_window;
-    use std::cell::Cell;
+    use super::{connect_launch, presents_window};
+    use libadwaita::prelude::*;
+    use std::cell::{Cell, RefCell};
+    use std::process::Command;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    const ROLE: &str = "NEXTSYNC_TEST_LAUNCH_ROLE";
+    const TEST_ID: &str = "io.github.gnacho.nextsync.LaunchTest";
+    const TEST_NAME: &str = "tests::a_later_launch_presents_the_window_unless_in_background";
+    const CHECKED: &str = "launch behaviour checked";
+
+    /// This test binary again, running only the two-process test in `role`.
+    fn test_command(mut command: Command, role: &str) -> Command {
+        command
+            .args([TEST_NAME, "--exact", "--nocapture"])
+            .env(ROLE, role);
+        command
+    }
+
+    /// Run a further launch while this process keeps serving its main loop.
+    async fn launch_again(role: &str) {
+        let binary = std::env::current_exe().unwrap();
+        let mut child = test_command(Command::new(binary), role).spawn().unwrap();
+        for _ in 0..600 {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "the second launch failed");
+                // Let its activate, if any, be delivered.
+                gtk4::glib::timeout_future(Duration::from_millis(500)).await;
+                return;
+            }
+            gtk4::glib::timeout_future(Duration::from_millis(50)).await;
+        }
+        let _ = child.kill();
+        panic!("the second launch did not exit");
+    }
+
+    fn running_instance() {
+        if gtk4::init().is_err() {
+            println!("skipped: no display available");
+            return;
+        }
+        let application = libadwaita::Application::builder()
+            .application_id(TEST_ID)
+            .build();
+        let slot: Rc<RefCell<Option<gtk4::Window>>> = Rc::default();
+        {
+            let slot = slot.clone();
+            application.connect_startup(move |application| {
+                let window = gtk4::ApplicationWindow::new(application);
+                *slot.borrow_mut() = Some(window.upcast());
+            });
+        }
+        connect_launch(&application, {
+            let slot = slot.clone();
+            move || slot.borrow().clone()
+        });
+        let checked = Rc::new(Cell::new(false));
+        // `startup` runs inside `run`, so the checks wait on the main loop.
+        {
+            let checked = checked.clone();
+            let application = application.clone();
+            gtk4::glib::spawn_future_local(async move {
+                gtk4::glib::timeout_future(Duration::from_millis(300)).await;
+                let window = slot.borrow().clone().expect("the window was built");
+                assert!(!window.is_visible(), "--background shows no window");
+                launch_again("background").await;
+                assert!(!window.is_visible(), "a --background launch shows nothing");
+                launch_again("menu").await;
+                assert!(window.is_visible(), "opening the app shows the window");
+                window.set_visible(false);
+                launch_again("menu").await;
+                assert!(window.is_visible(), "a hidden window comes back");
+                checked.set(true);
+                application.quit();
+            });
+        }
+        application.run_with_args(&["nextsync", "--background"]);
+        assert!(checked.get());
+        println!("{CHECKED}");
+    }
+
+    /// Issue #408, with real processes on a private session bus.
+    #[test]
+    fn a_later_launch_presents_the_window_unless_in_background() {
+        match std::env::var(ROLE).as_deref() {
+            Ok("primary") => running_instance(),
+            Ok(role) => {
+                let application = libadwaita::Application::builder()
+                    .application_id(TEST_ID)
+                    .build();
+                connect_launch(&application, || None);
+                let mut args = vec!["nextsync"];
+                if role == "background" {
+                    args.push("--background");
+                }
+                assert_eq!(
+                    application.run_with_args(&args),
+                    gtk4::glib::ExitCode::SUCCESS
+                );
+            }
+            Err(_) => {
+                if std::env::var_os("DISPLAY").is_none()
+                    && std::env::var_os("WAYLAND_DISPLAY").is_none()
+                {
+                    eprintln!("skipped: no display available");
+                    return;
+                }
+                let mut bus = Command::new("dbus-run-session");
+                bus.arg("--").arg(std::env::current_exe().unwrap());
+                let output = test_command(bus, "primary")
+                    .output()
+                    .expect("dbus-run-session is needed for this test");
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains(CHECKED),
+                    "{stdout}\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+    }
 
     /// Issue #408.
     #[test]
