@@ -690,7 +690,11 @@ pub struct MainWindow {
     /// Outer stack that slides the settings view over the sync view.
     root_stack: gtk4::Stack,
     setup_window: Option<crate::ui::setup::SetupWindow>,
-    conflicts_window: Option<crate::ui::conflict_resolver::ConflictResolverWindow>,
+    /// The open activity window, with the account and folder ids it shows.
+    conflicts_window: Option<(
+        (String, String),
+        crate::ui::conflict_resolver::ConflictResolverWindow,
+    )>,
     about_dialog: Option<libadwaita::AboutDialog>,
     checking_dialog: Option<libadwaita::Dialog>,
     update_result_dialog: Option<libadwaita::Dialog>,
@@ -1121,9 +1125,11 @@ impl MainWindow {
 
     /// Open (or raise) the conflict resolver for one folder (issue #110).
     pub fn show_conflicts_for(&mut self, account_id: &str, folder_id: &str) {
-        if let Some(window) = &self.conflicts_window {
-            window.present();
-            return;
+        if let Some((shown, window)) = &self.conflicts_window {
+            if shown.0 == account_id && shown.1 == folder_id {
+                window.present();
+                return;
+            }
         }
         let Some(account) = self
             .config
@@ -1148,8 +1154,12 @@ impl MainWindow {
             .map(|folder| folder.scheduler());
         let self_weak = self.self_weak.clone();
         let on_close = Rc::new(move || {
+            // Already borrowed when `show_conflicts_for` is the one closing
+            // it, and then it drops the window itself.
             if let Some(main) = self_weak.upgrade() {
-                main.borrow_mut().conflicts_window = None;
+                if let Ok(mut main) = main.try_borrow_mut() {
+                    main.conflicts_window = None;
+                }
             }
         });
         let window = crate::ui::conflict_resolver::ConflictResolverWindow::new(
@@ -1160,8 +1170,18 @@ impl MainWindow {
             scheduler,
             Some(on_close),
         );
+        if let Some(name) = Path::new(&folder.local_root).file_name() {
+            window.window().set_title(Some(&format!(
+                "{} - {}",
+                crate::ui::conflict_resolver::window_title(),
+                name.to_string_lossy()
+            )));
+        }
+        if let Some((_, previous)) = self.conflicts_window.take() {
+            previous.window().close();
+        }
         window.present();
-        self.conflicts_window = Some(window);
+        self.conflicts_window = Some(((account_id.to_string(), folder_id.to_string()), window));
     }
 
     /// Open (or bring to front) the About dialog. The dialog's
@@ -3958,6 +3978,41 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(200));
             std::fs::remove_file(&file).unwrap();
             assert!(pump_until(|| !offered()), "the entry is dropped");
+            reset_locale();
+        });
+    }
+
+    /// Issue #408: asking for another folder's activity does not show the
+    /// previous folder's again.
+    #[test]
+    fn activity_window_follows_the_requested_folder() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempfile::tempdir().unwrap();
+            let (_app, main) = window_with_folders(
+                dir.path(),
+                [&dir.path().join("one"), &dir.path().join("two")],
+            );
+            let shown = || {
+                let main = main.borrow();
+                let (_, window) = main.conflicts_window.as_ref().expect("window open");
+                window.window().clone()
+            };
+
+            main.borrow_mut().show_conflicts_for("acct-window-1", "f1");
+            let first = shown();
+            assert!(first.title().unwrap().ends_with(" - one"));
+            main.borrow_mut().show_conflicts_for("acct-window-1", "f1");
+            assert_eq!(shown(), first, "the same folder reuses its window");
+
+            main.borrow_mut().show_conflicts_for("acct-window-1", "f2");
+            let second = shown();
+            assert_ne!(second, first);
+            assert!(second.title().unwrap().ends_with(" - two"));
+            assert!(!first.is_visible(), "the previous window is closed");
+
+            second.close();
+            assert!(main.borrow().conflicts_window.is_none());
             reset_locale();
         });
     }
