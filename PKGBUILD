@@ -8,8 +8,7 @@ url='https://github.com/gnacho/nextsync'
 license=('GPL-3.0-or-later')
 depends=('gtk4' 'libadwaita' 'glib2' 'pango' 'glibc' 'gcc-libs')
 makedepends=('cargo')
-# The sync engine ships inside the binary. nextcloud-client and
-# opencloud-desktop are only needed for the per-folder legacy mode.
+# The sync engine ships inside the binary.
 source=("nextsync-$pkgver.tar.gz")
 sha256sums=('SKIP')
 

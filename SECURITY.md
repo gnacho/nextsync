@@ -19,7 +19,8 @@ changelog unless you prefer otherwise.
 
 ## Scope Notes
 
-NextSync delegates synchronization to the `nextcloudcmd` engine and stores
-credentials in the system keyring (libsecret). Issues in those components
-belong to their own projects, but if you are unsure where a problem lives,
-report it here anyway and it will be routed.
+The sync engine (`crates/native-engine`) is part of NextSync, so security
+problems in synchronization are in scope and should be reported here.
+Credentials are stored in the system keyring (Secret Service). Issues in the
+keyring itself belong to its own project, but if you are unsure where a problem
+lives, report it here anyway and it will be routed.
