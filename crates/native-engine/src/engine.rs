@@ -924,6 +924,7 @@ impl Engine {
             self.cfg.multipart_threshold,
             self.cfg.multipart_streams,
             scanned,
+            None,
         )
     }
 
@@ -1039,6 +1040,7 @@ impl Engine {
                     self.cfg.multipart_threshold,
                     self.cfg.multipart_streams,
                     scanned,
+                    None,
                 )?;
                 match rem.get(rel.as_str()) {
                     Some(entry) => self.record_download(db, entry, &meta),
@@ -1120,6 +1122,7 @@ impl Engine {
                     log::warn!("conflict on a directory left untouched: {rel}");
                     return Ok(());
                 }
+                let mut set_aside = None;
                 if path.exists() {
                     let mut target = path.with_file_name(conflict_name(&path)?);
                     let mut n = 2;
@@ -1132,6 +1135,7 @@ impl Engine {
                     // locally" and take the server copy with it (#355).
                     db.remove(rel)?;
                     std::fs::rename(&path, &target)?;
+                    set_aside = Some(target);
                 }
                 let (etag, mtime, checksum, total) = rem
                     .get(rel.as_str())
@@ -1162,6 +1166,7 @@ impl Engine {
                     // The path was just vacated above: nothing may have
                     // appeared there since.
                     None,
+                    set_aside.as_deref(),
                 )?;
                 match rem.get(rel.as_str()) {
                     Some(entry) => self.record_download(db, entry, &meta),

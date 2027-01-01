@@ -3,7 +3,9 @@
 use crate::http::HttpClient;
 use crate::{CancelToken, Error, Progress, ProgressSink, Result};
 use sha1::{Digest, Sha1};
+use std::fs::Permissions;
 use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -89,11 +91,15 @@ pub fn download(
     // existed, `None` when it did not. The download is only renamed over it
     // while it still matches, so an edit made during the run is kept.
     scanned: Option<(u64, i64)>,
+    // The local copy that made way for this download, if any: the new file
+    // gets its permissions (#390).
+    set_aside: Option<&Path>,
 ) -> Result<DownloadedMeta> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = temp_path(dest);
+    adopt_old_part(dest, &tmp);
     let mut reporter = ProgressReporter::new(sink, "download", path, total);
     let mut last_err = None;
     let mut in_ranges = multipart_streams > 1 && total >= multipart_threshold;
@@ -102,8 +108,13 @@ pub fn download(
             discard_part(&tmp);
             return Err(Error::Cancelled);
         }
-        let outcome = if in_ranges && ranges_supported(client, url) {
-            try_download_ranges(
+        let by_ranges = if in_ranges {
+            ranges_supported(client, url, &tmp, expected_etag)
+        } else {
+            Ok(false)
+        };
+        let outcome = match by_ranges {
+            Ok(true) => try_download_ranges(
                 client,
                 url,
                 &tmp,
@@ -111,9 +122,9 @@ pub fn download(
                 multipart_streams,
                 expected_etag,
                 &mut reporter,
-            )
-        } else {
-            try_download(client, url, &tmp, total, expected_etag, &mut reporter)
+            ),
+            Ok(false) => try_download(client, url, &tmp, total, expected_etag, &mut reporter),
+            Err(e) => Err(e),
         };
         match outcome {
             Ok(()) => {
@@ -139,6 +150,12 @@ pub fn download(
                         "changed on disk since it was scanned".into(),
                     ));
                 }
+                // The version marker got the mode of any new file here.
+                match (scanned, set_aside) {
+                    (Some(_), _) => copy_mode(dest, &tmp),
+                    (None, Some(copy)) => copy_mode(copy, &tmp),
+                    (None, None) => copy_mode(&version_sidecar(&tmp), &tmp),
+                }
                 // Read what the download wrote before the rename, so a later
                 // move or deletion cannot make the journal read stale or
                 // missing metadata.
@@ -157,10 +174,11 @@ pub fn download(
             }
             Err(e) => {
                 // The bytes that arrived are good: the next attempt, in this
-                // run or in a later one, goes on from there (#419). After any
-                // other error they are useless.
+                // run or in a later one, goes on from there (#419). A rejected
+                // password ends the run but says nothing about them (#454).
+                // After any other error they are useless.
                 let mut retry = retryable(&e);
-                if !retry {
+                if !retry && !matches!(e, Error::Auth(_)) {
                     discard_part(&tmp);
                 }
                 if matches!(e, Error::Http { status: 412, .. }) {
@@ -179,9 +197,26 @@ pub fn download(
     Err(last_err.unwrap_or_else(|| Error::Transport("download failed".into())))
 }
 
-/// Whether the server honours byte ranges (issue #272).
-fn ranges_supported(client: &HttpClient, url: &str) -> bool {
-    matches!(client.get_range(url, 0, 0), Ok(probe) if probe.status == 206)
+/// Whether the server honours byte ranges (issue #272). A failure that may
+/// pass says nothing about that, and one stream would throw away the ranges
+/// that are already here, so with any of them it is an error (#454).
+fn ranges_supported(
+    client: &HttpClient,
+    url: &str,
+    tmp: &Path,
+    expected_etag: Option<&str>,
+) -> Result<bool> {
+    match client.get_range(url, 0, 0) {
+        Ok(probe) => Ok(probe.status == 206),
+        Err(e)
+            if (retryable(&e) || matches!(e, Error::Auth(_)))
+                && version_of(tmp).as_deref() == expected_etag
+                && !completed_ranges(tmp).is_empty() =>
+        {
+            Err(e)
+        }
+        Err(_) => Ok(false),
+    }
 }
 
 /// Download `url` as parallel byte ranges into `tmp`, skipping the ranges a
@@ -200,37 +235,52 @@ fn try_download_ranges(
     if version_of(tmp).as_deref() != expected_etag {
         discard_part(tmp);
     }
-    let done = completed_ranges(tmp);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(tmp)?;
+    // A ranged download reserves the full size before anything else, so a
+    // shorter part comes from one stream: it is good from the start up to its
+    // length, and no list of ranges can be about it (#454).
+    let part = std::fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
+    let mut prefix = 0;
+    if part < total {
+        prefix = part;
+        let _ = std::fs::remove_file(ranges_sidecar(tmp));
+    }
+    let mut done = completed_ranges(tmp);
+    let file = part_options().truncate(false).open(tmp)?;
     file.set_len(total)?;
     remember_version(tmp, expected_etag)?;
 
     let mut already = 0u64;
-    for range in &plan {
-        if done.contains(range) {
-            already += range.1 - range.0 + 1;
+    // Each range that is missing bytes, and where they start.
+    let mut pending: Vec<((u64, u64), u64)> = Vec::new();
+    for range in plan {
+        let (start, end) = range;
+        if end < prefix {
+            mark_range_complete(tmp, range)?;
+            done.push(range);
+        }
+        if done.contains(&range) {
+            already += end - start + 1;
+        } else {
+            let from = start.max(prefix);
+            already += from - start;
+            pending.push((range, from));
         }
     }
     if already > 0 {
         reporter.resume_from(already);
     }
 
-    let pending: Vec<(u64, u64)> = plan.iter().copied().filter(|r| !done.contains(r)).collect();
     let failure: std::sync::Mutex<Option<Error>> = std::sync::Mutex::new(None);
     std::thread::scope(|scope| {
-        for (start, end) in pending {
+        for (range, from) in pending {
             let file = &file;
             let failure = &failure;
             scope.spawn(move || {
                 if failure.lock().map(|slot| slot.is_some()).unwrap_or(true) {
                     return;
                 }
-                if let Err(error) = fetch_range(client, url, tmp, file, expected_etag, start, end) {
+                if let Err(error) = fetch_range(client, url, tmp, file, expected_etag, range, from)
+                {
                     if let Ok(mut slot) = failure.lock() {
                         if slot.is_none() {
                             *slot = Some(error);
@@ -248,18 +298,20 @@ fn try_download_ranges(
     Ok(())
 }
 
-/// Fetch one byte range straight into its offset inside the part file.
+/// Fetch one byte range straight into its offset inside the part file. What
+/// it has before `start` is already there.
 fn fetch_range(
     client: &HttpClient,
     url: &str,
     tmp: &Path,
     file: &std::fs::File,
     expected_etag: Option<&str>,
+    range: (u64, u64),
     start: u64,
-    end: u64,
 ) -> Result<()> {
     use std::os::unix::fs::FileExt;
 
+    let end = range.1;
     let mut fetched = client.get_range(url, start, end)?;
     if fetched.is_other_version(expected_etag) {
         return Err(Error::Http {
@@ -288,7 +340,7 @@ fn fetch_range(
             "range {start}-{end} came back short"
         )));
     }
-    mark_range_complete(tmp, (start, end))?;
+    mark_range_complete(tmp, range)?;
     Ok(())
 }
 
@@ -327,7 +379,7 @@ fn try_download(
         if offset > 0 {
             reporter.resume_from(0);
         }
-        std::fs::File::create(tmp)?
+        part_options().truncate(true).open(tmp)?
     };
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -517,10 +569,38 @@ pub(crate) fn discard_leftovers(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn temp_path(dest: &Path) -> PathBuf {
+/// Where the bytes of `dest` wait until all of them are here. The name is our
+/// own, because `<name>.part` may be a file of the user, and short, because
+/// that one does not fit next to a long name (#386). It depends on nothing but
+/// the name, so a later run finds it, and ends in `.part`, so it is not synced.
+pub fn temp_path(dest: &Path) -> PathBuf {
+    let name = dest.file_name().unwrap_or_default();
+    let hash = sha1_hex_bytes(name.as_encoded_bytes());
+    dest.with_file_name(format!(".nextsync-{hash}.part"))
+}
+
+/// Go on with a download that an earlier version left in `<name>.part`. Its
+/// bookkeeping files tell it from a `.part` of the user, which is not touched.
+fn adopt_old_part(dest: &Path, tmp: &Path) {
     let mut name = dest.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
-    dest.with_file_name(name)
+    let old = dest.with_file_name(name);
+    let (ranges, version) = (ranges_sidecar(&old), version_sidecar(&old));
+    if !is_file(&ranges) && !is_file(&version) {
+        return;
+    }
+    // The part goes first: cut short here, it has no version and starts over.
+    if is_file(&old) && !is_file(tmp) && std::fs::rename(&old, tmp).is_ok() {
+        let _ = std::fs::set_permissions(tmp, Permissions::from_mode(0o600));
+        let _ = std::fs::rename(&ranges, ranges_sidecar(tmp));
+        let _ = std::fs::rename(&version, version_sidecar(tmp));
+    } else {
+        discard_part(&old);
+    }
+}
+
+fn is_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 /// Whether the file at `dest` is still the one the run scanned, so renaming
@@ -536,6 +616,23 @@ fn dest_unchanged(dest: &Path, scanned: Option<(u64, i64)>) -> bool {
         // Something exists where the scan saw nothing.
         None => false,
         Some((size, mtime)) => meta.is_file() && meta.len() == size && mtime_of(&meta) == mtime,
+    }
+}
+
+/// How to create a part: only for its owner, because the file it will replace
+/// may be private (#390).
+fn part_options() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).read(true).write(true).mode(0o600);
+    options
+}
+
+/// Give a finished part the permissions of `from` (#390). A file system that
+/// refuses leaves it as it was created, which is never open to more users.
+fn copy_mode(from: &Path, part: &Path) {
+    if let Ok(meta) = std::fs::symlink_metadata(from) {
+        let mode = meta.permissions().mode() & 0o777;
+        let _ = std::fs::set_permissions(part, Permissions::from_mode(mode));
     }
 }
 
@@ -1044,9 +1141,11 @@ mod tests {
         let p = Path::new("/tmp/foto.jpg");
         let t = temp_path(p);
         let name = t.file_name().unwrap().to_string_lossy().to_string();
-        assert!(name.starts_with("foto.jpg"));
+        assert!(name.starts_with(".nextsync-"));
         assert!(name.ends_with(".part"));
         assert_eq!(t, temp_path(p));
+        assert_eq!(t.parent(), p.parent());
+        assert_ne!(t, temp_path(Path::new("/tmp/Foto.jpg")));
     }
 
     #[test]
