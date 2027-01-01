@@ -294,10 +294,19 @@ pub enum Error {
     /// a conflict, and it never counts towards the retry blacklist.
     LocalChanged(String),
     Db(rusqlite::Error),
+    /// The journal is damaged and cannot be rebuilt (#467).
+    Journal(String),
     Xml(String),
     Cancelled,
     Safety(String),
     Config(String),
+}
+
+impl Error {
+    /// Whether the journal itself is wrong, so only a rebuild can help.
+    pub fn is_damaged_journal(&self) -> bool {
+        matches!(self, Error::Db(e) if db::is_damage(e))
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -312,6 +321,7 @@ impl std::fmt::Display for Error {
             Error::Io(e) => write!(f, "io error: {e}"),
             Error::LocalChanged(m) => write!(f, "changed locally during the run: {m}"),
             Error::Db(e) => write!(f, "database error: {e}"),
+            Error::Journal(m) => write!(f, "{m}"),
             Error::Xml(m) => write!(f, "invalid xml: {m}"),
             Error::Cancelled => write!(f, "cancelled"),
             Error::Safety(m) => write!(f, "safety abort: {m}"),

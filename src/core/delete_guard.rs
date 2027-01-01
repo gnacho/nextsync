@@ -376,7 +376,8 @@ impl DeleteGuard {
 
         let current: Vec<ManifestFile> = scan_local_files_with_meta(&root, &self.matcher);
         let journaled = if manifest.rescanned {
-            self.journaled_files()
+            // Without a readable journal the engine stops before deleting.
+            self.journaled_files().unwrap_or(None)
         } else {
             None
         };
@@ -497,12 +498,20 @@ impl DeleteGuard {
     fn record_after_run(&self) -> bool {
         let root = self.local_root();
         let current = scan_local_files_with_meta(&root, &self.matcher);
-        let Some(journaled) = self.journaled_files() else {
-            // First sync, or a run without a journal: the disk is the baseline.
-            return self
-                .manifest
-                .write(&self.fingerprint, &root, &current, false)
-                .is_ok();
+        let journaled = match self.journaled_files() {
+            Ok(Some(journaled)) => journaled,
+            Ok(None) => {
+                // First sync, or a run without a journal: the disk is the baseline.
+                return self
+                    .manifest
+                    .write(&self.fingerprint, &root, &current, false)
+                    .is_ok();
+            }
+            Err(error) => {
+                // The disk would forget what went missing: the old baseline stays.
+                eprintln!("deletion baseline not updated: {error}");
+                return false;
+            }
         };
         let manifest = self.manifest.load();
         let rescanned = manifest.as_ref().is_some_and(|m| m.rescanned);
@@ -531,17 +540,16 @@ impl DeleteGuard {
 
     /// The files in the engine's journal. One that comes back is there once the
     /// run has finished its downloads, and one that goes missing stays until
-    /// the server no longer has it.
-    fn journaled_files(&self) -> Option<Vec<ManifestFile>> {
+    /// the server no longer has it. This runs on the GTK thread, so it never
+    /// checks or rebuilds the journal: the engine does, on its own (#467).
+    fn journaled_files(&self) -> native_engine::Result<Option<Vec<ManifestFile>>> {
         let journal = self.local_root().join(".nextsync").join("state.db");
         if !journal.is_file() {
-            return None;
+            return Ok(None);
         }
-        let entries = native_engine::StateDb::open(&journal)
-            .and_then(|db| db.load_all())
-            .ok()?;
+        let entries = native_engine::db::peek(&journal)?;
         let ignored = |name: &str| is_sync_database_name(name) || self.matcher.matches_name(name);
-        Some(
+        Ok(Some(
             entries
                 .into_iter()
                 .filter(|entry| !entry.is_dir && !entry.path.split('/').any(ignored))
@@ -551,7 +559,7 @@ impl DeleteGuard {
                     mtime: entry.mtime.max(0) as u64,
                 })
                 .collect(),
-        )
+        ))
     }
 
     /// Drop the missing files from the engine's journal so the next
@@ -566,13 +574,8 @@ impl DeleteGuard {
         if !root.is_dir() {
             return Err(native_engine::Error::NotFound(root.display().to_string()));
         }
-        let journal = root.join(".nextsync").join("state.db");
         // Without a journal the next run is a first sync, which never deletes.
-        let forgotten = if journal.try_exists()? {
-            native_engine::StateDb::open(&journal)?.forget_missing(&root)?
-        } else {
-            0
-        };
+        let forgotten = change_journal(&root, |db| db.forget_missing(&root))?.unwrap_or(0);
         for database in find_sync_databases(&root) {
             let _ = gio::File::for_path(database).trash(None::<&gio::Cancellable>);
         }
@@ -596,10 +599,7 @@ impl DeleteGuard {
                 ))),
             })
             .collect::<native_engine::Result<Vec<_>>>()?;
-        let journal = root.join(".nextsync").join("state.db");
-        if journal.try_exists()? {
-            native_engine::StateDb::open(&journal)?.forget(&relative)?;
-        }
+        change_journal(&root, |db| db.forget(&relative))?;
         Ok(())
     }
 }
@@ -624,6 +624,29 @@ impl GuardCheck for DeleteGuard {
     fn forget(&mut self, paths: &[PathBuf]) -> native_engine::Result<()> {
         <DeleteGuard>::forget(self, paths)
     }
+}
+
+/// Apply `change` to the journal of `root`, if there is one. This runs on the
+/// GTK thread, so a damaged journal is an error that changes nothing. It is
+/// rebuilt on another thread, because the folder is blocked and no run would:
+/// the next attempt finds it repaired (#467).
+fn change_journal<T>(
+    root: &Path,
+    change: impl FnOnce(&native_engine::StateDb) -> native_engine::Result<T>,
+) -> native_engine::Result<Option<T>> {
+    let journal = root.join(".nextsync").join("state.db");
+    if !journal.try_exists()? {
+        return Ok(None);
+    }
+    let changed = native_engine::StateDb::open_unchecked(&journal).and_then(|db| change(&db));
+    if changed.as_ref().is_err_and(|e| e.is_damaged_journal()) {
+        std::thread::spawn(move || {
+            if let Err(error) = native_engine::StateDb::open(&journal) {
+                eprintln!("{error}");
+            }
+        });
+    }
+    changed.map(Some)
 }
 
 /// Absolute, `~`-expanded form of a local root.
@@ -1292,5 +1315,113 @@ mod tests {
             .expect("manifest");
         assert_eq!(manifest.files.len(), 9, "the synced deletion is not kept");
         assert!(guard.check().is_none());
+    }
+
+    /// Issue #467: with a journal nobody can read, the disk must not become the
+    /// baseline, or the files that went missing would be forgotten.
+    #[test]
+    fn an_unreadable_journal_leaves_the_baseline_alone() {
+        let dir = root();
+        let files = named(10);
+        write_files(dir.path(), &refs(&files));
+        let (guard, manifest_dir) = guard_excluding_state_dir(dir.path(), guard_config(3, 60));
+        journal(dir.path(), &files);
+        assert!(guard.record_current());
+        let manifest = manifest_dir.path().join("guard.json");
+        let before = fs::read(&manifest).expect("manifest");
+
+        for file in &files[..4] {
+            fs::remove_file(dir.path().join(file)).expect("remove");
+        }
+        fs::write(dir.path().join(".nextsync/state.db"), "not a database").expect("break");
+
+        assert!(!guard.record_current());
+        assert_eq!(fs::read(&manifest).expect("manifest"), before);
+        assert_eq!(guard.check().expect("the review").missing_paths.len(), 4);
+    }
+
+    /// Give `path` a second row that the index does not know.
+    fn repeat_behind_the_index(journal: &Path, path: &str) {
+        let db = rusqlite::Connection::open(journal).expect("open");
+        let (root, sql): (i64, String) = db
+            .query_row(
+                "SELECT i.rootpage, t.sql FROM sqlite_schema i, sqlite_schema t
+                 WHERE i.name = 'sqlite_autoindex_entries_1' AND t.name = 'entries'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("schema");
+        db.execute_batch(&format!(
+            "PRAGMA writable_schema = ON;
+             DELETE FROM sqlite_schema WHERE name = 'sqlite_autoindex_entries_1';
+             UPDATE sqlite_schema SET sql = replace(sql, ' PRIMARY KEY', '')
+                 WHERE name = 'entries';
+             PRAGMA writable_schema = RESET;
+             INSERT INTO entries SELECT * FROM entries WHERE path = '{path}';
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_schema SET sql = '{sql}' WHERE name = 'entries';
+             INSERT INTO sqlite_schema(type, name, tbl_name, rootpage, sql)
+                 VALUES('index', 'sqlite_autoindex_entries_1', 'entries', {root}, NULL);
+             PRAGMA writable_schema = RESET;"
+        ))
+        .expect("damage");
+    }
+
+    /// Issue #467: these run on the GTK thread, so they leave the check and the
+    /// rebuild to others.
+    #[test]
+    fn the_baseline_is_read_without_repairing_the_journal() {
+        let dir = root();
+        let files = named(10);
+        write_files(dir.path(), &refs(&files));
+        let (guard, _manifest_dir) = guard_excluding_state_dir(dir.path(), guard_config(3, 60));
+        journal(dir.path(), &files);
+        let path = dir.path().join(".nextsync/state.db");
+        repeat_behind_the_index(&path, &files[0]);
+        let before = fs::read(&path).expect("journal");
+
+        assert!(guard.record_current());
+        for file in &files[..4] {
+            fs::remove_file(dir.path().join(file)).expect("remove");
+        }
+        assert!(guard.record_current());
+
+        assert_eq!(guard.check().expect("the review").missing_paths.len(), 4);
+        assert_eq!(fs::read(&path).expect("journal"), before);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    /// Issue #467: the row the index misses would come back with the rebuild,
+    /// and the file would be deleted on the server instead of downloaded.
+    #[test]
+    fn a_rescan_with_a_damaged_journal_works_once_it_is_repaired() {
+        type Forget = fn(&DeleteGuard, &Path) -> native_engine::Result<()>;
+        let ways: [Forget; 2] = [
+            |guard, _| guard.restore_from_server().map(|_| ()),
+            |guard, file| guard.forget(&[file.to_path_buf()]),
+        ];
+        for forget in ways {
+            let dir = root();
+            let files = named(10);
+            write_files(dir.path(), &refs(&files));
+            let (guard, _manifest_dir) = guard_excluding_state_dir(dir.path(), guard_config(1, 60));
+            journal(dir.path(), &files);
+            let path = dir.path().join(".nextsync/state.db");
+            repeat_behind_the_index(&path, &files[0]);
+            let file = dir.path().join(&files[0]);
+            fs::remove_file(&file).expect("remove");
+
+            let error = forget(&guard, &file).expect_err("damaged");
+            assert!(error.is_damaged_journal(), "{error}");
+
+            let start = std::time::Instant::now();
+            while forget(&guard, &file).is_err() {
+                assert!(start.elapsed().as_secs() < 30, "never repaired");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let db = native_engine::StateDb::open(&path).expect("journal");
+            assert_eq!(db.count().expect("count"), 9);
+            assert!(db.entry(&files[0]).expect("entry").is_none());
+        }
     }
 }
