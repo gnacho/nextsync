@@ -281,3 +281,122 @@ fn an_adopted_part_becomes_private() {
     assert_eq!(std::fs::read_to_string(&part).unwrap(), "abcd");
     assert_eq!(mode(&part), 0o600);
 }
+
+/// Half of `a.txt` in a finished range, with marked bytes that prove whether
+/// they are kept or downloaded again.
+fn half_done(server: &Server, root: &Path) {
+    server.write("a.txt", "0123456789");
+    let part = temp_path(&root.join("a.txt"));
+    let etag = server.etag("a.txt");
+    leave_part(&part, "abcde\0\0\0\0\0", &etag, Some("0-4\n"));
+}
+
+/// #454: a 503 to the check for ranges was taken for a server without them,
+/// and the whole file was downloaded again in one stream.
+#[test]
+fn a_passing_failure_does_not_throw_away_finished_ranges() {
+    for (failures, retries) in [(1, 0), (3, 0), (1, 1)] {
+        let server = Server::start();
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        half_done(&server, root);
+        server.fail("GET", "a.txt", 503, failures);
+        let mut cfg = config(&server, root, true);
+        cfg.max_retries = retries;
+
+        let mut summary = run(cfg.clone());
+        for _ in retries as usize..failures {
+            assert_eq!((summary.downloaded, summary.errors), (0, 1));
+            summary = run(cfg.clone());
+        }
+
+        assert_eq!((summary.downloaded, summary.errors), (1, 0));
+        assert_eq!(read(root, "a.txt").as_deref(), Some("abcde56789"));
+        assert_eq!(files(root), ["a.txt"]);
+    }
+}
+
+/// #454: a 401 ends the run, but what was here is good once it is solved.
+#[test]
+fn a_rejected_password_does_not_throw_away_what_arrived() {
+    for ranges in [false, true] {
+        let server = Server::start();
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        half_done(&server, root);
+        if !ranges {
+            let part = temp_path(&root.join("a.txt"));
+            leave_part(&part, "abcde", &server.etag("a.txt"), None);
+            std::fs::remove_file(format!("{}.ranges", part.display())).unwrap();
+        }
+        server.fail("GET", "a.txt", 401, 1);
+
+        let rejected =
+            Engine::new(config(&server, root, ranges)).run(&NullSink, &CancelToken::new());
+        assert!(matches!(rejected, Err(native_engine::Error::Auth(_))));
+
+        assert_eq!(sync(&server, root, ranges).downloaded, 1);
+        assert_eq!(read(root, "a.txt").as_deref(), Some("abcde56789"));
+        assert_eq!(files(root), ["a.txt"]);
+    }
+}
+
+/// Ranges of an older version are nothing to lose.
+#[test]
+fn ranges_of_another_version_do_not_stop_the_fall_back_to_one_stream() {
+    let server = Server::start();
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    half_done(&server, root);
+    server.write("a.txt", "ABCDEFGHIJ");
+    server.fail("GET", "a.txt", 503, 1);
+
+    assert_eq!(sync(&server, root, true).downloaded, 1);
+    assert_eq!(read(root, "a.txt").as_deref(), Some("ABCDEFGHIJ"));
+}
+
+/// With nothing to lose, one stream is still worth a try.
+#[test]
+fn without_finished_ranges_a_failed_check_falls_back_to_one_stream() {
+    let server = Server::start();
+    server.write("a.txt", "0123456789");
+    server.fail("GET", "a.txt", 503, 1);
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+
+    assert_eq!(sync(&server, root, true).downloaded, 1);
+    assert_eq!(read(root, "a.txt").as_deref(), Some("0123456789"));
+}
+
+/// #454: what arrived in one stream counts when the rest comes in ranges.
+#[test]
+fn ranges_go_on_from_a_download_in_one_stream() {
+    for marked in ["abc", "abcd", "abcde", "abcdefg"] {
+        let server = Server::start();
+        server.write("a.txt", "0123456789");
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let part = temp_path(&root.join("a.txt"));
+        leave_part(&part, marked, &server.etag("a.txt"), None);
+
+        assert_eq!(sync(&server, root, true).downloaded, 1);
+
+        let expected = format!("{marked}{}", &"0123456789"[marked.len()..]);
+        assert_eq!(read(root, "a.txt"), Some(expected));
+        assert_eq!(files(root), ["a.txt"]);
+    }
+}
+
+/// A list of ranges without its part, or about one that is too short, would
+/// leave holes in the file.
+#[test]
+fn a_list_of_ranges_without_its_bytes_is_not_trusted() {
+    let server = Server::start();
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    half_done(&server, root);
+    std::fs::remove_file(temp_path(&root.join("a.txt"))).unwrap();
+
+    assert_eq!(sync(&server, root, true).downloaded, 1);
+    assert_eq!(read(root, "a.txt").as_deref(), Some("0123456789"));
+}

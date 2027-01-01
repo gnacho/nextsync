@@ -108,8 +108,13 @@ pub fn download(
             discard_part(&tmp);
             return Err(Error::Cancelled);
         }
-        let outcome = if in_ranges && ranges_supported(client, url) {
-            try_download_ranges(
+        let by_ranges = if in_ranges {
+            ranges_supported(client, url, &tmp, expected_etag)
+        } else {
+            Ok(false)
+        };
+        let outcome = match by_ranges {
+            Ok(true) => try_download_ranges(
                 client,
                 url,
                 &tmp,
@@ -117,9 +122,9 @@ pub fn download(
                 multipart_streams,
                 expected_etag,
                 &mut reporter,
-            )
-        } else {
-            try_download(client, url, &tmp, total, expected_etag, &mut reporter)
+            ),
+            Ok(false) => try_download(client, url, &tmp, total, expected_etag, &mut reporter),
+            Err(e) => Err(e),
         };
         match outcome {
             Ok(()) => {
@@ -169,10 +174,11 @@ pub fn download(
             }
             Err(e) => {
                 // The bytes that arrived are good: the next attempt, in this
-                // run or in a later one, goes on from there (#419). After any
-                // other error they are useless.
+                // run or in a later one, goes on from there (#419). A rejected
+                // password ends the run but says nothing about them (#454).
+                // After any other error they are useless.
                 let mut retry = retryable(&e);
-                if !retry {
+                if !retry && !matches!(e, Error::Auth(_)) {
                     discard_part(&tmp);
                 }
                 if matches!(e, Error::Http { status: 412, .. }) {
@@ -191,9 +197,26 @@ pub fn download(
     Err(last_err.unwrap_or_else(|| Error::Transport("download failed".into())))
 }
 
-/// Whether the server honours byte ranges (issue #272).
-fn ranges_supported(client: &HttpClient, url: &str) -> bool {
-    matches!(client.get_range(url, 0, 0), Ok(probe) if probe.status == 206)
+/// Whether the server honours byte ranges (issue #272). A failure that may
+/// pass says nothing about that, and one stream would throw away the ranges
+/// that are already here, so with any of them it is an error (#454).
+fn ranges_supported(
+    client: &HttpClient,
+    url: &str,
+    tmp: &Path,
+    expected_etag: Option<&str>,
+) -> Result<bool> {
+    match client.get_range(url, 0, 0) {
+        Ok(probe) => Ok(probe.status == 206),
+        Err(e)
+            if (retryable(&e) || matches!(e, Error::Auth(_)))
+                && version_of(tmp).as_deref() == expected_etag
+                && !completed_ranges(tmp).is_empty() =>
+        {
+            Err(e)
+        }
+        Err(_) => Ok(false),
+    }
 }
 
 /// Download `url` as parallel byte ranges into `tmp`, skipping the ranges a
@@ -212,32 +235,52 @@ fn try_download_ranges(
     if version_of(tmp).as_deref() != expected_etag {
         discard_part(tmp);
     }
-    let done = completed_ranges(tmp);
+    // A ranged download reserves the full size before anything else, so a
+    // shorter part comes from one stream: it is good from the start up to its
+    // length, and no list of ranges can be about it (#454).
+    let part = std::fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
+    let mut prefix = 0;
+    if part < total {
+        prefix = part;
+        let _ = std::fs::remove_file(ranges_sidecar(tmp));
+    }
+    let mut done = completed_ranges(tmp);
     let file = part_options().truncate(false).open(tmp)?;
     file.set_len(total)?;
     remember_version(tmp, expected_etag)?;
 
     let mut already = 0u64;
-    for range in &plan {
-        if done.contains(range) {
-            already += range.1 - range.0 + 1;
+    // Each range that is missing bytes, and where they start.
+    let mut pending: Vec<((u64, u64), u64)> = Vec::new();
+    for range in plan {
+        let (start, end) = range;
+        if end < prefix {
+            mark_range_complete(tmp, range)?;
+            done.push(range);
+        }
+        if done.contains(&range) {
+            already += end - start + 1;
+        } else {
+            let from = start.max(prefix);
+            already += from - start;
+            pending.push((range, from));
         }
     }
     if already > 0 {
         reporter.resume_from(already);
     }
 
-    let pending: Vec<(u64, u64)> = plan.iter().copied().filter(|r| !done.contains(r)).collect();
     let failure: std::sync::Mutex<Option<Error>> = std::sync::Mutex::new(None);
     std::thread::scope(|scope| {
-        for (start, end) in pending {
+        for (range, from) in pending {
             let file = &file;
             let failure = &failure;
             scope.spawn(move || {
                 if failure.lock().map(|slot| slot.is_some()).unwrap_or(true) {
                     return;
                 }
-                if let Err(error) = fetch_range(client, url, tmp, file, expected_etag, start, end) {
+                if let Err(error) = fetch_range(client, url, tmp, file, expected_etag, range, from)
+                {
                     if let Ok(mut slot) = failure.lock() {
                         if slot.is_none() {
                             *slot = Some(error);
@@ -255,18 +298,20 @@ fn try_download_ranges(
     Ok(())
 }
 
-/// Fetch one byte range straight into its offset inside the part file.
+/// Fetch one byte range straight into its offset inside the part file. What
+/// it has before `start` is already there.
 fn fetch_range(
     client: &HttpClient,
     url: &str,
     tmp: &Path,
     file: &std::fs::File,
     expected_etag: Option<&str>,
+    range: (u64, u64),
     start: u64,
-    end: u64,
 ) -> Result<()> {
     use std::os::unix::fs::FileExt;
 
+    let end = range.1;
     let mut fetched = client.get_range(url, start, end)?;
     if fetched.is_other_version(expected_etag) {
         return Err(Error::Http {
@@ -295,7 +340,7 @@ fn fetch_range(
             "range {start}-{end} came back short"
         )));
     }
-    mark_range_complete(tmp, (start, end))?;
+    mark_range_complete(tmp, range)?;
     Ok(())
 }
 
