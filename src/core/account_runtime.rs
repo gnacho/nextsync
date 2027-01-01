@@ -2723,7 +2723,7 @@ mod tests {
             }
             false
         };
-        glib::MainContext::new()
+        crate::nextcloud::push::test_main_context()
             .with_thread_default(|| {
                 let dir = tempfile::tempdir().unwrap();
                 let suspend = FakeSuspendProbe::default();
@@ -2782,7 +2782,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        glib::MainContext::new()
+        crate::nextcloud::push::test_main_context()
             .with_thread_default(|| {
                 let suspend = FakeSuspendProbe::default();
                 let mut account = sample_account(true);
