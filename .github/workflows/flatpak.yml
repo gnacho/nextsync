@@ -72,5 +72,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${{ steps.version.outputs.tag }}" \
-            "nextsync-${{ steps.version.outputs.number }}-x86_64.flatpak" --clobber
+          bundle="nextsync-${{ steps.version.outputs.number }}-x86_64.flatpak"
+          sha256sum "$bundle" > "$bundle.sha256"
+          gh release upload "${{ steps.version.outputs.tag }}" "$bundle" "$bundle.sha256" --clobber
