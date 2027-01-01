@@ -434,6 +434,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Space", "Prostor"),
     ("Start", "Spustit"),
     ("Start Fresh", "Začít znovu"),
+    ("Start Fresh moves to the trash: {names}", "„Začít znovu“ přesune do koše: {names}"),
     ("Start NextSync when I sign in", "Spouštět NextSync při přihlášení"),
     ("Start Synchronizing", "Spustit synchronizaci"),
     ("Start Synchronizing?", "Spustit synchronizaci?"),

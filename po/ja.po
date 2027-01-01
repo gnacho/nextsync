@@ -2202,6 +2202,10 @@ msgid "This folder was synchronized before."
 msgstr "このフォルダーは以前に同期されています。"
 
 #: src/ui/safety_review.rs
+msgid "Start Fresh moves to the trash: {names}"
+msgstr "「最初からやり直す」でゴミ箱に移動するもの: {names}"
+
+#: src/ui/safety_review.rs
 msgid "Keep Synchronization History"
 msgstr "同期履歴を保持"
 

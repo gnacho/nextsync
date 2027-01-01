@@ -2050,6 +2050,10 @@ msgid "This folder was synchronized before."
 msgstr "Ten folder był już wcześniej synchronizowany."
 
 #: src/ui/safety_review.rs
+msgid "Start Fresh moves to the trash: {names}"
+msgstr "„Zacznij od nowa” przeniesie do kosza: {names}"
+
+#: src/ui/safety_review.rs
 msgid "Keep Synchronization History"
 msgstr "Zachowaj historię synchronizacji"
 

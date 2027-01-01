@@ -403,6 +403,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Space", "Ruimte"),
     ("Start", "Starten"),
     ("Start Fresh", "Opnieuw beginnen"),
+    ("Start Fresh moves to the trash: {names}", "‘Opnieuw beginnen’ verplaatst naar de prullenbak: {names}"),
     ("Start NextSync when I sign in", "NextSync starten bij aanmelding"),
     ("Start Synchronizing", "Synchronisatie starten"),
     ("Start Synchronizing?", "Synchronisatie starten?"),

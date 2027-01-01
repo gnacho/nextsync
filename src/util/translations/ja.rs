@@ -434,6 +434,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Space", "スペース"),
     ("Start", "開始"),
     ("Start Fresh", "最初からやり直す"),
+    ("Start Fresh moves to the trash: {names}", "「最初からやり直す」でゴミ箱に移動するもの: {names}"),
     ("Start NextSync when I sign in", "ログイン時に NextSync を起動する"),
     ("Start Synchronizing", "同期を開始"),
     ("Start Synchronizing?", "同期を開始しますか？"),

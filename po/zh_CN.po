@@ -2132,6 +2132,10 @@ msgid "This folder was synchronized before."
 msgstr "此文件夹之前已同步过。"
 
 #: src/ui/safety_review.rs
+msgid "Start Fresh moves to the trash: {names}"
+msgstr "“重新开始”会将以下内容移至回收站：{names}"
+
+#: src/ui/safety_review.rs
 msgid "Keep Synchronization History"
 msgstr "保留同步历史"
 

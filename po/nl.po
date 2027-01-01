@@ -2050,6 +2050,10 @@ msgid "This folder was synchronized before."
 msgstr "Deze map is eerder gesynchroniseerd."
 
 #: src/ui/safety_review.rs
+msgid "Start Fresh moves to the trash: {names}"
+msgstr "‘Opnieuw beginnen’ verplaatst naar de prullenbak: {names}"
+
+#: src/ui/safety_review.rs
 msgid "Keep Synchronization History"
 msgstr "Synchronisatiegeschiedenis behouden"
 

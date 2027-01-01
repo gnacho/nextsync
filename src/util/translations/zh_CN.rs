@@ -403,6 +403,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Space", "空间"),
     ("Start", "开始"),
     ("Start Fresh", "重新开始"),
+    ("Start Fresh moves to the trash: {names}", "“重新开始”会将以下内容移至回收站：{names}"),
     ("Start NextSync when I sign in", "登录时启动 NextSync"),
     ("Start Synchronizing", "开始同步"),
     ("Start Synchronizing?", "要开始同步吗？"),
