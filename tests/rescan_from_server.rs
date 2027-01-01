@@ -1321,6 +1321,68 @@ fn renames_to_taken_names_are_not_losses_after_a_rescan() {
     });
 }
 
+/// The `DELETE` of each of these files answers 503 from now on.
+fn refuse_deletes(folder: &Fixture, files: std::ops::Range<usize>) {
+    for n in files {
+        let path = format!("{}/{}", folder.base, name(n));
+        folder.server.fail("DELETE", &path, 503, usize::MAX);
+    }
+}
+
+fn missing_in_review(folder: &Fixture) -> Option<usize> {
+    let alert = folder.scheduler.delete_alert();
+    alert.map(|alert| alert.missing_paths.len())
+}
+
+/// Issue #436: deletions the server refused are still pending, so they add up
+/// with the next ones. 18 of 200 files stay below the engine guard's 20 %.
+#[test]
+fn deletions_the_server_refused_still_count() {
+    with_context(|context| {
+        let folder =
+            Fixture::with_files(context, Provider::Nextcloud, ConflictPolicy::KeepBoth, 200);
+        refuse_deletes(&folder, 0..18);
+        folder.remove(0..9);
+        let (reviewed, deletes) = folder.answer();
+        assert!(!reviewed);
+        assert!(deletes >= 9, "{deletes}");
+        assert_eq!(folder.scheduler.state().snapshot().state, AppState::Error);
+        assert_eq!(folder.present_remotely(), 200);
+
+        folder.remove(9..18);
+
+        assert_eq!(folder.answer(), (true, 0));
+        assert_eq!(missing_in_review(&folder), Some(18));
+    });
+}
+
+/// Issue #436, second case: one deletion reaches the server in a run that
+/// fails for lack of space, and files are removed while it is going.
+#[test]
+fn files_removed_during_a_failed_run_with_a_deletion_are_reviewed() {
+    with_context(|context| {
+        let folder =
+            Fixture::with_files(context, Provider::Nextcloud, ConflictPolicy::KeepBoth, 200);
+        folder.remove(0..1);
+        std::fs::write(folder.path("new.txt"), "new").unwrap();
+        folder.server.fail("PUT", "docs/new.txt", 507, usize::MAX);
+        let root = folder.root.path().to_path_buf();
+        folder.server.on("PUT", "docs/new.txt", move || {
+            for n in 50..80 {
+                std::fs::remove_file(root.join(name(n))).unwrap();
+            }
+        });
+
+        assert_eq!(folder.answer(), (false, 1));
+        assert_eq!(folder.scheduler.state().snapshot().state, AppState::Error);
+        assert_eq!(folder.present_locally(), 200 - 31);
+
+        assert_eq!(folder.answer(), (true, 0));
+        assert_eq!(missing_in_review(&folder), Some(30));
+        assert_eq!(folder.present_remotely(), 199);
+    });
+}
+
 /// Issue #375: files removed locally while a run is uploading must be noticed
 /// by the next run. Today the post-run baseline is scanned from the disk as it
 /// is, so the removal is silently deleted on the server the next time.
