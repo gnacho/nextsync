@@ -2755,3 +2755,11 @@ msgstr "Det gick inte att läsa in konfigurationen"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Ingenting synkroniseras. Filen har inte ändrats: rätta eller flytta den och öppna sedan NextSync igen."
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "inte synkroniserade, namnet kan inte användas på det här systemet"
+
+#: src/nextcloud/native_runner.rs
+msgid "Deletions made on the server are not applied here while these names exist."
+msgstr "Borttagningar på servern tillämpas inte här så länge de här namnen finns."

@@ -6,6 +6,7 @@ use crate::local::{scan_local, LocalEntry};
 use crate::reconcile::{
     deletes_of_locally_renamed_files, deletes_of_renamed_files, reconcile, Action,
 };
+use crate::unsynced::Rejected;
 use crate::{
     CancelToken, ConflictPolicy, EngineConfig, Error, ExitState, Progress, ProgressSink, Provider,
     Result,
@@ -159,17 +160,23 @@ pub fn filter_blacklisted(
     (kept, skipped)
 }
 
+/// The remote entries, whether they are the whole tree, the directories that
+/// could not be listed and the entries that cannot be held here.
+type Discovered = (Vec<RemoteEntry>, bool, Vec<String>, Vec<Rejected>);
+
 /// What one directory listing contributes to the walk.
 struct Listing {
     entries: Vec<RemoteEntry>,
     /// Directories to list next, as path and URL.
     pending: Vec<(String, String)>,
+    rejected: Vec<Rejected>,
 }
 
 /// Everything the walk has found so far.
 struct Found {
     entries: Vec<RemoteEntry>,
     unlisted: Vec<String>,
+    rejected: Vec<Rejected>,
     complete: bool,
     /// Ends the run: the account, not one directory, was rejected.
     fatal: Option<Error>,
@@ -201,6 +208,7 @@ impl Walk {
             found: Mutex::new(Found {
                 entries: Vec::new(),
                 unlisted: Vec::new(),
+                rejected: Vec::new(),
                 complete: true,
                 fatal: None,
                 pending: vec![(String::new(), root_url)],
@@ -244,6 +252,7 @@ impl Walk {
             Ok(listing) => {
                 found.entries.extend(listing.entries);
                 found.pending.extend(listing.pending);
+                found.rejected.extend(listing.rejected);
             }
             // A 403 on one directory is about that directory: it is recorded as
             // unlisted and the run goes on. A 403 on the root is a rejection of
@@ -378,6 +387,10 @@ pub struct SyncSummary {
     pub another_sync_needed: bool,
     /// What to tell the user about a journal that had to be rebuilt (#467).
     pub journal_rebuilt: Option<String>,
+    /// Server entries whose name cannot be used on this system.
+    pub not_synced: Vec<String>,
+    /// Deletions made on the server were not applied because of those.
+    pub local_deletions_held: bool,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -487,7 +500,7 @@ impl Engine {
         let root_etag = self.root_etag(&http, &endpoints)?;
         let reusable =
             !db_entries.is_empty() && root_etag.is_some() && db.get_meta("root_etag")? == root_etag;
-        let (remote, complete, unlisted) = if reusable {
+        let (remote, complete, unlisted, rejected) = if reusable {
             log::info!("root etag unchanged, reusing the journal instead of walking the tree");
             let entries = db_entries
                 .iter()
@@ -501,7 +514,7 @@ impl Engine {
                     checksum: None,
                 })
                 .collect();
-            (entries, true, Vec::new())
+            (entries, true, Vec::new(), Vec::new())
         } else {
             self.discover_remote(&http, &endpoints, &db_entries, sink, cancel)?
         };
@@ -524,6 +537,7 @@ impl Engine {
             .map(|a| a.rel().to_string())
             .filter(|rel| !rem.contains_key(rel.as_str()))
             .collect();
+        let (plan, held_deletions) = crate::unsynced::hold_deletions(plan, &rejected, &db_entries);
         // "Not on the server" is only true where the server was listed. Under a
         // directory that could not be read, a local file with no journal row
         // may well exist remotely, in a newer version (#357).
@@ -552,6 +566,8 @@ impl Engine {
             actions: plan.len(),
             // A run that leaves files behind must not look clean.
             errors: (unlisted.len() + blacklisted) as u32,
+            not_synced: rejected.iter().map(|r| r.path.clone()).collect(),
+            local_deletions_held: !held_deletions.is_empty(),
             ..Default::default()
         };
 
@@ -868,7 +884,10 @@ impl Engine {
         )?;
         // A row whose file should be gone must not be taken for a file the
         // server still has: the next run has to list down to it again.
-        for path in &deletions.failed {
+        // The same for a deletion held back, and for what cannot be held here:
+        // it has to be seen every run.
+        let unseen = rejected.iter().map(|r| &r.path);
+        for path in deletions.failed.iter().chain(&held_deletions).chain(unseen) {
             let mut dir = parent_dir(path);
             while !dir.is_empty() {
                 db.set_etag(&dir, "")?;
@@ -1548,6 +1567,7 @@ impl Engine {
             }
 
             let settled = !etag.is_empty()
+                && listing.iter().all(|e| !e.path.contains('\\'))
                 && listing
                     .iter()
                     .filter(|e| accept_remote_entry(&e.path, e.is_dir, &self.cfg))
@@ -1694,7 +1714,7 @@ impl Engine {
         cached: &[DbEntry],
         sink: &dyn ProgressSink,
         cancel: &CancelToken,
-    ) -> Result<(Vec<RemoteEntry>, bool, Vec<String>)> {
+    ) -> Result<Discovered> {
         let cached_by_path: BTreeMap<String, &DbEntry> = cached
             .iter()
             .map(|entry| (entry.path.clone(), entry))
@@ -1724,7 +1744,9 @@ impl Engine {
         if let Some(e) = found.fatal {
             return Err(e);
         }
-        Ok((found.entries, found.complete, found.unlisted))
+        let mut rejected = found.rejected;
+        rejected.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok((found.entries, found.complete, found.unlisted, rejected))
     }
 
     /// One `PROPFIND` of the walk: what is in `prefix`, and which directories
@@ -1740,6 +1762,7 @@ impl Engine {
         let entries = http.propfind(url, "1")?;
         let mut out = Vec::new();
         let mut queue = Vec::new();
+        let mut rejected = Vec::new();
         for mut entry in entries {
             let rel = if prefix.is_empty() {
                 entry.path.clone()
@@ -1747,6 +1770,15 @@ impl Engine {
                 format!("{prefix}/{}", entry.path)
             };
             entry.path = rel.clone();
+            if rel.contains('\\') && crate::is_safe_rel(&rel.replace('\\', "_")) {
+                log::warn!("name cannot be used here, not synchronized: {rel:?}");
+                rejected.push(Rejected {
+                    path: rel,
+                    is_dir: entry.is_dir,
+                    fileid: entry.fileid,
+                });
+                continue;
+            }
             if !crate::is_safe_rel(&rel) {
                 // Never let a server-chosen path leave the synced folder.
                 return Err(Error::Response(format!(
@@ -1799,6 +1831,7 @@ impl Engine {
         Ok(Listing {
             entries: out,
             pending: queue,
+            rejected,
         })
     }
 }
@@ -2237,7 +2270,7 @@ mod tests {
             upload_root: String::new(),
             space_root: String::new(),
         };
-        let (remote, complete, _) = engine
+        let (remote, complete, _, _) = engine
             .discover_remote(
                 &http,
                 &endpoints,

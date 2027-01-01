@@ -2907,3 +2907,11 @@ msgstr "設定を読み込めませんでした"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "同期は行われていません。ファイルは変更されていません。修正するか別の場所に移動してから、NextSync を開き直してください。"
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "件は同期されていません。このシステムでは使用できない名前です"
+
+#: src/nextcloud/native_runner.rs
+msgid "Deletions made on the server are not applied here while these names exist."
+msgstr "これらの名前がある間、サーバーで行った削除はここに反映されません。"

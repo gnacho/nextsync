@@ -3048,3 +3048,11 @@ msgstr "Не удалось загрузить конфигурацию"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Синхронизация не выполняется. Файл не изменён: исправьте или переместите его и снова откройте NextSync."
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "не синхронизировано: такое имя нельзя использовать в этой системе"
+
+#: src/nextcloud/native_runner.rs
+msgid "Deletions made on the server are not applied here while these names exist."
+msgstr "Пока существуют эти имена, удаления на сервере здесь не применяются."

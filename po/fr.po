@@ -3094,3 +3094,11 @@ msgstr "Impossible de charger la configuration"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Rien n'est synchronisé. Le fichier n'a pas été modifié : corrigez-le ou déplacez-le, puis rouvrez NextSync."
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "non synchronisé(s), le nom ne peut pas être utilisé sur ce système"
+
+#: src/nextcloud/native_runner.rs
+msgid "Deletions made on the server are not applied here while these names exist."
+msgstr "Les suppressions faites sur le serveur ne sont pas appliquées ici tant que ces noms existent."

@@ -10,6 +10,7 @@ use crate::nextcloud::sync_progress::SyncProgress;
 use crate::storage::config::{
     AccountConfig, ConfigStore, DeleteGuardConfig, FolderConfig, NetworkConfig,
 };
+use crate::util::i18n::t;
 use native_engine::{
     CancelToken, Engine, EngineConfig, ExitState, Progress, ProgressSink, Provider,
 };
@@ -292,10 +293,15 @@ impl SyncRunner for NativeEngineRunner {
                         ExitState::AuthFailed => SyncOutcome::AuthFailed,
                         ExitState::Failed => SyncOutcome::Failed,
                     };
-                    (
-                        outcome,
-                        summary.journal_rebuilt.map(|note| format!("({note})")),
-                    )
+                    let journal = summary
+                        .journal_rebuilt
+                        .as_ref()
+                        .map(|note| format!("({note})"));
+                    let notes: Vec<String> = journal
+                        .into_iter()
+                        .chain(not_synced_note(&summary))
+                        .collect();
+                    (outcome, (!notes.is_empty()).then(|| notes.join(" ")))
                 }
                 Ok(Err(e)) => {
                     let (outcome, error) = classify_error(&e);
@@ -339,6 +345,31 @@ impl SyncRunner for NativeEngineRunner {
     fn cancel(&mut self) {
         self.cancel.cancel();
     }
+}
+
+/// The activity-log text naming what the server has and could not be
+/// synchronized (#389).
+fn not_synced_note(summary: &native_engine::SyncSummary) -> Option<String> {
+    const SHOWN: usize = 10;
+    if summary.not_synced.is_empty() {
+        return None;
+    }
+    let mut names = summary.not_synced[..summary.not_synced.len().min(SHOWN)].join(", ");
+    if summary.not_synced.len() > SHOWN {
+        names.push_str(", …");
+    }
+    let mut note = format!(
+        "({} {}: {names})",
+        summary.not_synced.len(),
+        t("not synchronized, the name cannot be used on this system"),
+    );
+    if summary.local_deletions_held {
+        note.push(' ');
+        note.push_str(t(
+            "Deletions made on the server are not applied here while these names exist.",
+        ));
+    }
+    Some(note)
 }
 
 /// Classify an engine error into an outcome plus, for a real failure, the
@@ -385,6 +416,19 @@ mod tests {
         let size =
             crate::nextcloud::api::NextcloudApi::new().remote_size(&server.url, "user", "x", "");
         assert_eq!(size, Ok(Some(7)));
+    }
+
+    #[test]
+    fn names_that_cannot_be_used_are_named_in_the_log() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let mut summary = native_engine::SyncSummary::default();
+        assert_eq!(not_synced_note(&summary), None);
+        summary.not_synced = (0..12).map(|i| format!("a\\{i}")).collect();
+        summary.local_deletions_held = true;
+        let note = not_synced_note(&summary).unwrap();
+        assert!(note.starts_with("(12 not synchronized"), "{note}");
+        assert!(note.contains("a\\9, \u{2026}"), "{note}");
+        assert!(note.contains("Deletions made on the server"), "{note}");
     }
 
     fn account(provider: crate::nextcloud::provider::Provider, url: &str) -> AccountConfig {

@@ -2755,3 +2755,11 @@ msgstr "Nie udało się wczytać konfiguracji"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nic nie jest synchronizowane. Plik nie został zmieniony: popraw go lub przenieś, a potem ponownie otwórz NextSync."
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "niezsynchronizowane, tej nazwy nie można użyć w tym systemie"
+
+#: src/nextcloud/native_runner.rs
+msgid "Deletions made on the server are not applied here while these names exist."
+msgstr "Dopóki te nazwy istnieją, usunięcia na serwerze nie są tutaj stosowane."

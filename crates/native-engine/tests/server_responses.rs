@@ -1,4 +1,5 @@
-//! What the engine does with listings that are huge (#388) or broken (#389).
+//! What the engine does with listings that are huge (#388), broken or carry
+//! names that cannot exist here (#389).
 
 mod support;
 
@@ -332,4 +333,94 @@ fn an_upload_offset_past_the_end_of_the_file_is_not_a_finished_upload() {
     );
     let error = result.unwrap_err().to_string();
     assert!(error.contains("past the 3 bytes"), "{error}");
+}
+
+// #389: a backslash is a legal name on some servers and not here.
+
+#[test]
+fn a_backslash_name_does_not_stop_local_deletions_from_reaching_the_server() {
+    let (server, root) = synced();
+    server.write("docs/x\\y.txt", "odd");
+    std::fs::remove_file(root.path().join("docs/a.txt")).unwrap();
+
+    let summary = sync(&server, root.path());
+    assert_eq!(
+        (summary.errors, summary.deleted_remote),
+        (0, 1),
+        "{summary:?}"
+    );
+    assert!(!server.exists("docs/a.txt"));
+    assert_eq!(summary.not_synced, ["docs/x\\y.txt"]);
+
+    // It is still there, so every later run says so.
+    for _ in 0..3 {
+        let summary = sync(&server, root.path());
+        assert_eq!(summary.not_synced, ["docs/x\\y.txt"], "{summary:?}");
+        assert_eq!(summary.deleted_remote, 0);
+    }
+    assert!(server.exists("docs/x\\y.txt"));
+}
+
+#[test]
+fn a_backslash_name_does_not_stop_server_deletions_from_arriving() {
+    let (server, root) = synced();
+    server.write("x\\y.txt", "odd");
+    server.remove("docs/a.txt");
+
+    let summary = sync(&server, root.path());
+    assert_eq!(summary.deleted_local, 1, "{summary:?}");
+    assert!(!root.path().join("docs/a.txt").exists());
+    assert!(!summary.local_deletions_held);
+}
+
+#[test]
+fn a_folder_deleted_here_is_not_deleted_with_a_file_never_shown() {
+    let (server, root) = synced();
+    server.mkdir("docs/deep");
+    server.write("docs/deep/x\\y.txt", "odd");
+    sync(&server, root.path());
+    std::fs::remove_dir_all(root.path().join("docs")).unwrap();
+
+    for _ in 0..3 {
+        sync(&server, root.path());
+    }
+    assert!(server.exists("docs/deep/x\\y.txt"));
+    assert!(!server.exists("docs/a.txt"));
+    assert!(!server.exists("docs/b.txt"));
+}
+
+#[test]
+fn a_synced_file_renamed_to_a_backslash_name_keeps_its_local_copy() {
+    let (server, root) = synced();
+    server.rename("docs/a.txt", "docs/x\\a.txt");
+
+    for _ in 0..3 {
+        let summary = sync(&server, root.path());
+        assert_eq!(summary.deleted_local, 0, "{summary:?}");
+    }
+    assert!(root.path().join("docs/a.txt").exists());
+    assert!(!server.exists("docs/a.txt"), "not uploaded back either");
+}
+
+#[test]
+fn a_backslash_folder_holds_server_deletions_back() {
+    let (server, root) = synced();
+    server.mkdir("x\\y");
+    // It may have been moved in there, where nothing is listed.
+    server.remove("docs/a.txt");
+    std::fs::remove_file(root.path().join("docs/b.txt")).unwrap();
+
+    let summary = sync(&server, root.path());
+    assert_eq!(
+        (summary.deleted_local, summary.deleted_remote),
+        (0, 1),
+        "{summary:?}"
+    );
+    assert!(summary.local_deletions_held);
+    assert!(root.path().join("docs/a.txt").exists());
+
+    server.remove("x\\y");
+    let summary = sync(&server, root.path());
+    assert_eq!(summary.deleted_local, 1, "{summary:?}");
+    assert!(summary.not_synced.is_empty());
 }
