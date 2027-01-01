@@ -18,6 +18,14 @@ use std::time::Duration;
 
 use gio::prelude::*;
 
+/// The Wi-Fi name could not be read (error, timeout or no NetworkManager), so
+/// asking again later may answer. Not the same as reading that there is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SsidUnreadable;
+
+/// Name of the connected Wi-Fi network, `None` when there is none to name.
+pub type WifiName = Result<Option<String>, SsidUnreadable>;
+
 /// Source of network availability. Implemented by [`GioNetworkProbe`] in
 /// production and by fakes in tests.
 pub trait NetworkProbe {
@@ -28,12 +36,12 @@ pub trait NetworkProbe {
     /// Wi-Fi). Unknown states report `false`.
     fn is_metered(&self) -> bool;
 
-    /// Name of the Wi-Fi network currently connected, when known.
-    fn wifi_ssid(&self) -> Option<String>;
+    /// Name of the Wi-Fi network currently connected.
+    fn wifi_ssid(&self) -> WifiName;
 
     /// Read [`Self::wifi_ssid`] and hand it to `reply`. Probes that block
     /// answer later, from the caller's main context.
-    fn request_wifi_ssid(&self, reply: Box<dyn FnOnce(Option<String>)>) {
+    fn request_wifi_ssid(&self, reply: Box<dyn FnOnce(WifiName)>) {
         reply(self.wifi_ssid());
     }
 
@@ -99,6 +107,18 @@ fn active_access_point(devices: &[DeviceState]) -> Option<&str> {
         .map(|device| device.active_access_point.as_str())
 }
 
+/// Access point to read the name from. `missed` says some device could not be
+/// read, and then "no connected Wi-Fi" is not a trustworthy answer.
+fn connected_access_point(
+    devices: &[DeviceState],
+    missed: bool,
+) -> Result<Option<&str>, SsidUnreadable> {
+    match active_access_point(devices) {
+        None if missed => Err(SsidUnreadable),
+        found => Ok(found),
+    }
+}
+
 /// Read one NetworkManager property over D-Bus as `T`, or `None` on any
 /// error. The reply is a `(v)` tuple: a single variant holding the value.
 async fn read_property<T: FromVariant>(
@@ -124,17 +144,18 @@ async fn read_property<T: FromVariant>(
 }
 
 /// Ask NetworkManager for the active Wi-Fi network without blocking a thread.
-async fn query_active_ssid() -> Option<String> {
+async fn query_active_ssid() -> WifiName {
     glib::future_with_timeout(SSID_LOOKUP_TIMEOUT, query_active_ssid_inner())
         .await
-        .ok()
-        .flatten()
+        .unwrap_or(Err(SsidUnreadable))
 }
 
 /// The actual D-Bus walk: list devices, pick the active Wi-Fi device, and
 /// read its access point SSID.
-async fn query_active_ssid_inner() -> Option<String> {
-    let connection = gio::bus_get_future(gio::BusType::System).await.ok()?;
+async fn query_active_ssid_inner() -> WifiName {
+    let connection = gio::bus_get_future(gio::BusType::System)
+        .await
+        .map_err(|_| SsidUnreadable)?;
 
     let reply = connection
         .call_future(
@@ -148,22 +169,28 @@ async fn query_active_ssid_inner() -> Option<String> {
             SSID_LOOKUP_TIMEOUT.as_millis() as i32,
         )
         .await
-        .ok()?;
-    let device_paths: Vec<String> = reply.try_child_value(0)?.get()?;
+        .map_err(|_| SsidUnreadable)?;
+    let device_paths: Vec<String> = reply
+        .try_child_value(0)
+        .and_then(|paths| paths.get())
+        .ok_or(SsidUnreadable)?;
 
     let mut devices = Vec::with_capacity(device_paths.len());
+    let mut missed = false;
     for path in device_paths {
         // A device can disappear mid-query (unplugged, deactivated); skip it
         // instead of losing the name of the active network.
         let Some(device_type) =
             read_property::<u32>(&connection, NM_DEVICE_INTERFACE, &path, "DeviceType").await
         else {
+            missed = true;
             continue;
         };
         let Some(active_connection) =
             read_property::<String>(&connection, NM_DEVICE_INTERFACE, &path, "ActiveConnection")
                 .await
         else {
+            missed = true;
             continue;
         };
         let active_access_point = if device_type == NM_DEVICE_TYPE_WIFI {
@@ -175,6 +202,7 @@ async fn query_active_ssid_inner() -> Option<String> {
             )
             .await
             else {
+                missed = true;
                 continue;
             };
             access_point
@@ -188,11 +216,14 @@ async fn query_active_ssid_inner() -> Option<String> {
         });
     }
 
-    let access_point = active_access_point(&devices)?;
+    let Some(access_point) = connected_access_point(&devices, missed)? else {
+        return Ok(None);
+    };
     let ssid =
         read_property::<Vec<u8>>(&connection, NM_ACCESS_POINT_INTERFACE, access_point, "Ssid")
-            .await?;
-    decode_ssid(&ssid)
+            .await
+            .ok_or(SsidUnreadable)?;
+    Ok(decode_ssid(&ssid))
 }
 
 /// Parse the raw `network.allowed_ssids` config value (comma separated).
@@ -238,14 +269,14 @@ impl NetworkProbe for GioNetworkProbe {
             .unwrap_or(false)
     }
 
-    fn wifi_ssid(&self) -> Option<String> {
+    fn wifi_ssid(&self) -> WifiName {
         // GLib exposes availability and metering but not the network name;
         // NetworkManager is the source of truth on Linux desktops, read over
         // D-Bus so it also works from the Flatpak sandbox.
         glib::MainContext::new().block_on(query_active_ssid())
     }
 
-    fn request_wifi_ssid(&self, reply: Box<dyn FnOnce(Option<String>)>) {
+    fn request_wifi_ssid(&self, reply: Box<dyn FnOnce(WifiName)>) {
         glib::spawn_future_local(async move {
             reply(query_active_ssid().await);
         });
@@ -397,8 +428,8 @@ mod tests {
             false
         }
 
-        fn wifi_ssid(&self) -> Option<String> {
-            None
+        fn wifi_ssid(&self) -> WifiName {
+            Ok(None)
         }
 
         fn subscribe(&self, callback: Rc<dyn Fn(bool)>) -> u64 {
@@ -536,6 +567,18 @@ mod tests {
         ];
         assert_eq!(active_access_point(&devices), None);
         assert_eq!(active_access_point(&[]), None);
+    }
+
+    #[test]
+    fn a_missed_device_makes_no_wifi_unreadable() {
+        let connected = [DeviceState {
+            device_type: NM_DEVICE_TYPE_WIFI,
+            active_connection: "/ac/wifi".to_owned(),
+            active_access_point: "/ap/1".to_owned(),
+        }];
+        assert_eq!(connected_access_point(&[], false), Ok(None));
+        assert_eq!(connected_access_point(&[], true), Err(SsidUnreadable));
+        assert_eq!(connected_access_point(&connected, true), Ok(Some("/ap/1")));
     }
 
     #[test]

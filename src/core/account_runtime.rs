@@ -67,6 +67,10 @@ fn default_watcher_factory() -> WatcherFactory {
 /// How often the battery state is read again: sysfs does not push changes.
 const POWER_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
+/// How long to wait before asking again for a Wi-Fi name that could not be
+/// read (issue #377).
+const SSID_RETRY_DELAY: Duration = Duration::from_secs(60);
+
 /// Live scheduler/push handles the system watchers fan out to.
 ///
 /// Watcher callbacks arrive asynchronously (from the GLib main loop or the
@@ -102,6 +106,10 @@ struct WatcherTargets {
     /// The Wi-Fi name lookup in flight, set to `true` when the network is
     /// reported again before it answers. There is one at a time.
     ssid_lookup: Option<Rc<Cell<bool>>>,
+    /// Timer that asks again after a lookup that could not read the name.
+    ssid_retry: Option<u64>,
+    /// Backend for that timer.
+    source: Option<Rc<RefCell<dyn TimeoutSource>>>,
 }
 
 impl WatcherTargets {
@@ -149,6 +157,8 @@ impl WatcherTargets {
             }
         }
 
+        // A lookup starts below if one is still wanted.
+        WatcherTargets::cancel_ssid_retry(targets);
         if probe.is_none() || allowed_ssids.is_empty() {
             return;
         }
@@ -199,11 +209,50 @@ impl WatcherTargets {
                 WatcherTargets::request_ssid(&targets);
                 return;
             }
+            let Ok(ssid) = ssid else {
+                // The schedulers already have no name, so they keep holding.
+                WatcherTargets::arm_ssid_retry(&targets);
+                return;
+            };
             let schedulers = targets.borrow().schedulers.clone();
             for scheduler in &schedulers {
                 scheduler.set_active_ssid(ssid.clone());
             }
         }));
+    }
+
+    /// Without this the automatic runs of a stable network would stay held
+    /// until it changed (issue #377).
+    fn arm_ssid_retry(targets: &Rc<RefCell<WatcherTargets>>) {
+        WatcherTargets::cancel_ssid_retry(targets);
+        let mut current = targets.borrow_mut();
+        if current.allowed_ssids.is_empty() {
+            return;
+        }
+        let Some(source) = current.source.clone() else {
+            return;
+        };
+        let weak = Rc::downgrade(targets);
+        current.ssid_retry = Some(source.borrow_mut().add_timeout(
+            SSID_RETRY_DELAY,
+            Box::new(move || {
+                let Some(targets) = weak.upgrade() else {
+                    return;
+                };
+                // A fired source must not be cancelled again.
+                targets.borrow_mut().ssid_retry = None;
+                WatcherTargets::request_ssid(&targets);
+            }),
+        ));
+    }
+
+    fn cancel_ssid_retry(targets: &Rc<RefCell<WatcherTargets>>) {
+        let mut current = targets.borrow_mut();
+        if let Some(id) = current.ssid_retry.take() {
+            if let Some(source) = &current.source {
+                source.borrow_mut().cancel(id);
+            }
+        }
     }
 
     /// Battery state gates sync only when the global preference is on, exactly
@@ -818,6 +867,7 @@ impl AccountRuntime {
     ) -> Self {
         let targets = WatcherTargets {
             pause_on_battery,
+            source: Some(source.clone()),
             ..WatcherTargets::default()
         };
         Self {
@@ -1302,6 +1352,7 @@ impl AccountRuntime {
         }
         self.aggregate.clear();
         self.targets.borrow_mut().ssid_lookup = None;
+        WatcherTargets::cancel_ssid_retry(&self.targets);
         if let Some(mut network) = self.network_watcher.take() {
             network.stop();
         }
@@ -1621,7 +1672,7 @@ impl AccountManager {
 mod tests {
     use super::*;
     use crate::core::debounce::FakeTimeoutSource;
-    use crate::core::network::NetworkProbe;
+    use crate::core::network::{NetworkProbe, SsidUnreadable, WifiName};
     use crate::core::power::PowerProbe;
     use crate::core::suspend::SuspendProbe;
     use crate::nextcloud::provider::Provider;
@@ -1703,8 +1754,8 @@ mod tests {
         fn is_metered(&self) -> bool {
             false
         }
-        fn wifi_ssid(&self) -> Option<String> {
-            None
+        fn wifi_ssid(&self) -> WifiName {
+            Ok(None)
         }
         fn subscribe(&self, callback: Rc<dyn Fn(bool)>) -> u64 {
             self.inner.borrow_mut().callback = Some(callback);
@@ -2293,9 +2344,9 @@ mod tests {
             self.metered_reads.set(self.metered_reads.get() + 1);
             self.metered.get()
         }
-        fn wifi_ssid(&self) -> Option<String> {
+        fn wifi_ssid(&self) -> WifiName {
             self.ssid_reads.set(self.ssid_reads.get() + 1);
-            None
+            Ok(None)
         }
         fn subscribe(&self, _callback: Rc<dyn Fn(bool)>) -> u64 {
             1
@@ -2342,7 +2393,7 @@ mod tests {
         assert_eq!(probe.ssid_reads.get(), 1);
     }
 
-    type SsidReply = Box<dyn FnOnce(Option<String>)>;
+    type SsidReply = Box<dyn FnOnce(WifiName)>;
 
     /// Keeps every lookup pending until the test answers it.
     #[derive(Clone, Default)]
@@ -2354,7 +2405,7 @@ mod tests {
         fn is_metered(&self) -> bool {
             false
         }
-        fn wifi_ssid(&self) -> Option<String> {
+        fn wifi_ssid(&self) -> WifiName {
             unreachable!("the lookup must not block")
         }
         fn request_wifi_ssid(&self, reply: SsidReply) {
@@ -2392,12 +2443,12 @@ mod tests {
 
         // The first answer is older than the last change: ask once more.
         let first = probe.0.borrow_mut().remove(0);
-        first(Some("HomeNet".to_owned()));
+        first(Ok(Some("HomeNet".to_owned())));
         assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
         assert_eq!(probe.0.borrow().len(), 1, "one repeat");
 
         let last = probe.0.borrow_mut().remove(0);
-        last(Some("HomeNet".to_owned()));
+        last(Ok(Some("HomeNet".to_owned())));
         assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
         assert!(probe.0.borrow().is_empty());
     }
@@ -2412,9 +2463,129 @@ mod tests {
         runtime.stop();
         let pending: Vec<_> = probe.0.borrow_mut().drain(..).collect();
         for reply in pending {
-            reply(Some("HomeNet".to_owned()));
+            reply(Ok(Some("HomeNet".to_owned())));
         }
         assert!(probe.0.borrow().is_empty(), "looked up again after stop");
+    }
+
+    /// A runtime restricted to `HomeNet`, with its first lookup pending.
+    fn runtime_waiting_for_the_name() -> (
+        AccountRuntime,
+        SlowSsidProbe,
+        Rc<RefCell<FakeTimeoutSource>>,
+    ) {
+        let source = fake_source();
+        let probe = SlowSsidProbe::default();
+        let mut runtime = AccountRuntime::new(
+            sample_account(true),
+            NetworkConfig::default(),
+            source.clone(),
+            None,
+            false,
+        );
+        runtime.start_without_watchers();
+        runtime.targets.borrow_mut().network_probe = Some(Rc::new(probe.clone()));
+        allow(&runtime, &["HomeNet"]);
+        (runtime, probe, source)
+    }
+
+    fn allow(runtime: &AccountRuntime, names: &[&str]) {
+        let names = names.iter().map(|name| name.to_string()).collect();
+        runtime.set_environment(true, names, None);
+    }
+
+    fn answer(probe: &SlowSsidProbe, name: WifiName) {
+        let reply = probe.0.borrow_mut().remove(0);
+        reply(name);
+    }
+
+    fn pending_retry(runtime: &AccountRuntime) -> Option<u64> {
+        runtime.targets.borrow().ssid_retry
+    }
+
+    #[test]
+    fn an_unreadable_name_is_asked_again_after_a_minute() {
+        let (runtime, probe, source) = runtime_waiting_for_the_name();
+        let scheduler = runtime.folders().values().next().unwrap().scheduler();
+        scheduler.request(Trigger::RemotePush);
+
+        answer(&probe, Err(SsidUnreadable));
+        assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
+        let retry = pending_retry(&runtime).expect("no retry");
+        assert_eq!(source.borrow().delay(retry), Some(Duration::from_secs(60)));
+
+        crate::core::debounce::fire_timer(&source, retry);
+        answer(&probe, Ok(Some("HomeNet".to_owned())));
+        assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
+        assert_eq!(pending_retry(&runtime), None);
+    }
+
+    #[test]
+    fn a_name_that_was_read_is_not_asked_again() {
+        for name in [Some("Cafe".to_owned()), None] {
+            let (runtime, probe, source) = runtime_waiting_for_the_name();
+            let before = source.borrow().pending();
+            answer(&probe, Ok(name));
+            assert_eq!(pending_retry(&runtime), None);
+            assert_eq!(source.borrow().pending(), before);
+        }
+    }
+
+    #[test]
+    fn retries_do_not_pile_up() {
+        let (runtime, probe, source) = runtime_waiting_for_the_name();
+        let idle = source.borrow().pending();
+        for _ in 0..3 {
+            answer(&probe, Err(SsidUnreadable));
+            assert_eq!(source.borrow().pending(), idle + 1);
+            crate::core::debounce::fire_timer(&source, pending_retry(&runtime).unwrap());
+            assert_eq!(source.borrow().pending(), idle);
+        }
+        answer(&probe, Err(SsidUnreadable));
+
+        // A network change replaces the timer with a lookup of its own.
+        WatcherTargets::apply_environment(&runtime.targets);
+        assert_eq!(source.borrow().pending(), idle);
+        assert_eq!(probe.0.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_late_failure_does_not_override_a_newer_lookup() {
+        let (runtime, probe, _source) = runtime_waiting_for_the_name();
+        WatcherTargets::apply_environment(&runtime.targets);
+        answer(&probe, Err(SsidUnreadable));
+        assert_eq!(pending_retry(&runtime), None);
+        answer(&probe, Ok(Some("HomeNet".to_owned())));
+        assert_eq!(pending_retry(&runtime), None);
+        assert!(probe.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn emptying_the_allow_list_ends_the_retries() {
+        let (runtime, probe, source) = runtime_waiting_for_the_name();
+        let idle = source.borrow().pending();
+        answer(&probe, Err(SsidUnreadable));
+        let retry = pending_retry(&runtime).unwrap();
+        allow(&runtime, &[]);
+        assert!(!source.borrow().has(retry));
+        assert!(probe.0.borrow().is_empty());
+
+        // Emptied while the lookup is still out.
+        allow(&runtime, &["HomeNet"]);
+        allow(&runtime, &[]);
+        answer(&probe, Err(SsidUnreadable));
+        assert_eq!(pending_retry(&runtime), None);
+        assert!(source.borrow().pending() <= idle + 1);
+        assert!(probe.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_stopped_account_cancels_the_retry() {
+        let (mut runtime, probe, source) = runtime_waiting_for_the_name();
+        answer(&probe, Err(SsidUnreadable));
+        let retry = pending_retry(&runtime).unwrap();
+        runtime.stop();
+        assert!(!source.borrow().has(retry));
     }
 
     #[test]
