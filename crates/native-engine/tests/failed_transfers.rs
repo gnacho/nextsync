@@ -509,6 +509,45 @@ fn a_403_on_the_account_root_is_still_a_rejection() {
     );
 }
 
+/// #474: a root listing that fails because the server (or its reverse proxy)
+/// does not answer is not a partial run. It must end with the error so the
+/// app classifies it as an unreachable server and shows the folder Offline.
+#[test]
+fn a_503_on_the_root_listing_ends_the_run_with_that_error() {
+    let server = Server::start();
+    let root = tempfile::tempdir().unwrap();
+    server.fail("PROPFIND", "", 503, usize::MAX);
+
+    let result = Engine::new(config(&server, root.path())).run(&NullSink, &CancelToken::new());
+
+    assert!(
+        matches!(result, Err(native_engine::Error::Http { status: 503, .. })),
+        "{result:?}"
+    );
+}
+
+/// #474: a server that cannot be reached at all (connection refused, timeout)
+/// must surface the transport error instead of a summary with errors=1.
+#[test]
+fn an_unreachable_server_ends_the_run_with_a_transport_error() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = EngineConfig::new(
+        Provider::Nextcloud,
+        "http://127.0.0.1:1",
+        "user",
+        "secret",
+        root.path(),
+        "",
+    );
+
+    let result = Engine::new(cfg).run(&NullSink, &CancelToken::new());
+
+    assert!(
+        matches!(result, Err(native_engine::Error::Transport(_))),
+        "{result:?}"
+    );
+}
+
 /// #415: a rejection half way through a run must not lose the uploads that
 /// already finished, or the next run re-plans them as conflicts.
 #[test]
