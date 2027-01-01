@@ -518,6 +518,18 @@ impl FolderStatusRow {
 
     /// Handle for the pending-changes menu gating (issue #92): enough state
     /// to add or drop the item from another closure without owning the row.
+    /// The labels in the folder's options menu.
+    #[cfg(test)]
+    pub(crate) fn menu_labels(&self) -> Vec<String> {
+        (0..self.menu_model.n_items())
+            .filter_map(|index| {
+                self.menu_model
+                    .item_attribute_value(index, "label", None)?
+                    .get::<String>()
+            })
+            .collect()
+    }
+
     pub fn pending_handle(&self) -> PendingMenuHandle {
         PendingMenuHandle {
             menu_model: self.menu_model.clone(),
