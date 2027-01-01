@@ -241,13 +241,14 @@ fn a_part_of_another_remote_is_not_continued() {
             silent_after: Some(2),
         }));
         assert_eq!(run("old").errors, 1);
-        assert!(root.join("f.txt.part").exists());
+        let part = native_engine::transfer::temp_path(&root.join("f.txt"));
+        assert!(part.exists());
         server.pace(None);
 
         let summary = run("new");
 
         assert_eq!((summary.downloaded, summary.errors), (1, 0));
         assert_eq!(read(root, "f.txt").as_deref(), Some("ABCDEFGHIJ"));
-        assert!(!root.join("f.txt.part").exists());
+        assert!(!part.exists());
     }
 }

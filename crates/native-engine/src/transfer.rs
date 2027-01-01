@@ -94,6 +94,7 @@ pub fn download(
         std::fs::create_dir_all(parent)?;
     }
     let tmp = temp_path(dest);
+    adopt_old_part(dest, &tmp);
     let mut reporter = ProgressReporter::new(sink, "download", path, total);
     let mut last_err = None;
     let mut in_ranges = multipart_streams > 1 && total >= multipart_threshold;
@@ -517,10 +518,37 @@ pub(crate) fn discard_leftovers(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn temp_path(dest: &Path) -> PathBuf {
+/// Where the bytes of `dest` wait until all of them are here. The name is our
+/// own, because `<name>.part` may be a file of the user, and short, because
+/// that one does not fit next to a long name (#386). It depends on nothing but
+/// the name, so a later run finds it, and ends in `.part`, so it is not synced.
+pub fn temp_path(dest: &Path) -> PathBuf {
+    let name = dest.file_name().unwrap_or_default();
+    let hash = sha1_hex_bytes(name.as_encoded_bytes());
+    dest.with_file_name(format!(".nextsync-{hash}.part"))
+}
+
+/// Go on with a download that an earlier version left in `<name>.part`. Its
+/// bookkeeping files tell it from a `.part` of the user, which is not touched.
+fn adopt_old_part(dest: &Path, tmp: &Path) {
     let mut name = dest.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
-    dest.with_file_name(name)
+    let old = dest.with_file_name(name);
+    let (ranges, version) = (ranges_sidecar(&old), version_sidecar(&old));
+    if !is_file(&ranges) && !is_file(&version) {
+        return;
+    }
+    // The part goes first: cut short here, it has no version and starts over.
+    if is_file(&old) && !is_file(tmp) && std::fs::rename(&old, tmp).is_ok() {
+        let _ = std::fs::rename(&ranges, ranges_sidecar(tmp));
+        let _ = std::fs::rename(&version, version_sidecar(tmp));
+    } else {
+        discard_part(&old);
+    }
+}
+
+fn is_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 /// Whether the file at `dest` is still the one the run scanned, so renaming
@@ -1044,9 +1072,11 @@ mod tests {
         let p = Path::new("/tmp/foto.jpg");
         let t = temp_path(p);
         let name = t.file_name().unwrap().to_string_lossy().to_string();
-        assert!(name.starts_with("foto.jpg"));
+        assert!(name.starts_with(".nextsync-"));
         assert!(name.ends_with(".part"));
         assert_eq!(t, temp_path(p));
+        assert_eq!(t.parent(), p.parent());
+        assert_ne!(t, temp_path(Path::new("/tmp/Foto.jpg")));
     }
 
     #[test]

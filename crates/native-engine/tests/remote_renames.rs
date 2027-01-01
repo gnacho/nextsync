@@ -632,7 +632,8 @@ fn a_resumed_download_keeps_a_file_created_at_the_new_name() {
         .run(&NullSink, &CancelToken::new())
         .unwrap();
     assert_eq!(cut.errors, 1);
-    assert_eq!(read(root.path(), "final.txt.part").as_deref(), Some("0123"));
+    let part = native_engine::transfer::temp_path(&root.path().join("final.txt"));
+    assert_eq!(std::fs::read_to_string(&part).unwrap(), "0123");
 
     write_local(root.path(), "final.txt", "second");
     server.pace(None);
@@ -645,7 +646,7 @@ fn a_resumed_download_keeps_a_file_created_at_the_new_name() {
     let mut kept: Vec<String> = copies(root.path()).into_iter().map(|c| c.1).collect();
     kept.sort();
     assert_eq!(kept, ["first", "second"]);
-    assert!(!root.path().join("final.txt.part").exists());
+    assert!(!part.exists());
     assert_settles(&server, root.path());
 }
 

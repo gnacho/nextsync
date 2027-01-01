@@ -693,17 +693,13 @@ fn rescan_never_mixes_an_old_partial_download_with_the_server_file() {
         assert_eq!(folder.local(changed).as_deref(), Some("another version"));
         assert_eq!(folder.present_locally(), FILES - 1);
         assert_eq!(folder.deletes(), 0);
-        let parts = std::fs::read_dir(folder.root.path())
+        // Without a version marker it may be a file of the user (#386).
+        let parts: Vec<_> = std::fs::read_dir(folder.root.path())
             .unwrap()
-            .filter(|e| {
-                e.as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .contains(".part")
-            })
-            .count();
-        assert_eq!(parts, 0);
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains(".part"))
+            .collect();
+        assert_eq!(parts, [format!("{}.part", name(unmarked))]);
     });
 }
 

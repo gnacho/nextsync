@@ -3,6 +3,7 @@
 
 mod support;
 
+use native_engine::transfer::temp_path;
 use native_engine::{CancelToken, Engine, EngineConfig, NullSink, Provider, SyncSummary};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -88,7 +89,7 @@ fn a_dead_connection_is_noticed_and_the_next_run_goes_on_from_there() {
     assert_eq!((summary.downloaded, summary.errors), (0, 1));
 
     // Marked bytes prove that they are kept instead of downloaded again.
-    let part = root.path().join("a.txt.part");
+    let part = temp_path(&root.path().join("a.txt"));
     assert_eq!(std::fs::read_to_string(&part).unwrap(), "0123");
     std::fs::write(&part, "abcd").unwrap();
     server.pace(None);

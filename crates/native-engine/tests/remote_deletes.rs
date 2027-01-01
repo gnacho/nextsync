@@ -999,7 +999,8 @@ fn a_cut_download_does_not_keep_a_deleted_folder() {
     let mut cfg = config(&server, root);
     cfg.timeout = Duration::from_secs(1);
     assert_eq!(run(cfg).errors, 2);
-    assert!(root.join("docs/big.part").exists() && root.join("docs/sub/big.part").exists());
+    let part = |rel: &str| native_engine::transfer::temp_path(&root.join(rel));
+    assert!(part("docs/big").exists() && part("docs/sub/big").exists());
 
     server.pace(None);
     server.remove("docs");
