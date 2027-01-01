@@ -2,3 +2,9 @@
 # throwaway HOME and no session bus. See tools/test-sandbox.sh.
 [target.'cfg(unix)']
 runner = "tools/test-sandbox.sh"
+
+[env]
+# Always build the bundled aws-lc and link it statically. Left unset,
+# aws-lc-sys picks up a system libcrypto-awslc when the build host has one,
+# and the binary then needs a library the packages do not depend on (#471).
+AWS_LC_SYS_USE_SYSTEM = "0"

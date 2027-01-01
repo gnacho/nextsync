@@ -6,7 +6,7 @@ pkgdesc='Nextcloud desktop synchronization client for GNOME (Rust rewrite)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/gnacho/nextsync'
 license=('GPL-3.0-or-later')
-depends=('gtk4' 'libadwaita' 'glibc' 'gcc-libs')
+depends=('gtk4' 'libadwaita' 'glib2' 'pango' 'glibc' 'gcc-libs')
 makedepends=('cargo')
 # The sync engine ships inside the binary. nextcloud-client and
 # opencloud-desktop are only needed for the per-folder legacy mode.
@@ -34,6 +34,10 @@ build() {
     #   what we want everywhere.
     unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
     unset CFLAGS CXXFLAGS LDFLAGS
+    # Link the bundled aws-lc statically even if the build host has
+    # libcrypto-awslc installed (issue #471). .cargo/config.toml sets the
+    # same default; exporting it here also overrides an inherited value.
+    export AWS_LC_SYS_USE_SYSTEM=0
     cargo build --frozen --release
 
     # Smoke gate (issue #1): 512-bit zmm instructions may only appear in
@@ -51,6 +55,13 @@ build() {
     if [[ -n "$unsafe" ]]; then
         error 'zmm instructions outside runtime-dispatched symbols (issue #1):'
         printf '  %s\n' $unsafe
+        return 1
+    fi
+
+    # Linkage gate (issue #471): the package does not depend on any crypto
+    # library, so the binary must not need one.
+    if readelf -d target/release/nextsync | grep -E 'NEEDED.*\[lib(crypto|ssl)'; then
+        error 'the binary links a crypto library that depends does not list (issue #471)'
         return 1
     fi
 }
