@@ -4,6 +4,7 @@ mod support;
 
 use native_engine::transfer::temp_path;
 use native_engine::{CancelToken, Engine, EngineConfig, NullSink, Provider, SyncSummary};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 use support::{Pace, Server};
@@ -176,4 +177,107 @@ fn an_old_part_does_not_replace_the_current_one() {
 
     assert_eq!(read(root, "a.txt").as_deref(), Some("abcd456789"));
     assert_eq!(files(root), ["a.txt"]);
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// #390: the new version replaced the file with one of default permissions.
+#[test]
+fn a_new_version_keeps_the_permissions_of_the_file() {
+    let modes = [0o600, 0o755, 0o444, 0o640];
+    for ranges in [false, true] {
+        let server = Server::start();
+        for mode in modes {
+            server.write(&format!("{mode:o}"), "old");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        sync(&server, root, ranges);
+        for mode in modes {
+            set_mode(&root.join(format!("{mode:o}")), mode);
+            server.write(&format!("{mode:o}"), "new version");
+        }
+
+        let summary = sync(&server, root, ranges);
+
+        assert_eq!((summary.downloaded, summary.errors), (4, 0));
+        for expected in modes {
+            let name = format!("{expected:o}");
+            assert_eq!(read(root, &name).as_deref(), Some("new version"));
+            assert_eq!(mode(&root.join(&name)), expected, "{name}");
+        }
+    }
+}
+
+/// #390: in a conflict the local copy steps aside, and the version of the
+/// server takes its place with the same permissions.
+#[test]
+fn a_conflict_keeps_the_permissions_of_the_file() {
+    for ranges in [false, true] {
+        for expected in [0o600, 0o755] {
+            let server = Server::start();
+            server.write("secret.txt", "old");
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            sync(&server, root, ranges);
+            set_mode(&root.join("secret.txt"), expected);
+            std::fs::write(root.join("secret.txt"), "mine, edited").unwrap();
+            server.write("secret.txt", "server version");
+
+            assert_eq!(sync(&server, root, ranges).conflicts, 1);
+
+            assert_eq!(read(root, "secret.txt").as_deref(), Some("server version"));
+            let names = files(root);
+            assert_eq!(names.len(), 2, "{names:?}");
+            for name in names {
+                assert_eq!(mode(&root.join(&name)), expected, "{name}");
+            }
+        }
+    }
+}
+
+/// Nobody else can read the part, not even when the download is cut, and a
+/// file that is new here ends up with the permissions of any other new file.
+#[test]
+fn a_part_is_private_and_a_new_file_is_not() {
+    for ranges in [false, true] {
+        let server = Server::start();
+        server.write("a.txt", "0123456789");
+        server.pace(cut());
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        std::fs::write(root.join("reference"), "").unwrap();
+        assert_eq!(sync(&server, root, ranges).errors, 1);
+        assert_eq!(mode(&temp_path(&root.join("a.txt"))), 0o600);
+
+        server.pace(None);
+        assert_eq!(sync(&server, root, ranges).downloaded, 1);
+
+        assert_eq!(mode(&root.join("a.txt")), mode(&root.join("reference")));
+    }
+}
+
+/// The part of an earlier version was readable by others.
+#[test]
+fn an_adopted_part_becomes_private() {
+    let server = Server::start();
+    server.write("a.txt", "0123456789");
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let old = root.join("a.txt.part");
+    leave_part(&old, "abcd", &server.etag("a.txt"), None);
+    set_mode(&old, 0o644);
+    server.fail("GET", "a.txt", 503, 1);
+
+    assert_eq!(sync(&server, root, false).errors, 1);
+
+    let part = temp_path(&root.join("a.txt"));
+    assert_eq!(std::fs::read_to_string(&part).unwrap(), "abcd");
+    assert_eq!(mode(&part), 0o600);
 }

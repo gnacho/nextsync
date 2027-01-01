@@ -3,7 +3,9 @@
 use crate::http::HttpClient;
 use crate::{CancelToken, Error, Progress, ProgressSink, Result};
 use sha1::{Digest, Sha1};
+use std::fs::Permissions;
 use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -89,6 +91,9 @@ pub fn download(
     // existed, `None` when it did not. The download is only renamed over it
     // while it still matches, so an edit made during the run is kept.
     scanned: Option<(u64, i64)>,
+    // The local copy that made way for this download, if any: the new file
+    // gets its permissions (#390).
+    set_aside: Option<&Path>,
 ) -> Result<DownloadedMeta> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
@@ -139,6 +144,12 @@ pub fn download(
                     return Err(Error::LocalChanged(
                         "changed on disk since it was scanned".into(),
                     ));
+                }
+                // The version marker got the mode of any new file here.
+                match (scanned, set_aside) {
+                    (Some(_), _) => copy_mode(dest, &tmp),
+                    (None, Some(copy)) => copy_mode(copy, &tmp),
+                    (None, None) => copy_mode(&version_sidecar(&tmp), &tmp),
                 }
                 // Read what the download wrote before the rename, so a later
                 // move or deletion cannot make the journal read stale or
@@ -202,12 +213,7 @@ fn try_download_ranges(
         discard_part(tmp);
     }
     let done = completed_ranges(tmp);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(tmp)?;
+    let file = part_options().truncate(false).open(tmp)?;
     file.set_len(total)?;
     remember_version(tmp, expected_etag)?;
 
@@ -328,7 +334,7 @@ fn try_download(
         if offset > 0 {
             reporter.resume_from(0);
         }
-        std::fs::File::create(tmp)?
+        part_options().truncate(true).open(tmp)?
     };
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -540,6 +546,7 @@ fn adopt_old_part(dest: &Path, tmp: &Path) {
     }
     // The part goes first: cut short here, it has no version and starts over.
     if is_file(&old) && !is_file(tmp) && std::fs::rename(&old, tmp).is_ok() {
+        let _ = std::fs::set_permissions(tmp, Permissions::from_mode(0o600));
         let _ = std::fs::rename(&ranges, ranges_sidecar(tmp));
         let _ = std::fs::rename(&version, version_sidecar(tmp));
     } else {
@@ -564,6 +571,23 @@ fn dest_unchanged(dest: &Path, scanned: Option<(u64, i64)>) -> bool {
         // Something exists where the scan saw nothing.
         None => false,
         Some((size, mtime)) => meta.is_file() && meta.len() == size && mtime_of(&meta) == mtime,
+    }
+}
+
+/// How to create a part: only for its owner, because the file it will replace
+/// may be private (#390).
+fn part_options() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).read(true).write(true).mode(0o600);
+    options
+}
+
+/// Give a finished part the permissions of `from` (#390). A file system that
+/// refuses leaves it as it was created, which is never open to more users.
+fn copy_mode(from: &Path, part: &Path) {
+    if let Ok(meta) = std::fs::symlink_metadata(from) {
+        let mode = meta.permissions().mode() & 0o777;
+        let _ = std::fs::set_permissions(part, Permissions::from_mode(mode));
     }
 }
 
