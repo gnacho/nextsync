@@ -20,7 +20,8 @@ jobs:
           pacman -Syu --noconfirm --needed \
             base-devel \
             gtk4 libadwaita glib2 \
-            pkgconf
+            pkgconf \
+            dbus xorg-server-xvfb
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
@@ -36,7 +37,10 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test
+        env:
+          NEXTSYNC_TEST_REQUIRE_DISPLAY: 1
+          GDK_BACKEND: x11
+        run: dbus-run-session -- xvfb-run -a cargo test
 
       - name: i18n catalog parity
         run: |
@@ -60,7 +64,8 @@ jobs:
           pacman -Syu --noconfirm --needed \
             base-devel \
             gtk4 libadwaita glib2 \
-            pkgconf
+            pkgconf \
+            dbus xorg-server-xvfb
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
@@ -74,7 +79,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Generate coverage
-        run: cargo llvm-cov --lcov --output-path lcov.info
+        env:
+          NEXTSYNC_TEST_REQUIRE_DISPLAY: 1
+          GDK_BACKEND: x11
+        run: |
+          dbus-run-session -- xvfb-run -a \
+            cargo llvm-cov --lcov --output-path lcov.info
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

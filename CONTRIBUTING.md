@@ -26,6 +26,15 @@ and no session bus, so tests cannot touch your settings, state, trash or
 keyring. A `runner` set for your target triple in your own cargo configuration
 takes precedence and would bypass it.
 
+The tests that open a window are skipped when there is no display, and a skipped
+test still reports `ok`. CI runs them on a virtual one and sets
+`NEXTSYNC_TEST_REQUIRE_DISPLAY`, which turns a missing display into a failure.
+To do the same without windows on your desktop (needs Xvfb):
+
+```bash
+NEXTSYNC_TEST_REQUIRE_DISPLAY=1 GDK_BACKEND=x11 dbus-run-session -- xvfb-run -a cargo test
+```
+
 The keyring tests are ignored by default. They write to whatever Secret Service
 answers on the session bus, so run them only in a disposable user account, VM or
 container:
