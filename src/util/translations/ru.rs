@@ -497,6 +497,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "Удалённая папка занимает около {size}. Её файлы будут скачаны в {target}."),
     ("The server rejected the account credentials.", "Сервер отклонил учётные данные учётной записи."),
     ("The setup wizard lets you finish the login without choosing any folder, and folders can be added or removed later from Settings.", "Мастер настройки позволяет завершить вход, не выбирая папку, а папки можно добавить или удалить позже в настройках."),
+    ("The system did not apply this change", "Система не применила это изменение"),
     ("The tray shows an aggregated state and per-account actions for syncing, opening, and pausing.", "Трей показывает общее состояние и действия для каждой учётной записи: синхронизация, открытие и пауза."),
     ("The update notice now remains above the main window when the application is opened from its launcher.", "Уведомление об обновлении теперь остаётся поверх главного окна, когда приложение открывается из меню запуска."),
     ("The update window now shows a short summary and an expandable full changelog.", "В окне обновления теперь отображаются краткое описание и раскрываемый полный список изменений."),

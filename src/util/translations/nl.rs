@@ -460,6 +460,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "De eerdere synchronisatiegeschiedenis van deze map kon niet opzij worden gezet. Probeer het over een moment opnieuw."),
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "De externe map is ongeveer {size} groot. De bestanden worden gedownload naar {target}."),
     ("The server rejected the account credentials.", "De server heeft de inloggegevens van het account geweigerd."),
+    ("The system did not apply this change", "Het systeem heeft deze wijziging niet toegepast"),
     ("The update notice now remains above the main window when the application is opened from its launcher.", "De updatemelding blijft nu boven het hoofdvenster wanneer de applicatie vanuit de launcher wordt geopend."),
     ("The update window now shows a short summary and an expandable full changelog.", "Het updatevenster toont nu een korte samenvatting en een uitklapbare volledige wijzigingsgeschiedenis."),
     ("The version information could not be obtained. Check your connection and try again later.", "De versie-informatie kon niet worden opgehaald. Controleer je verbinding en probeer het later opnieuw."),

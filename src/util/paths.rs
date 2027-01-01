@@ -15,6 +15,17 @@ use std::path::{Path, PathBuf};
 /// The `nextsync` application directory name.
 pub const APP_DIR: &str = "nextsync";
 
+/// Whether the app runs inside a Flatpak sandbox.
+pub fn is_flatpak() -> bool {
+    is_flatpak_at(Path::new("/.flatpak-info"))
+}
+
+/// [`is_flatpak`] against a given marker file, the one Flatpak puts at the
+/// root of every sandbox.
+pub(crate) fn is_flatpak_at(marker: &Path) -> bool {
+    marker.is_file()
+}
+
 /// `$XDG_CONFIG_HOME/nextsync` (default `~/.config/nextsync`).
 pub fn config_dir() -> PathBuf {
     config_home().join(APP_DIR)
@@ -140,6 +151,15 @@ mod tests {
             Some(value) => env::set_var(var, value),
             None => env::remove_var(var),
         }
+    }
+
+    #[test]
+    fn flatpak_is_detected_by_its_marker_file() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join(".flatpak-info");
+        assert!(!is_flatpak_at(&marker));
+        fs::write(&marker, "[Application]\n").unwrap();
+        assert!(is_flatpak_at(&marker));
     }
 
     #[test]

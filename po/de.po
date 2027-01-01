@@ -1144,6 +1144,10 @@ msgstr "Start"
 msgid "Start NextSync when I sign in"
 msgstr "NextSync bei der Anmeldung starten"
 
+#: src/ui/settings.rs
+msgid "The system did not apply this change"
+msgstr "Das System hat diese Änderung nicht übernommen"
+
 #: src/nextsync/ui/settings.py:152
 msgid "Power"
 msgstr "Energie"

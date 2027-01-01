@@ -42,6 +42,7 @@ use ksni::{Status, ToolTip};
 use crate::state::AppState;
 use crate::ui::tray_state::{presentation_for, TrayPresentation};
 use crate::util::i18n::t;
+use crate::util::paths;
 
 /// Commands requested by the tray, forwarded from the ksni service thread to
 /// the GLib main loop.
@@ -120,6 +121,13 @@ pub fn status_icon_key_to_name(icon_key: &str) -> &'static str {
 
 /// Number of items in the tray menu (Open, Log, About, Quit).
 pub const MENU_ITEM_COUNT: usize = 4;
+
+/// Whether the item may own `org.kde.StatusNotifierItem-PID-ID`. The Flatpak
+/// bus filter refuses that name, so the item registers with its unique
+/// connection name there instead.
+fn owns_bus_name(flatpak: bool) -> bool {
+    !flatpak
+}
 
 /// The StatusNotifier item. Only `Send` data lives here, satisfying the
 /// `ksni::Tray` bound; user actions leave through the [`TrayAction`] channel.
@@ -297,7 +305,10 @@ impl Tray {
         let mut attempt = 1;
         let handle = loop {
             let item = TrayItem::new(initial, sender.clone(), show_conflicts);
-            match item.spawn() {
+            match item
+                .disable_dbus_name(!owns_bus_name(paths::is_flatpak()))
+                .spawn()
+            {
                 Ok(handle) => break handle,
                 Err(error) if attempt < 5 => {
                     eprintln!("nextsync: tray registration failed ({error:?}), retrying");
@@ -362,6 +373,12 @@ mod tests {
     fn item_with(state: AppState) -> (TrayItem, async_channel::Receiver<TrayAction>) {
         let (tx, rx) = async_channel::unbounded();
         (TrayItem::new(state, tx, true), rx)
+    }
+
+    #[test]
+    fn the_bus_name_is_only_owned_outside_flatpak() {
+        assert!(owns_bus_name(false));
+        assert!(!owns_bus_name(true));
     }
 
     #[test]
