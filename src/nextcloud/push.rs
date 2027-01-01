@@ -40,6 +40,7 @@ use std::time::Instant;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde_json::Value;
+use socket2::{SockRef, TcpKeepalive};
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::{CloseFrame, Message, Role, WebSocket, WebSocketConfig};
 use tungstenite::stream::MaybeTlsStream;
@@ -54,9 +55,12 @@ use crate::nextcloud::sse_protocol::{
     validate_sse_response, BodyFraming, SseFrame, SseLiveness,
 };
 use crate::state::PushState;
+use crate::util::redact::Redactor;
 
 /// The stream a push connection runs over: plain TCP or rustls TLS.
 type PushStream = MaybeTlsStream<TcpStream>;
+
+type FailureCallback = Rc<dyn Fn(&str)>;
 
 /// Reconnect delays in seconds, mirroring `NotifyPushClient.BACKOFF_SECONDS`.
 pub const BACKOFF_SECONDS: [u64; 6] = [2, 5, 10, 30, 60, 300];
@@ -69,16 +73,16 @@ pub const BACKOFF_SECONDS: [u64; 6] = [2, 5, 10, 30, 60, 300];
 /// for a normal idle server and a slow pong while still catching zombies.
 pub const PUSH_HEARTBEAT_TIMEOUT_MS: u64 = 75_000;
 
-/// Maximum consecutive failed push authentication attempts before the client
-/// stops retrying on its own and parks in `AuthRequired` (issue #186),
-/// mirroring the official client's `MAX_ALLOWED_FAILED_AUTHENTICATION_ATTEMPTS`
-/// (3). Prevents an invalid credential from retrying forever on a timer.
+/// Consecutive logins the push server may reject before the channel parks in
+/// `AuthRequired` (issue #186), mirroring the official client's
+/// `MAX_ALLOWED_FAILED_AUTHENTICATION_ATTEMPTS` (3). Only an explicit rejection
+/// counts: a connection that closes for any other reason is retried for ever
+/// (issue #401).
 pub const MAX_PUSH_AUTH_ATTEMPTS: u32 = 3;
 
 /// Shortest time between two catch-ups while the server keeps closing the
 /// channel. notify_push does it right after authenticating a user over its
-/// connection limit, and the reconnect backoff restarts at every
-/// authentication, so each one would cause a full reconciliation.
+/// connection limit, so each one would cause a full reconciliation.
 ///
 /// Shorter than the SSE one: the interval poll is off while a WebSocket is
 /// connected, so nothing else covers the wait.
@@ -87,10 +91,119 @@ const WEBSOCKET_CATCH_UP_INTERVAL: Duration = Duration::from_secs(60);
 /// The same for SSE, where a proxy may cut the stream every minute.
 const SSE_CATCH_UP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
+/// How long a channel has to last before its end restarts the backoff. Short
+/// enough for a proxy that cuts idle streams every minute, long enough for a
+/// server that authenticates and closes at once.
+const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+
+/// Seconds before asking again a server that has no push channel or rejects
+/// the credentials (issue #401). The administrator may install notify_push
+/// later, and OpenCloud also answers 401 when its own login service fails.
+const RECHECK_SECONDS: u64 = 60 * 60;
+
+/// Longest response body accepted. A capabilities document is far smaller.
+const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+/// Longest chunk size or trailer line accepted.
+const MAX_LINE_BYTES: usize = 8 * 1024;
+
+/// Longest WebSocket message or server-sent event accepted.
+const MAX_EVENT_BYTES: usize = 1024 * 1024;
+
+/// The only answer of notify_push that means the login is wrong. Every other
+/// `err: ...` is a failure of the server itself (`src/connection.rs` and
+/// `src/error.rs` in notify_push).
+const INVALID_CREDENTIALS: &str = "err: Invalid credentials";
+
+/// Longest blocking read, so the worker sees a stop or a deadline soon.
+const READ_TICK: Duration = Duration::from_millis(500);
+
+/// Time limits of one connection. Tests shorten them.
+#[derive(Debug, Clone, Copy)]
+struct PushTiming {
+    /// One HTTP request or WebSocket handshake, from the TCP connect to the
+    /// last byte of the response.
+    request: Duration,
+    /// From sending the login to its answer. notify_push gives up after 15
+    /// seconds on its side.
+    login: Duration,
+    /// Silence that means a dead WebSocket.
+    heartbeat: Duration,
+}
+
+impl Default for PushTiming {
+    fn default() -> Self {
+        Self {
+            request: Duration::from_secs(30),
+            login: Duration::from_secs(30),
+            heartbeat: Duration::from_millis(PUSH_HEARTBEAT_TIMEOUT_MS),
+        }
+    }
+}
+
+/// When a blocking operation of the worker has to give up.
+struct Limit<'a> {
+    stop: &'a AtomicBool,
+    until: Instant,
+}
+
+impl<'a> Limit<'a> {
+    fn new(stop: &'a AtomicBool, timeout: Duration) -> Self {
+        Self {
+            stop,
+            until: Instant::now() + timeout,
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Err("Push connection stopped.".to_string());
+        }
+        if Instant::now() >= self.until {
+            return Err("The server did not answer in time.".to_string());
+        }
+        Ok(())
+    }
+
+    fn remaining(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+}
+
+/// A socket that stops reading when its [`Limit`] is over, for code that
+/// loops on its own.
+struct LimitedSocket<'a> {
+    socket: &'a mut TcpStream,
+    limit: &'a Limit<'a>,
+}
+
+impl Read for LimitedSocket<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.limit.check().map_err(io::Error::other)?;
+        self.socket.read(buffer)
+    }
+}
+
+impl Write for LimitedSocket<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.socket.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
 /// The backoff delay for a given failed-attempt index (capped at the last
 /// value, exactly like `BACKOFF_SECONDS[min(index, len - 1)]` in Python).
 pub fn backoff_seconds(backoff_index: usize) -> u64 {
     BACKOFF_SECONDS[backoff_index.min(BACKOFF_SECONDS.len() - 1)]
+}
+
+/// A delay shortened by up to a quarter at random, so the clients of a server
+/// that restarts do not all come back at once.
+fn jittered(seconds: u64) -> f64 {
+    seconds as f64 * rand::random_range(0.75..=1.0)
 }
 
 /// Whether the provider exposes a channel for remote change notifications.
@@ -152,8 +265,10 @@ struct PushEvent {
 enum PushEventKind {
     /// Discovery/pre-auth/handshake failed; the main thread reconnects.
     DiscoverFailed(String),
-    /// The server rejected the credentials (401/403 or a text message).
+    /// The server answered HTTP 401.
     AuthRequired,
+    /// The push server rejected the login sent over the WebSocket.
+    LoginRejected { auth_mode: AuthMode },
     /// The server does not advertise notify_push.
     Unsupported,
     /// The WebSocket sent `authenticated`.
@@ -190,10 +305,11 @@ struct PushInner {
     generation: u64,
     backoff_index: usize,
     force_password_auth: bool,
-    /// Issue #186: consecutive failed authentication attempts. Mirrors the
-    /// official client's cap (3); once exceeded the client parks in
-    /// `AuthRequired` instead of reconnecting in a loop on a bad credential.
+    /// Consecutive rejected logins; see [`MAX_PUSH_AUTH_ATTEMPTS`].
     auth_failure_count: u32,
+    /// When the current connection authenticated.
+    connected_at: Option<Instant>,
+    stable_connection: Duration,
     connection: Option<PushConnection>,
     reconnect: Option<glib::JoinHandle<()>>,
     catch_up_interval: Duration,
@@ -201,7 +317,12 @@ struct PushInner {
     /// A catch-up waiting for `catch_up_interval` to pass.
     pending_catch_up: Option<glib::JoinHandle<()>>,
     tls: Option<Arc<ClientConfig>>,
+    timing: PushTiming,
     backoff_scale: f64,
+    /// Receives why the channel failed, for the activity log.
+    on_failure: Option<FailureCallback>,
+    /// The last reason reported, so a server that stays down is logged once.
+    last_failure: Option<String>,
     on_file_notification: Rc<dyn Fn(Vec<i64>)>,
     on_notification: Rc<dyn Fn()>,
     on_state: Rc<dyn Fn(PushState, String)>,
@@ -244,6 +365,8 @@ impl NotifyPushClient {
                 backoff_index: 0,
                 force_password_auth: false,
                 auth_failure_count: 0,
+                connected_at: None,
+                stable_connection: STABLE_CONNECTION,
                 connection: None,
                 reconnect: None,
                 catch_up_interval: match provider {
@@ -253,12 +376,20 @@ impl NotifyPushClient {
                 last_catch_up: None,
                 pending_catch_up: None,
                 tls: None,
+                timing: PushTiming::default(),
                 backoff_scale: 1.0,
+                on_failure: None,
+                last_failure: None,
                 on_file_notification: Rc::new(on_file_notification),
                 on_notification: Rc::new(on_notification),
                 on_state: Rc::new(on_state),
             })),
         }
+    }
+
+    /// Receive the reason of every channel failure, without secrets.
+    pub fn set_on_failure(&self, callback: impl Fn(&str) + 'static) {
+        self.inner.borrow_mut().on_failure = Some(Rc::new(callback));
     }
 
     /// Configure the account and (re)start the push channel as needed.
@@ -324,10 +455,11 @@ impl NotifyPushClient {
             let mut inner = self.inner.borrow_mut();
             inner.online = online;
             if online {
-                // Issue #186: coming back online (or an explicit re-enable) is
-                // a fresh start — clear the auth-failure streak so a channel
-                // parked after repeated auth failures can retry.
+                // Coming back online is a fresh start: a channel parked after
+                // repeated rejections may retry (issue #186), and the old
+                // delays say nothing about the new network.
                 inner.auth_failure_count = 0;
+                inner.backoff_index = 0;
             }
         }
         if !online {
@@ -354,6 +486,7 @@ impl NotifyPushClient {
             inner.generation += 1;
             let generation = inner.generation;
             inner.cancel_reconnect();
+            inner.connected_at = None;
             if inner.tls.is_none() {
                 inner.tls = Some(build_tls_config());
             }
@@ -390,6 +523,8 @@ impl NotifyPushClient {
                 connection.stop.store(true, Ordering::SeqCst);
             }
             inner.force_password_auth = false;
+            inner.auth_failure_count = 0;
+            inner.backoff_index = 0;
             // The interval is for a server that keeps closing. A connection
             // we drop ourselves catches up as soon as it is back.
             inner.last_catch_up = None;
@@ -422,6 +557,7 @@ impl NotifyPushClient {
         let (tx, rx) = async_channel::unbounded::<PushEvent>();
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
+        let timing = self.inner.borrow().timing;
         std::thread::spawn(move || {
             push_worker_main(WorkerInputs {
                 generation,
@@ -430,16 +566,17 @@ impl NotifyPushClient {
                 password,
                 force_password_auth,
                 tls,
+                timing,
                 stop: worker_stop,
                 tx,
             });
         });
         self.inner.borrow_mut().connection = Some(PushConnection { stop });
-        self.spawn_consumer(rx);
+        self.spawn_consumer(generation, rx);
     }
 
     /// Drain worker events on the main context, discarding stale generations.
-    fn spawn_consumer(&self, rx: async_channel::Receiver<PushEvent>) {
+    fn spawn_consumer(&self, generation: u64, rx: async_channel::Receiver<PushEvent>) {
         let client = self.clone();
         glib::spawn_future_local(async move {
             while let Ok(event) = rx.recv().await {
@@ -448,7 +585,21 @@ impl NotifyPushClient {
                 }
                 client.handle_event(event);
             }
+            client.worker_gone(generation);
         });
+    }
+
+    /// A worker reports how its connection ended before it returns. One that
+    /// did not has panicked, and nobody else would reconnect.
+    fn worker_gone(&self, generation: u64) {
+        {
+            let mut inner = self.inner.borrow_mut();
+            if inner.generation != generation || inner.connection.is_none() {
+                return;
+            }
+            inner.connection = None;
+        }
+        self.schedule_reconnect("The push worker stopped unexpectedly.".to_string());
     }
 
     fn handle_event(&self, event: PushEvent) {
@@ -459,7 +610,32 @@ impl NotifyPushClient {
             }
             PushEventKind::AuthRequired => {
                 self.clear_connection();
+                self.report_failure("The server rejected the credentials (HTTP 401).");
                 self.on_state(PushState::AuthRequired, t("Push authentication failed."));
+                self.schedule_recheck();
+            }
+            PushEventKind::LoginRejected { auth_mode } => {
+                self.clear_connection();
+                let exhausted = {
+                    let mut inner = self.inner.borrow_mut();
+                    // A rejected token says nothing about the app password.
+                    inner.force_password_auth = auth_mode == AuthMode::PreAuth;
+                    if auth_mode == AuthMode::Password {
+                        inner.auth_failure_count += 1;
+                    }
+                    inner.auth_failure_count >= MAX_PUSH_AUTH_ATTEMPTS
+                };
+                let reason = "The push server rejected the login.";
+                if exhausted {
+                    self.report_failure(reason);
+                    self.on_state(
+                        PushState::AuthRequired,
+                        t("Push authentication failed after several attempts."),
+                    );
+                    self.schedule_recheck();
+                } else {
+                    self.schedule_reconnect(reason.to_string());
+                }
             }
             PushEventKind::Unsupported => {
                 self.clear_connection();
@@ -467,21 +643,24 @@ impl NotifyPushClient {
                     PushState::Unsupported,
                     t("This server does not offer a push channel."),
                 );
+                self.schedule_recheck();
             }
             PushEventKind::Authenticated => {
                 let mut inner = self.inner.borrow_mut();
                 inner.force_password_auth = false;
-                inner.backoff_index = 0;
                 inner.auth_failure_count = 0;
+                inner.connected_at = Some(Instant::now());
                 drop(inner);
                 self.on_state(PushState::Connected, t("Connected"));
                 self.request_catch_up();
             }
             PushEventKind::FileNotification(file_ids) => {
+                self.channel_works();
                 let callback = self.inner.borrow().on_file_notification.clone();
                 callback(file_ids);
             }
             PushEventKind::Notification => {
+                self.channel_works();
                 let callback = self.inner.borrow().on_notification.clone();
                 callback();
             }
@@ -491,46 +670,34 @@ impl NotifyPushClient {
                 authenticated,
             } => {
                 self.clear_connection();
-                let details = {
-                    let mut inner = self.inner.borrow_mut();
-                    if !inner.enabled || !inner.online {
-                        None
-                    } else {
-                        let mut details = reason;
-                        if !authenticated && auth_mode == AuthMode::PreAuth {
-                            // The server closed before authenticating with a
-                            // pre-auth token: retry with the app password.
-                            inner.force_password_auth = true;
-                            details.push_str(" Retrying with direct app-password authentication.");
-                        } else if !authenticated && auth_mode == AuthMode::Password {
-                            inner.force_password_auth = false;
-                        }
-                        Some(details)
-                    }
-                };
-                // Issue #186: a connection that keeps closing before it
-                // authenticates is burning credentials on a loop. Mirror the
-                // official client's cap: after MAX_PUSH_AUTH_ATTEMPTS failed
-                // attempts, stop reconnecting and park the channel in
-                // AuthRequired until an explicit action (network restored /
-                // settings change) restarts it.
-                let exhausted = {
+                let lasted = {
                     let mut inner = self.inner.borrow_mut();
                     if !authenticated {
-                        inner.auth_failure_count += 1;
+                        // Closed before the answer to a pre-auth token: try the
+                        // app password next.
+                        inner.force_password_auth = auth_mode == AuthMode::PreAuth;
                     }
-                    inner.auth_failure_count >= MAX_PUSH_AUTH_ATTEMPTS
+                    inner
+                        .connected_at
+                        .take()
+                        .is_some_and(|at| at.elapsed() >= inner.stable_connection)
                 };
-                if exhausted {
-                    self.on_state(
-                        PushState::AuthRequired,
-                        t("Push authentication failed after several attempts."),
-                    );
-                } else if let Some(details) = details {
-                    self.schedule_reconnect(details);
+                if lasted {
+                    self.channel_works();
                 }
+                self.schedule_reconnect(reason);
             }
         }
+    }
+
+    /// The channel delivered something or lasted, so the next failure is a new
+    /// one. Authenticating is not enough: notify_push does it before closing
+    /// on a user over the connection limit, and a proxy may cut a stream right
+    /// after its headers.
+    fn channel_works(&self) {
+        let mut inner = self.inner.borrow_mut();
+        inner.backoff_index = 0;
+        inner.last_failure = None;
     }
 
     /// The server does not repeat the notices sent while nobody was listening,
@@ -576,31 +743,56 @@ impl NotifyPushClient {
         on_notification();
     }
 
-    fn schedule_reconnect(&self, _reason: String) {
-        let (delay, scale) = {
+    fn schedule_reconnect(&self, reason: String) {
+        let delay = {
             let mut inner = self.inner.borrow_mut();
             if !inner.enabled || !inner.online {
                 return;
             }
-            let delay = backoff_seconds(inner.backoff_index);
+            let delay = jittered(backoff_seconds(inner.backoff_index));
             inner.backoff_index += 1;
-            (delay, inner.backoff_scale)
+            delay
         };
+        self.report_failure(&reason);
         self.on_state(
             PushState::Reconnecting,
-            format!("Reconnecting in {delay} seconds"),
+            t("Reconnecting in {seconds} seconds")
+                .replace("{seconds}", &(delay.ceil() as u64).to_string()),
         );
+        self.reconnect_after(delay);
+    }
+
+    /// Ask again much later, keeping the state shown.
+    fn schedule_recheck(&self) {
+        self.reconnect_after(jittered(RECHECK_SECONDS));
+    }
+
+    fn reconnect_after(&self, seconds: f64) {
         self.cancel_reconnect();
+        let scale = self.inner.borrow().backoff_scale;
         let client = self.clone();
         let context = glib::MainContext::ref_thread_default();
         let handle = context.spawn_local(async move {
-            glib::timeout_future(Duration::from_millis(
-                (delay as f64 * 1000.0 * scale) as u64,
-            ))
-            .await;
+            glib::timeout_future(Duration::from_millis((seconds * 1000.0 * scale) as u64)).await;
             client.reconnect();
         });
         self.inner.borrow_mut().reconnect = Some(handle);
+    }
+
+    fn report_failure(&self, reason: &str) {
+        let (callback, reason) = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.last_failure.as_deref() == Some(reason) {
+                return;
+            }
+            inner.last_failure = Some(reason.to_string());
+            let Some(callback) = inner.on_failure.clone() else {
+                return;
+            };
+            let secrets = Redactor::from_secrets([inner.password.as_str()]);
+            (callback, secrets.redact(reason))
+        };
+        callback(&reason);
     }
 
     fn reconnect(&self) {
@@ -663,6 +855,7 @@ struct WorkerInputs {
     password: String,
     force_password_auth: bool,
     tls: Arc<ClientConfig>,
+    timing: PushTiming,
     stop: Arc<AtomicBool>,
     tx: async_channel::Sender<PushEvent>,
 }
@@ -677,6 +870,7 @@ fn push_worker_main(inputs: WorkerInputs) {
         password,
         force_password_auth,
         tls,
+        timing,
         stop,
         tx,
     } = inputs;
@@ -691,7 +885,13 @@ fn push_worker_main(inputs: WorkerInputs) {
         ("Authorization", authorization.as_str()),
     ];
 
-    let response = match http_request(&capabilities_url, "GET", &headers, &tls, &stop) {
+    let response = match http_request(
+        &capabilities_url,
+        "GET",
+        &headers,
+        &tls,
+        &Limit::new(&stop, timing.request),
+    ) {
         Ok(response) => response,
         Err(reason) => {
             let _ = tx.send_blocking(PushEvent {
@@ -701,7 +901,7 @@ fn push_worker_main(inputs: WorkerInputs) {
             return;
         }
     };
-    if response.status == 401 || response.status == 403 {
+    if response.status == 401 {
         let _ = tx.send_blocking(PushEvent {
             generation,
             kind: PushEventKind::AuthRequired,
@@ -731,6 +931,7 @@ fn push_worker_main(inputs: WorkerInputs) {
                         server,
                         authorization,
                         tls,
+                        timing,
                         stop,
                         tx,
                     });
@@ -769,7 +970,13 @@ fn push_worker_main(inputs: WorkerInputs) {
     let mut pre_auth_token: Option<String> = None;
     if let Some(pre_auth_url) = &endpoints.pre_auth {
         if !force_password_auth {
-            match http_request(pre_auth_url, "POST", &headers, &tls, &stop) {
+            match http_request(
+                pre_auth_url,
+                "POST",
+                &headers,
+                &tls,
+                &Limit::new(&stop, timing.request),
+            ) {
                 Ok(response) if (200..300).contains(&response.status) => {
                     pre_auth_token = parse_pre_auth_token(&response.body);
                 }
@@ -783,7 +990,11 @@ fn push_worker_main(inputs: WorkerInputs) {
         AuthMode::Password
     };
 
-    let mut websocket = match open_websocket(&endpoints.websocket, &tls, &stop) {
+    let mut websocket = match open_websocket(
+        &endpoints.websocket,
+        &tls,
+        &Limit::new(&stop, timing.request),
+    ) {
         Ok(websocket) => websocket,
         Err(reason) => {
             let _ = tx.send_blocking(PushEvent {
@@ -794,14 +1005,15 @@ fn push_worker_main(inputs: WorkerInputs) {
         }
     };
 
-    let send_auth = match &pre_auth_token {
-        Some(token) => websocket.send(Message::text(token.clone())),
-        None => {
-            let first = websocket.send(Message::text(username.clone()));
-            let second = websocket.send(Message::text(password.clone()));
-            first.and(second)
-        }
+    // notify_push always reads two messages: a token goes in the place of the
+    // password, after an empty user name.
+    let (login_user, login_secret) = match pre_auth_token {
+        Some(token) => (String::new(), token),
+        None => (username, password),
     };
+    let send_auth = websocket
+        .send(Message::text(login_user))
+        .and_then(|()| websocket.send(Message::text(login_secret)));
     if let Err(error) = send_auth {
         let _ = tx.send_blocking(PushEvent {
             generation,
@@ -813,6 +1025,13 @@ fn push_worker_main(inputs: WorkerInputs) {
     }
 
     let mut authenticated = false;
+    let login_limit = Limit::new(&stop, timing.login);
+    // What the server said that is not a notice: why it is about to close.
+    let mut server_message: Option<String> = None;
+    let closing = |reason: String, server_message: &Option<String>| match server_message {
+        Some(message) => format!("{reason} The server said: {message}"),
+        None => reason,
+    };
     // Issue #186: track the last inbound activity (any text/ping/pong) so a
     // half-dead connection (no pongs, no server pings) is detected and
     // torn down; the main side reconnects through the existing backoff.
@@ -825,11 +1044,17 @@ fn push_worker_main(inputs: WorkerInputs) {
         // Heartbeat: if nothing has arrived for the timeout, the connection is
         // dead (or the server stopped sending pings). Close so the main side
         // reconnects rather than silently missing all notifications.
-        if last_activity.elapsed().as_millis() as u64 > PUSH_HEARTBEAT_TIMEOUT_MS {
+        let silent = last_activity.elapsed() > timing.heartbeat;
+        if silent || (!authenticated && login_limit.remaining().is_zero()) {
+            let reason = if silent {
+                "Push heartbeat timed out: no activity from the server."
+            } else {
+                "The push server did not answer the login."
+            };
             let _ = tx.send_blocking(PushEvent {
                 generation,
                 kind: PushEventKind::Closed {
-                    reason: "Push heartbeat timed out: no activity from the server.".to_string(),
+                    reason: closing(reason.to_string(), &server_message),
                     auth_mode,
                     authenticated,
                 },
@@ -875,11 +1100,15 @@ fn push_worker_main(inputs: WorkerInputs) {
                         generation,
                         kind: PushEventKind::Notification,
                     });
-                } else if text == "invalid credentials" || text == "authentication failed" {
+                } else if text == INVALID_CREDENTIALS && !authenticated {
                     let _ = tx.send_blocking(PushEvent {
                         generation,
-                        kind: PushEventKind::AuthRequired,
+                        kind: PushEventKind::LoginRejected { auth_mode },
                     });
+                    graceful_close(&mut websocket);
+                    return;
+                } else if !text.starts_with("notify_") {
+                    server_message = Some(text.chars().take(200).collect());
                 }
             }
             Ok(Message::Ping(_)) => {
@@ -899,7 +1128,10 @@ fn push_worker_main(inputs: WorkerInputs) {
                 let _ = tx.send_blocking(PushEvent {
                     generation,
                     kind: PushEventKind::Closed {
-                        reason: format!("Push connection closed with error: {error}."),
+                        reason: closing(
+                            format!("Push connection closed with error: {error}."),
+                            &server_message,
+                        ),
                         auth_mode,
                         authenticated,
                     },
@@ -914,7 +1146,7 @@ fn push_worker_main(inputs: WorkerInputs) {
     let _ = tx.send_blocking(PushEvent {
         generation,
         kind: PushEventKind::Closed {
-            reason: "Push connection closed.".to_string(),
+            reason: closing("Push connection closed.".to_string(), &server_message),
             auth_mode,
             authenticated,
         },
@@ -925,21 +1157,25 @@ fn push_worker_main(inputs: WorkerInputs) {
 fn open_websocket(
     url: &str,
     tls: &Arc<ClientConfig>,
-    stop: &AtomicBool,
+    limit: &Limit,
 ) -> Result<WebSocket<PushStream>, String> {
     let parts = parse_url(url)?;
-    let mut stream = connect_stream(&parts, tls, stop)?;
+    let mut stream = connect_stream(&parts, tls, limit)?;
     let key = generate_websocket_key();
     let request = build_handshake_request(&parts, &key);
     write_stream(&mut stream, request.as_bytes())?;
-    let (head, tail) = read_until_headers_done(&mut stream, stop)?;
+    let (head, tail) = read_until_headers_done(&mut stream, limit)?;
     let head = parse_http_head(&head)?;
     verify_websocket_handshake(&head, &key)?;
     let websocket = WebSocket::from_partially_read(
         stream,
         tail,
         Role::Client,
-        Some(WebSocketConfig::default()),
+        Some(
+            WebSocketConfig::default()
+                .max_message_size(Some(MAX_EVENT_BYTES))
+                .max_frame_size(Some(MAX_EVENT_BYTES)),
+        ),
     );
     Ok(websocket)
 }
@@ -969,6 +1205,7 @@ struct SseWorkerInputs {
     server: String,
     authorization: String,
     tls: Arc<ClientConfig>,
+    timing: PushTiming,
     stop: Arc<AtomicBool>,
     tx: async_channel::Sender<PushEvent>,
 }
@@ -994,6 +1231,7 @@ fn sse_worker_main(inputs: SseWorkerInputs) {
         server,
         authorization,
         tls,
+        timing,
         stop,
         tx,
     } = inputs;
@@ -1044,7 +1282,8 @@ fn sse_worker_main(inputs: SseWorkerInputs) {
         Ok(parts) => parts,
         Err(reason) => return fail(reason),
     };
-    let mut stream = match connect_stream(&parts, &tls, &stop) {
+    let limit = Limit::new(&stop, timing.request);
+    let mut stream = match connect_stream(&parts, &tls, &limit) {
         Ok(stream) => stream,
         Err(reason) => return fail(reason),
     };
@@ -1063,7 +1302,7 @@ fn sse_worker_main(inputs: SseWorkerInputs) {
     if let Err(reason) = write_stream(&mut stream, request.as_bytes()) {
         return fail(reason);
     }
-    let (head, tail) = match read_until_headers_done(&mut stream, &stop) {
+    let (head, tail) = match read_until_headers_done(&mut stream, &limit) {
         Ok(parts) => parts,
         Err(reason) => return fail(reason),
     };
@@ -1071,7 +1310,7 @@ fn sse_worker_main(inputs: SseWorkerInputs) {
         Ok(head) => head,
         Err(reason) => return fail(reason),
     };
-    if head.status == 401 || head.status == 403 {
+    if head.status == 401 {
         let _ = tx.send_blocking(PushEvent {
             generation,
             kind: PushEventKind::AuthRequired,
@@ -1129,6 +1368,10 @@ fn sse_worker_main(inputs: SseWorkerInputs) {
                     return closed(reason);
                 }
                 deliver(&mut decoded, &mut liveness, now_ms);
+                // What is left is one unfinished event or chunk size.
+                if decoded.len() > MAX_EVENT_BYTES || raw.len() > MAX_LINE_BYTES {
+                    return closed("The server sent an event that is too large.".to_string());
+                }
                 if let BodyFraming::Chunked(decoder) = &framing {
                     if decoder.finished() {
                         return closed("The event stream ended.".to_string());
@@ -1228,21 +1471,31 @@ fn json_token(data: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Let the kernel notice a peer that is gone (issue #401). An OpenCloud stream
+/// is silent for hours by default, and a router that forgets the connection
+/// tells nobody. Dead connections fail about two minutes after the last byte.
+fn enable_tcp_keepalive(tcp: &TcpStream) {
+    let keepalive = TcpKeepalive::new()
+        .with_time(Duration::from_secs(60))
+        .with_interval(Duration::from_secs(15))
+        .with_retries(4);
+    let _ = SockRef::from(tcp).set_tcp_keepalive(&keepalive);
+}
+
 /// Open a TCP (and TLS when `wss`) connection to the URL authority.
 fn connect_stream(
     parts: &UrlParts,
     tls: &Arc<ClientConfig>,
-    stop: &AtomicBool,
+    limit: &Limit,
 ) -> Result<PushStream, String> {
     let addrs = (parts.host.as_str(), parts.port)
         .to_socket_addrs()
         .map_err(|error| format!("Could not resolve {}: {error}", parts.host))?;
     let mut last_error = None;
     for addr in addrs {
-        if stop.load(Ordering::SeqCst) {
-            return Err("Push connection stopped.".to_string());
-        }
-        let tcp = match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
+        limit.check()?;
+        let timeout = limit.remaining().clamp(READ_TICK, Duration::from_secs(10));
+        let tcp = match TcpStream::connect_timeout(&addr, timeout) {
             Ok(tcp) => tcp,
             Err(error) => {
                 last_error = Some(error);
@@ -1250,22 +1503,27 @@ fn connect_stream(
             }
         };
         let _ = tcp.set_nodelay(true);
-        let _ = tcp.set_read_timeout(Some(Duration::from_millis(500)));
+        let _ = tcp.set_read_timeout(Some(READ_TICK));
         let _ = tcp.set_write_timeout(Some(Duration::from_secs(30)));
+        enable_tcp_keepalive(&tcp);
         if parts.scheme == "wss" || parts.scheme == "https" {
             let server_name = ServerName::try_from(parts.host.clone())
                 .map_err(|_| format!("Invalid TLS server name: {}", parts.host))?;
             let connection = ClientConnection::new(Arc::clone(tls), server_name)
                 .map_err(|error| format!("TLS setup failed: {error}"))?;
             let mut stream = StreamOwned::new(connection, tcp);
-            let _ = stream.sock.set_read_timeout(Some(Duration::from_secs(30)));
-            stream
-                .conn
-                .complete_io(&mut stream.sock)
-                .map_err(|error| format!("TLS handshake failed: {error}"))?;
-            let _ = stream
-                .sock
-                .set_read_timeout(Some(Duration::from_millis(500)));
+            let mut socket = LimitedSocket {
+                socket: &mut stream.sock,
+                limit,
+            };
+            while stream.conn.is_handshaking() {
+                match stream.conn.complete_io(&mut socket) {
+                    Err(error) if !is_would_block(&error) => {
+                        return Err(format!("TLS handshake failed: {error}"));
+                    }
+                    _ => {}
+                }
+            }
             return Ok(PushStream::Rustls(stream));
         }
         return Ok(PushStream::Plain(tcp));
@@ -1290,15 +1548,15 @@ fn http_request(
     method: &str,
     headers: &[(&str, &str)],
     tls: &Arc<ClientConfig>,
-    stop: &AtomicBool,
+    limit: &Limit,
 ) -> Result<HttpResponse, String> {
     let parts = parse_url(url)?;
-    let mut stream = connect_stream(&parts, tls, stop)?;
+    let mut stream = connect_stream(&parts, tls, limit)?;
     let request = build_http_request(method, &parts, headers);
     write_stream(&mut stream, request.as_bytes())?;
-    let (head, mut body) = read_until_headers_done(&mut stream, stop)?;
+    let (head, mut body) = read_until_headers_done(&mut stream, limit)?;
     let head = parse_http_head(&head)?;
-    decode_body(&head, &mut body, &mut stream, stop)?;
+    decode_body(&head, &mut body, &mut stream, limit)?;
     Ok(HttpResponse {
         status: head.status,
         body,
@@ -1310,14 +1568,17 @@ fn decode_body(
     head: &HttpHead,
     body: &mut Vec<u8>,
     stream: &mut PushStream,
-    stop: &AtomicBool,
+    limit: &Limit,
 ) -> Result<(), String> {
     if let Some(length) = header_values(head, "content-length")
         .next()
         .and_then(|value| value.trim().parse::<usize>().ok())
     {
+        if length > MAX_BODY_BYTES {
+            return Err("The response is too large.".to_string());
+        }
         if body.len() < length {
-            let mut pending = read_exact_with_stop(stream, length - body.len(), stop)?;
+            let mut pending = read_exact_within(stream, length - body.len(), limit)?;
             body.append(&mut pending);
         }
         body.truncate(length);
@@ -1329,9 +1590,9 @@ fn decode_body(
             .any(|token| token.trim().eq_ignore_ascii_case("chunked"))
     });
     if chunked {
-        *body = decode_chunked(body, stream, stop)?;
+        *body = decode_chunked(body, stream, limit)?;
     } else {
-        let mut tail = read_until_close_with_stop(stream, stop)?;
+        let mut tail = read_until_close(stream, limit)?;
         body.append(&mut tail);
     }
     Ok(())
@@ -1342,12 +1603,12 @@ fn decode_body(
 /// the WebSocket stream).
 fn read_until_headers_done(
     stream: &mut impl Read,
-    stop: &AtomicBool,
+    limit: &Limit,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     let mut buffer: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
-        match read_retry(stream, &mut chunk, stop)? {
+        match read_retry(stream, &mut chunk, limit)? {
             0 => return Err("Connection closed before the response headers.".to_string()),
             n => {
                 buffer.extend_from_slice(&chunk[..n]);
@@ -1363,16 +1624,16 @@ fn read_until_headers_done(
     }
 }
 
-/// Read exactly `length` bytes, tolerating read timeouts while `stop` is off.
-fn read_exact_with_stop(
+/// Read exactly `length` bytes, tolerating read timeouts within `limit`.
+fn read_exact_within(
     stream: &mut impl Read,
     length: usize,
-    stop: &AtomicBool,
+    limit: &Limit,
 ) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(length);
     let mut chunk = [0u8; 4096];
     while out.len() < length {
-        match read_retry(stream, &mut chunk, stop)? {
+        match read_retry(stream, &mut chunk, limit)? {
             0 => return Err("Connection closed before the response body.".to_string()),
             n => out.extend_from_slice(&chunk[..n]),
         }
@@ -1382,30 +1643,24 @@ fn read_exact_with_stop(
 }
 
 /// Read until the peer closes the connection.
-fn read_until_close_with_stop(
-    stream: &mut impl Read,
-    stop: &AtomicBool,
-) -> Result<Vec<u8>, String> {
+fn read_until_close(stream: &mut impl Read, limit: &Limit) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
-        match read_retry(stream, &mut chunk, stop)? {
+        match read_retry(stream, &mut chunk, limit)? {
             0 => return Ok(out),
             n => out.extend_from_slice(&chunk[..n]),
+        }
+        if out.len() > MAX_BODY_BYTES {
+            return Err("The response is too large.".to_string());
         }
     }
 }
 
-/// Read one chunk from the stream, retrying on timeouts until `stop`.
-fn read_retry(
-    stream: &mut impl Read,
-    chunk: &mut [u8],
-    stop: &AtomicBool,
-) -> Result<usize, String> {
+/// Read one chunk from the stream, retrying on timeouts within `limit`.
+fn read_retry(stream: &mut impl Read, chunk: &mut [u8], limit: &Limit) -> Result<usize, String> {
     loop {
-        if stop.load(Ordering::SeqCst) {
-            return Err("Push connection stopped.".to_string());
-        }
+        limit.check()?;
         match stream.read(chunk) {
             Ok(n) => return Ok(n),
             Err(error) if is_would_block(&error) => continue,
@@ -1418,24 +1673,27 @@ fn read_retry(
 fn decode_chunked(
     body: &mut Vec<u8>,
     stream: &mut impl Read,
-    stop: &AtomicBool,
+    limit: &Limit,
 ) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     loop {
-        let size_line = take_line(body, stream, stop)?;
+        let size_line = take_line(body, stream, limit)?;
         let size = size_line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size, 16)
             .map_err(|_| format!("Malformed chunk size: {size_line}"))?;
         if size == 0 {
             loop {
-                let trailer = take_line(body, stream, stop)?;
+                let trailer = take_line(body, stream, limit)?;
                 if trailer.is_empty() {
                     break;
                 }
             }
             return Ok(out);
         }
-        ensure_buffered(body, stream, size + 2, stop)?;
+        if size > MAX_BODY_BYTES - out.len() {
+            return Err("The response is too large.".to_string());
+        }
+        ensure_buffered(body, stream, size + 2, limit)?;
         out.extend_from_slice(&body[..size]);
         body.drain(..size + 2);
     }
@@ -1446,11 +1704,11 @@ fn ensure_buffered(
     pending: &mut Vec<u8>,
     stream: &mut impl Read,
     n: usize,
-    stop: &AtomicBool,
+    limit: &Limit,
 ) -> Result<(), String> {
     while pending.len() < n {
         let mut chunk = [0u8; 4096];
-        let got = read_retry(stream, &mut chunk, stop)?;
+        let got = read_retry(stream, &mut chunk, limit)?;
         if got == 0 {
             return Err("Connection closed inside a chunk.".to_string());
         }
@@ -1463,7 +1721,7 @@ fn ensure_buffered(
 fn take_line(
     pending: &mut Vec<u8>,
     stream: &mut impl Read,
-    stop: &AtomicBool,
+    limit: &Limit,
 ) -> Result<String, String> {
     loop {
         if let Some(position) = find_subsequence(pending, b"\r\n") {
@@ -1471,7 +1729,12 @@ fn take_line(
             pending.drain(..2);
             return Ok(String::from_utf8_lossy(&line).into_owned());
         }
-        ensure_buffered(pending, stream, 1, stop)?;
+        if pending.len() > MAX_LINE_BYTES {
+            return Err("The response has a line that is too long.".to_string());
+        }
+        // What is buffered has no whole line, so asking for less than one more
+        // byte would read nothing and loop for ever.
+        ensure_buffered(pending, stream, pending.len() + 1, limit)?;
     }
 }
 
@@ -1482,7 +1745,9 @@ fn write_stream(stream: &mut impl Write, data: &[u8]) -> Result<(), String> {
 }
 
 fn is_would_block(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::WouldBlock || error.kind() == io::ErrorKind::TimedOut
+    // Not `TimedOut`: that is the kernel giving up on a dead connection, while
+    // a read timeout is `WouldBlock`.
+    error.kind() == io::ErrorKind::WouldBlock
 }
 
 fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -1568,6 +1833,9 @@ mod tests {
 
     type TestStates = Rc<RefCell<Vec<(PushState, String)>>>;
     type TestNotifications = Rc<Cell<u32>>;
+    type TestFailures = Rc<RefCell<Vec<String>>>;
+    /// The two messages of each login.
+    type TestLogins = Arc<std::sync::Mutex<Vec<[String; 2]>>>;
 
     fn test_tls_config() -> Arc<ClientConfig> {
         Arc::new(
@@ -1997,6 +2265,7 @@ mod tests {
                     password: "secret".to_string(),
                     force_password_auth: false,
                     tls: test_tls_config(),
+                    timing: PushTiming::default(),
                     stop,
                     tx,
                 });
@@ -2211,6 +2480,7 @@ mod tests {
                     password: "secret".to_string(),
                     force_password_auth: false,
                     tls: test_tls_config(),
+                    timing: PushTiming::default(),
                     stop,
                     tx,
                 });
@@ -2317,6 +2587,7 @@ mod tests {
                     password: "secret".to_string(),
                     force_password_auth: false,
                     tls: test_tls_config(),
+                    timing: PushTiming::default(),
                     stop,
                     tx,
                 });
@@ -2828,6 +3099,764 @@ mod tests {
                 client.disconnect(false);
             })
             .expect("the test main context is available");
+    }
+
+    // ---- a channel that hangs, gives up or dies in silence (issue #401) ------
+
+    /// One connection as a scripted server sees it.
+    struct Peer {
+        stream: TcpStream,
+        addr: SocketAddr,
+        /// Request line and headers, as received.
+        head: String,
+        /// How many requests came before this one, capabilities aside.
+        nth: usize,
+        stop: Arc<AtomicBool>,
+        logins: TestLogins,
+    }
+
+    impl Peer {
+        fn is_capabilities(&self) -> bool {
+            self.head.contains("/cloud/capabilities")
+        }
+
+        fn send(&mut self, bytes: &str) {
+            let _ = self.stream.write_all(bytes.as_bytes());
+        }
+
+        fn send_json(&mut self, body: &str) {
+            self.send(&format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ));
+        }
+
+        fn send_capabilities(&mut self, pre_auth: bool) {
+            let addr = self.addr;
+            let pre_auth = if pre_auth {
+                format!(r#","pre_auth":"http://{addr}/pre_auth""#)
+            } else {
+                String::new()
+            };
+            self.send_json(&format!(
+                r#"{{"ocs":{{"data":{{"capabilities":{{"notify_push":{{"endpoints":{{"websocket":"ws://{addr}/ws"{pre_auth}}}}}}}}}}}}}"#
+            ));
+        }
+
+        /// Say nothing else until the client leaves.
+        fn hold(&mut self) {
+            let _ = self
+                .stream
+                .set_read_timeout(Some(Duration::from_millis(20)));
+            let mut chunk = [0u8; 512];
+            while !self.stop.load(Ordering::SeqCst) {
+                match self.stream.read(&mut chunk) {
+                    Ok(0) => return,
+                    Ok(_) => {}
+                    Err(error) if is_would_block(&error) => {}
+                    Err(_) => return,
+                }
+            }
+        }
+
+        /// Finish the handshake and read the login the way notify_push does:
+        /// two text messages, or no answer at all.
+        fn accept_login(&mut self) -> Option<WebSocket<TcpStream>> {
+            let key = self
+                .head
+                .lines()
+                .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))?
+                .trim()
+                .to_string();
+            let accept = crate::nextcloud::push_protocol::websocket_accept_key(&key);
+            self.send(&format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            ));
+            let stream = self.stream.try_clone().ok()?;
+            let mut websocket = WebSocket::from_raw_socket(stream, Role::Server, None);
+            let user = websocket.read().ok()?.into_text().ok()?.to_string();
+            let secret = websocket.read().ok()?.into_text().ok()?.to_string();
+            self.logins.lock().unwrap().push([user, secret]);
+            let _ = self
+                .stream
+                .set_read_timeout(Some(Duration::from_millis(200)));
+            Some(websocket)
+        }
+
+        /// Log in, say `messages` and close.
+        fn answer_login(&mut self, messages: &[&str]) {
+            if let Some(mut websocket) = self.accept_login() {
+                for message in messages {
+                    let _ = websocket.send(Message::text(message.to_string()));
+                }
+                close_gracefully(&mut websocket);
+            }
+        }
+    }
+
+    /// A server whose answer to each request is a closure.
+    struct ScriptedServer {
+        addr: SocketAddr,
+        stop: Arc<AtomicBool>,
+        handle: Option<JoinHandle<()>>,
+        requests: Arc<AtomicUsize>,
+        logins: TestLogins,
+    }
+
+    impl ScriptedServer {
+        fn start(script: impl Fn(&mut Peer) + Send + 'static) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind the fake server");
+            let addr = listener.local_addr().expect("local address");
+            let _ = listener.set_nonblocking(true);
+            let stop = Arc::new(AtomicBool::new(false));
+            let requests = Arc::new(AtomicUsize::new(0));
+            let logins = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let handle = {
+                let (stop, requests, logins) = (
+                    Arc::clone(&stop),
+                    Arc::clone(&requests),
+                    Arc::clone(&logins),
+                );
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        let Ok((mut stream, _)) = listener.accept() else {
+                            std::thread::sleep(Duration::from_millis(5));
+                            continue;
+                        };
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let mut head = Vec::new();
+                        let mut byte = [0u8; 1];
+                        while !head.ends_with(b"\r\n\r\n") {
+                            match stream.read(&mut byte) {
+                                Ok(1) => head.push(byte[0]),
+                                _ => break,
+                            }
+                        }
+                        let mut peer = Peer {
+                            stream,
+                            addr,
+                            head: String::from_utf8_lossy(&head).into_owned(),
+                            nth: requests.load(Ordering::SeqCst),
+                            stop: Arc::clone(&stop),
+                            logins: Arc::clone(&logins),
+                        };
+                        if !peer.is_capabilities() {
+                            requests.fetch_add(1, Ordering::SeqCst);
+                        }
+                        script(&mut peer);
+                    }
+                })
+            };
+            Self {
+                addr,
+                stop,
+                handle: Some(handle),
+                requests,
+                logins,
+            }
+        }
+
+        /// A Nextcloud without pre-auth whose WebSocket follows `script`.
+        fn websocket(script: impl Fn(&mut Peer) + Send + 'static) -> Self {
+            Self::start(move |peer| {
+                if peer.is_capabilities() {
+                    peer.send_capabilities(false);
+                } else {
+                    script(peer);
+                }
+            })
+        }
+
+        /// An OpenCloud whose event stream follows `script`.
+        fn event_stream(script: impl Fn(&mut Peer) + Send + 'static) -> Self {
+            Self::start(move |peer| {
+                if peer.is_capabilities() {
+                    peer.send_json(
+                        r#"{"ocs":{"data":{"capabilities":{"core":{"support-sse":true}}}}}"#,
+                    );
+                } else {
+                    script(peer);
+                }
+            })
+        }
+
+        fn url(&self) -> String {
+            format!("http://{}", self.addr)
+        }
+
+        fn requests(&self) -> usize {
+            self.requests.load(Ordering::SeqCst)
+        }
+
+        fn logins(&self) -> Vec<[String; 2]> {
+            self.logins.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for ScriptedServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+
+    /// Limits no test should reach.
+    fn long_timing() -> PushTiming {
+        PushTiming {
+            request: Duration::from_secs(600),
+            login: Duration::from_secs(600),
+            heartbeat: Duration::from_secs(600),
+        }
+    }
+
+    fn short_request() -> PushTiming {
+        PushTiming {
+            request: Duration::from_millis(300),
+            ..long_timing()
+        }
+    }
+
+    /// A worker on its own thread, and the events it sends.
+    struct TestWorker {
+        stop: Arc<AtomicBool>,
+        rx: async_channel::Receiver<PushEvent>,
+        thread: JoinHandle<()>,
+    }
+
+    impl TestWorker {
+        fn start(server: String, timing: PushTiming) -> Self {
+            let (tx, rx) = async_channel::unbounded();
+            let stop = Arc::new(AtomicBool::new(false));
+            let worker_stop = Arc::clone(&stop);
+            let thread = std::thread::spawn(move || {
+                push_worker_main(WorkerInputs {
+                    generation: 1,
+                    server,
+                    username: "alice".to_string(),
+                    password: "secret".to_string(),
+                    force_password_auth: false,
+                    tls: test_tls_config(),
+                    timing,
+                    stop: worker_stop,
+                    tx,
+                })
+            });
+            Self { stop, rx, thread }
+        }
+
+        /// Wait for the worker to end by itself. Hanging is what is tested, so
+        /// the wait has a limit.
+        fn finish(self) -> Vec<PushEventKind> {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !self.thread.is_finished() {
+                assert!(Instant::now() < deadline, "the worker hangs");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.thread.join().expect("the worker does not panic");
+            std::iter::from_fn(|| self.rx.try_recv().ok())
+                .map(|event| event.kind)
+                .collect()
+        }
+    }
+
+    fn run_worker(server: &ScriptedServer, timing: PushTiming) -> Vec<PushEventKind> {
+        TestWorker::start(server.url(), timing).finish()
+    }
+
+    /// The reason of a worker that ended without reaching the channel.
+    fn failure(events: &[PushEventKind]) -> &str {
+        match events {
+            [PushEventKind::DiscoverFailed(reason)] => reason,
+            other => panic!("expected one failure, got {other:?}"),
+        }
+    }
+
+    /// Run `body` with a client in a main context of its own.
+    fn with_client(
+        provider: Provider,
+        body: impl FnOnce(&NotifyPushClient, &TestStates, &TestFailures),
+    ) {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        test_main_context()
+            .with_thread_default(|| {
+                let (client, states, _) = test_client(provider);
+                let failures = Rc::new(RefCell::new(Vec::new()));
+                let sink = Rc::clone(&failures);
+                client.set_on_failure(move |reason| sink.borrow_mut().push(reason.to_string()));
+                client.set_backoff_scale(0.0001);
+                body(&client, &states, &failures);
+                client.disconnect(false);
+            })
+            .expect("the test main context is available");
+    }
+
+    fn has_state(states: &TestStates, wanted: PushState) -> bool {
+        states.borrow().iter().any(|(state, _)| *state == wanted)
+    }
+
+    #[test]
+    fn a_chunk_size_cut_by_a_packet_does_not_hang() {
+        let server = ScriptedServer::start(|peer| {
+            peer.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+            for part in ["1", "3\r", "\n{\"ocs\":{\"data\":", "{}}}\r\n0\r\n", "\r\n"] {
+                std::thread::sleep(Duration::from_millis(30));
+                peer.send(part);
+            }
+            peer.hold();
+        });
+        let events = run_worker(&server, long_timing());
+        assert!(
+            matches!(events[..], [PushEventKind::Unsupported]),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_response_that_stops_half_way_runs_out_of_time() {
+        for sent in [
+            "",
+            "HTTP/1.1 200 OK\r\nContent-Le",
+            "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{\"ocs\"",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5",
+            "HTTP/1.1 200 OK\r\n\r\n{\"ocs\"",
+        ] {
+            let server = ScriptedServer::start(move |peer| {
+                peer.send(sent);
+                peer.hold();
+            });
+            let events = run_worker(&server, short_request());
+            assert_eq!(
+                failure(&events),
+                "The server did not answer in time.",
+                "{sent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_response_of_an_absurd_size_is_refused() {
+        let endless = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{}",
+            "1".repeat(3 * MAX_LINE_BYTES)
+        );
+        for sent in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n{}".to_string(),
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n{}"
+                .to_string(),
+            endless,
+        ] {
+            let server = ScriptedServer::start(move |peer| {
+                peer.send(&sent);
+                peer.hold();
+            });
+            let events = run_worker(&server, long_timing());
+            assert!(
+                failure(&events).contains("too l"),
+                "unexpected reason: {events:?}"
+            );
+        }
+    }
+
+    /// A TLS server that accepts the connection and never says hello.
+    #[test]
+    fn a_silent_tls_handshake_runs_out_of_time_and_can_be_stopped() {
+        let server = ScriptedServer::start(|peer| peer.hold());
+        let url = server.url().replace("http://", "https://");
+        let events = TestWorker::start(url.clone(), short_request()).finish();
+        assert!(failure(&events).contains("did not answer in time"));
+
+        let worker = TestWorker::start(url, long_timing());
+        std::thread::sleep(Duration::from_millis(100));
+        worker.stop.store(true, Ordering::SeqCst);
+        worker.finish();
+    }
+
+    #[test]
+    fn stopping_does_not_wait_for_a_silent_server() {
+        let silent_body = ScriptedServer::start(|peer| {
+            peer.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5");
+            peer.hold();
+        });
+        let silent_login = ScriptedServer::websocket(|peer| {
+            let _websocket = peer.accept_login();
+            peer.hold();
+        });
+        for server in [&silent_body, &silent_login] {
+            let worker = TestWorker::start(server.url(), long_timing());
+            std::thread::sleep(Duration::from_millis(150));
+            worker.stop.store(true, Ordering::SeqCst);
+            worker.finish();
+        }
+    }
+
+    #[test]
+    fn a_websocket_that_goes_silent_is_closed() {
+        let unanswered = ScriptedServer::websocket(|peer| {
+            let _websocket = peer.accept_login();
+            peer.hold();
+        });
+        let events = run_worker(
+            &unanswered,
+            PushTiming {
+                login: Duration::from_millis(300),
+                ..long_timing()
+            },
+        );
+        assert!(
+            matches!(&events[..], [PushEventKind::Closed { reason, authenticated: false, .. }]
+                if reason == "The push server did not answer the login."),
+            "{events:?}"
+        );
+
+        let silent = ScriptedServer::websocket(|peer| {
+            if let Some(mut websocket) = peer.accept_login() {
+                let _ = websocket.send(Message::text("authenticated"));
+                peer.hold();
+            }
+        });
+        let events = run_worker(
+            &silent,
+            PushTiming {
+                heartbeat: Duration::from_secs(1),
+                ..long_timing()
+            },
+        );
+        assert!(
+            matches!(&events[..], [
+                PushEventKind::Authenticated,
+                PushEventKind::Closed { reason, authenticated: true, .. },
+            ] if reason.starts_with("Push heartbeat timed out")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn pings_keep_a_quiet_websocket_open() {
+        let server = ScriptedServer::websocket(|peer| {
+            if let Some(mut websocket) = peer.accept_login() {
+                let _ = websocket.send(Message::text("authenticated"));
+                for _ in 0..15 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let _ = websocket.send(Message::Ping(Default::default()));
+                }
+                let _ = websocket.send(Message::text("notify_file"));
+                close_gracefully(&mut websocket);
+            }
+        });
+        let events = run_worker(
+            &server,
+            PushTiming {
+                heartbeat: Duration::from_secs(1),
+                ..long_timing()
+            },
+        );
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    PushEventKind::Authenticated,
+                    PushEventKind::FileNotification(_),
+                    PushEventKind::Closed { .. }
+                ]
+            ),
+            "{events:?}"
+        );
+    }
+
+    /// An idle OpenCloud stream says nothing for hours, so only the kernel can
+    /// tell that the other end is gone.
+    #[test]
+    fn the_connection_has_tcp_keepalive() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("local address"));
+        let stop = AtomicBool::new(false);
+        let stream = connect_stream(
+            &parse_url(&url).expect("a valid URL"),
+            &test_tls_config(),
+            &Limit::new(&stop, Duration::from_secs(10)),
+        )
+        .expect("connects");
+        let PushStream::Plain(tcp) = stream else {
+            panic!("expected a plain stream");
+        };
+        let socket = SockRef::from(&tcp);
+        assert!(socket.keepalive().expect("readable option"));
+        assert_eq!(
+            socket.tcp_keepalive_time().expect("readable option"),
+            Duration::from_secs(60)
+        );
+        assert!(
+            !is_would_block(&io::Error::from(io::ErrorKind::TimedOut)),
+            "a dead connection is an error, not a quiet one"
+        );
+    }
+
+    #[test]
+    fn three_rejected_logins_ask_for_credentials() {
+        let server = ScriptedServer::websocket(|peer| {
+            peer.answer_login(&["err: Invalid credentials"]);
+        });
+        with_client(Provider::Nextcloud, |client, states, failures| {
+            client.set_backoff_scale(0.001);
+            client.configure(&server.url(), "alice", "secret", true);
+            assert!(pump_until(|| has_state(states, PushState::AuthRequired)));
+            assert_eq!(server.requests(), MAX_PUSH_AUTH_ATTEMPTS as usize);
+            assert_eq!(
+                *failures.borrow(),
+                ["The push server rejected the login."],
+                "the same reason is reported once"
+            );
+        });
+    }
+
+    #[test]
+    fn a_channel_that_closes_before_the_login_is_retried_until_it_works() {
+        let server = ScriptedServer::websocket(|peer| match peer.nth {
+            // Cut, closed, over the time of the server, and its backend down.
+            0..=1 => {}
+            2..=3 => peer.answer_login(&[]),
+            4..=5 => peer.answer_login(&["Authentication timeout"]),
+            6..=7 => peer.answer_login(&[
+                "err: Error while sending authentication request to nextcloud: timeout",
+            ]),
+            8..=9 => peer.send("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"),
+            _ => {
+                if let Some(mut websocket) = peer.accept_login() {
+                    let _ = websocket.send(Message::text("authenticated"));
+                    peer.hold();
+                }
+            }
+        });
+        with_client(Provider::Nextcloud, |client, states, failures| {
+            client.configure(&server.url(), "alice", "secret", true);
+            assert!(pump_until(|| has_state(states, PushState::Connected)));
+            assert!(!has_state(states, PushState::AuthRequired));
+            assert_eq!(server.requests(), 11);
+            let failures = failures.borrow();
+            assert!(
+                failures
+                    .iter()
+                    .any(|reason| reason.contains("The server said: err: Error while sending")),
+                "{failures:?}"
+            );
+            assert!(failures.iter().any(|reason| reason.contains("503")));
+        });
+    }
+
+    #[test]
+    fn an_event_stream_that_fails_is_retried_until_it_works() {
+        let server = ScriptedServer::event_stream(|peer| {
+            match peer.nth {
+            0..=1 => peer.send("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"),
+            2..=4 => peer.send("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"),
+            5 => peer.send("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\nff\r\nevent: pos"),
+            _ => {
+                peer.send(SSE_HEAD);
+                peer.hold();
+            }
+        }
+        });
+        with_client(Provider::OpenCloud, |client, states, _| {
+            client.configure(&server.url(), "alice", "secret", true);
+            assert!(pump_until(|| connected_count(states) == 2));
+            assert!(!has_state(states, PushState::AuthRequired));
+            assert_eq!(server.requests(), 7);
+        });
+    }
+
+    /// An administrator may refuse the capabilities for a while (maintenance,
+    /// a firewall). That says nothing about the password.
+    #[test]
+    fn forbidden_capabilities_do_not_ask_for_credentials() {
+        let server = ScriptedServer::start(|peer| {
+            peer.send("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+        });
+        let events = run_worker(&server, long_timing());
+        assert_eq!(failure(&events), "Capabilities returned HTTP 403.");
+    }
+
+    #[test]
+    fn a_rejected_token_falls_back_to_the_password() {
+        let server = ScriptedServer::start(|peer| {
+            if peer.is_capabilities() {
+                peer.send_capabilities(true);
+            } else if peer.head.starts_with("POST /pre_auth") {
+                peer.send_json("token-1");
+            } else if let Some(mut websocket) = peer.accept_login() {
+                let rejected = peer.logins.lock().unwrap().len() == 1;
+                let answer = if rejected {
+                    INVALID_CREDENTIALS
+                } else {
+                    "authenticated"
+                };
+                let _ = websocket.send(Message::text(answer));
+                peer.hold();
+            }
+        });
+        with_client(Provider::Nextcloud, |client, states, _| {
+            client.configure(&server.url(), "alice", "secret", true);
+            assert!(pump_until(|| has_state(states, PushState::Connected)));
+            // notify_push always reads two messages: with the token alone it
+            // would wait for the second one until it gives up.
+            assert_eq!(server.logins(), [["", "token-1"], ["alice", "secret"]]);
+            assert_eq!(client.inner.borrow().auth_failure_count, 0);
+        });
+    }
+
+    #[test]
+    fn a_missing_channel_is_looked_for_again() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&asked);
+        let server = ScriptedServer::start(move |peer| {
+            if !peer.is_capabilities() {
+                if let Some(mut websocket) = peer.accept_login() {
+                    let _ = websocket.send(Message::text("authenticated"));
+                    peer.hold();
+                }
+            } else {
+                match seen.fetch_add(1, Ordering::SeqCst) {
+                    0 => peer.send_json(r#"{"ocs":{"data":{"capabilities":{}}}}"#),
+                    1 => peer.send("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"),
+                    _ => peer.send_capabilities(false),
+                }
+            }
+        });
+        with_client(Provider::Nextcloud, |client, states, _| {
+            // An hour becomes 360 ms.
+            client.configure(&server.url(), "alice", "secret", true);
+            assert!(pump_until(|| has_state(states, PushState::Connected)));
+            assert!(has_state(states, PushState::Unsupported));
+            assert!(has_state(states, PushState::AuthRequired));
+        });
+    }
+
+    /// The events of a connection, handled without a server.
+    fn close_after(client: &NotifyPushClient, kinds: Vec<PushEventKind>) -> usize {
+        let generation = client.inner.borrow().generation;
+        for kind in kinds {
+            client.handle_event(PushEvent { generation, kind });
+        }
+        client.handle_event(PushEvent {
+            generation,
+            kind: PushEventKind::Closed {
+                reason: "closed".to_string(),
+                auth_mode: AuthMode::Password,
+                authenticated: true,
+            },
+        });
+        let index = client.inner.borrow().backoff_index;
+        index
+    }
+
+    #[test]
+    fn only_a_channel_that_works_restarts_the_backoff() {
+        with_client(Provider::Nextcloud, |client, _, _| {
+            {
+                let mut inner = client.inner.borrow_mut();
+                inner.enabled = true;
+                inner.backoff_scale = 10_000.0;
+            }
+            use PushEventKind::{Authenticated, FileNotification};
+            // notify_push accepts the login of a user over its connection
+            // limit and then closes.
+            assert_eq!(close_after(client, vec![Authenticated]), 1);
+            assert_eq!(close_after(client, vec![Authenticated]), 2);
+            assert_eq!(close_after(client, vec![Authenticated]), 3);
+            let notice = FileNotification(Vec::new());
+            assert_eq!(close_after(client, vec![Authenticated, notice]), 1);
+            assert_eq!(close_after(client, vec![Authenticated]), 2);
+            client.inner.borrow_mut().stable_connection = Duration::ZERO;
+            assert_eq!(close_after(client, vec![Authenticated]), 1);
+        });
+    }
+
+    #[test]
+    fn closed_connections_do_not_count_as_rejected_logins() {
+        with_client(Provider::Nextcloud, |client, states, _| {
+            {
+                let mut inner = client.inner.borrow_mut();
+                inner.enabled = true;
+                inner.backoff_scale = 10_000.0;
+            }
+            let generation = client.inner.borrow().generation;
+            for _ in 0..MAX_PUSH_AUTH_ATTEMPTS {
+                client.handle_event(PushEvent {
+                    generation,
+                    kind: PushEventKind::Closed {
+                        reason: "closed".to_string(),
+                        auth_mode: AuthMode::Password,
+                        authenticated: false,
+                    },
+                });
+            }
+            client.handle_event(PushEvent {
+                generation,
+                kind: PushEventKind::LoginRejected {
+                    auth_mode: AuthMode::Password,
+                },
+            });
+            assert!(!has_state(states, PushState::AuthRequired));
+            assert_eq!(client.inner.borrow().auth_failure_count, 1);
+        });
+    }
+
+    #[test]
+    fn a_network_that_comes_back_restarts_the_backoff() {
+        with_client(Provider::Nextcloud, |client, states, _| {
+            client.configure("http://127.0.0.1:1/", "alice", "secret", true);
+            assert!(pump_until(|| client.inner.borrow().backoff_index >= 4));
+            client.set_backoff_scale(10_000.0);
+            client.set_online(false);
+            states.borrow_mut().clear();
+            client.set_online(true);
+            assert!(pump_until(|| has_state(states, PushState::Reconnecting)));
+            assert_eq!(client.inner.borrow().backoff_index, 1);
+        });
+    }
+
+    #[test]
+    fn the_delays_are_spread_and_never_longer_than_the_table() {
+        let delays: Vec<f64> = (0..200).map(|_| jittered(300)).collect();
+        assert!(delays.iter().all(|delay| (225.0..=300.0).contains(delay)));
+        assert!(delays.iter().any(|delay| *delay != delays[0]));
+    }
+
+    #[test]
+    fn a_worker_that_dies_is_replaced() {
+        let server = ScriptedServer::start(|peer| peer.hold());
+        with_client(Provider::Nextcloud, |client, states, _| {
+            client.configure(&server.url(), "alice", "secret", true);
+            let generation = client.inner.borrow().generation;
+            // A panic drops the sender without an event.
+            let (tx, rx) = async_channel::unbounded();
+            drop(tx);
+            client.spawn_consumer(generation, rx);
+            assert!(pump_until(|| {
+                let connecting =
+                    |(state, _): &&(PushState, String)| *state == PushState::Connecting;
+                states.borrow().iter().filter(connecting).count() >= 2
+            }));
+        });
+    }
+
+    #[test]
+    fn the_reported_reason_has_no_password() {
+        let server = ScriptedServer::websocket(|peer| {
+            peer.answer_login(&["err: bad login for alice:hunter2-hunter2"]);
+        });
+        with_client(Provider::Nextcloud, |client, _, failures| {
+            client.configure(&server.url(), "alice", "hunter2-hunter2", true);
+            assert!(pump_until(|| !failures.borrow().is_empty()));
+            let failures = failures.borrow();
+            assert!(failures[0].contains("The server said: err: bad login"));
+            assert!(!failures[0].contains("hunter2"), "{failures:?}");
+        });
     }
 
     #[test]

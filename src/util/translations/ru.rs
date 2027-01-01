@@ -353,6 +353,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Recommended because push delivery is best effort.", "Рекомендуется, поскольку доставка push не гарантируется."),
     ("Recommended. Stops sync when the local folder loses many files at once.", "Рекомендуется. Останавливает синхронизацию, если локальная папка сразу теряет много файлов."),
     ("Recommended. Supports two-factor authentication.", "Рекомендуется. Поддерживает двухфакторную аутентификацию."),
+    ("Reconnecting in {seconds} seconds", "Повторное подключение через {seconds} с"),
     ("Recovered explicitly from Linux inotify queue overflow by rebuilding filesystem monitoring and requesting a protected nextcloudcmd reconciliation.", "Явное восстановление после переполнения очереди inotify в Linux: перестроен мониторинг файловой системы и запрошена защищённая сверка nextcloudcmd."),
     ("Reduce transfer impact", "Снизить нагрузку от передачи"),
     ("Reduced background memory by creating the main interface only when needed and releasing it when closed.", "Снижено потребление фоновой памяти: главный интерфейс создаётся только при необходимости и освобождается при закрытии."),

@@ -3094,3 +3094,7 @@ msgstr "Impossible de charger la configuration"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Rien n'est synchronisé. Le fichier n'a pas été modifié : corrigez-le ou déplacez-le, puis rouvrez NextSync."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Reconnexion dans {seconds} secondes"

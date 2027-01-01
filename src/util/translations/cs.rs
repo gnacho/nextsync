@@ -353,6 +353,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Recommended because push delivery is best effort.", "Doporučeno, protože doručování push je nejlepší snahou."),
     ("Recommended. Stops sync when the local folder loses many files at once.", "Doporučeno. Zastaví synchronizaci, když místní složka najednou ztratí mnoho souborů."),
     ("Recommended. Supports two-factor authentication.", "Doporučeno. Podporuje dvoufaktorové ověření."),
+    ("Reconnecting in {seconds} seconds", "Opětovné připojení za {seconds} s"),
     ("Recovered explicitly from Linux inotify queue overflow by rebuilding filesystem monitoring and requesting a protected nextcloudcmd reconciliation.", "Explicitní obnova po přetečení fronty inotify v Linuxu: znovu se vytvoří sledování systému souborů a vyžádá se chráněné sloučení přes nextcloudcmd."),
     ("Reduce transfer impact", "Snížit dopad přenosů"),
     ("Reduced background memory by creating the main interface only when needed and releasing it when closed.", "Snížena paměťová náročnost na pozadí: hlavní rozhraní se vytvoří jen v případě potřeby a po zavření se uvolní."),

@@ -324,6 +324,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Recent", "Recenti"),
     ("Recommended. Stops sync when the local folder loses many files at once.", "Consigliato. Ferma la sincronizzazione quando la cartella locale perdemolti file in una volta."),
     ("Recommended. Supports two-factor authentication.", "Consigliato. Supporta l'autenticazione a due fattori."),
+    ("Reconnecting in {seconds} seconds", "Riconnessione tra {seconds} secondi"),
     ("Recovered explicitly from Linux inotify queue overflow by rebuilding filesystem monitoring and requesting a protected nextcloudcmd reconciliation.", "Recupero esplicito dall'overflow della coda inotify di Linux ricostruendoil monitoraggio del filesystem e richiedendo una riconciliazione protettacon nextcloudcmd."),
     ("Reduce transfer impact", "Riduci l'impatto dei trasferimenti"),
     ("Reduced background memory by creating the main interface only when needed and releasing it when closed.", "Ridotta la memoria in background creando l'interfaccia principale soloquando necessaria e rilasciandola alla chiusura."),

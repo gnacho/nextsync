@@ -3048,3 +3048,7 @@ msgstr "Не удалось загрузить конфигурацию"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Синхронизация не выполняется. Файл не изменён: исправьте или переместите его и снова откройте NextSync."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Повторное подключение через {seconds} с"

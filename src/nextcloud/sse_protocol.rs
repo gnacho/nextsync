@@ -65,7 +65,7 @@ pub fn parse_sse_capability(payload: &Value) -> Result<bool, String> {
 /// A proxy that answers the subscribe request with HTML, or with a 200 and the
 /// wrong content type, would otherwise be parsed as an eternally silent stream.
 pub fn validate_sse_response(head: &HttpHead) -> Result<(), String> {
-    if head.status == 401 || head.status == 403 {
+    if head.status == 401 {
         return Err(format!(
             "The server rejected the credentials (HTTP {}).",
             head.status
