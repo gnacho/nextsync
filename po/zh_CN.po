@@ -1056,6 +1056,10 @@ msgstr "启动"
 msgid "Start NextSync when I sign in"
 msgstr "登录时启动 NextSync"
 
+#: src/ui/settings.rs
+msgid "The system did not apply this change"
+msgstr "系统未应用此更改"
+
 #: src/nextsync/ui/settings.py:152
 msgid "Power"
 msgstr "电源"

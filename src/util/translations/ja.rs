@@ -497,6 +497,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "リモートフォルダーには約 {size} のデータがあります。ファイルは {target} にダウンロードされます。"),
     ("The server rejected the account credentials.", "サーバーがアカウントの認証情報を拒否しました。"),
     ("The setup wizard lets you finish the login without choosing any folder, and folders can be added or removed later from Settings.", "セットアップウィザードではフォルダーを選択せずにログインを完了でき、フォルダーは後で設定から追加または削除できます。"),
+    ("The system did not apply this change", "システムはこの変更を適用しませんでした"),
     ("The tray shows an aggregated state and per-account actions for syncing, opening, and pausing.", "トレイに集約された状態と、アカウントごとの同期・開く・一時停止の操作が表示されます。"),
     ("The update notice now remains above the main window when the application is opened from its launcher.", "ランチャーからアプリケーションを開いたとき、更新通知がメインウィンドウの上に留まるようになりました。"),
     ("The update window now shows a short summary and an expandable full changelog.", "更新ウィンドウに短い概要と展開可能な完全な変更履歴が表示されるようになりました。"),

@@ -18,16 +18,129 @@
 //!   and single-quotes everything else.
 //! - **`is_enabled` reports `path.is_file()`**: the Python had no getter and
 //!   the `.desktop` presence is the source of truth.
+//!
+//! # Flatpak
+//!
+//! Inside the sandbox `$XDG_CONFIG_HOME` is private to the app and the desktop
+//! never reads it, so the entry is requested from the
+//! `org.freedesktop.portal.Background` portal instead, which writes it on the
+//! host. The portal has no getter: its last answer is what gets stored.
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::time::Duration;
 
+use gio::prelude::*;
+
+use crate::storage::config::ConfigStore;
 use crate::util::paths;
 
 /// Application ID, used for the autostart file name and the desktop icon.
 pub const APP_ID: &str = "io.github.gnacho.nextsync";
+
+const PORTAL_NAME: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const BACKGROUND_INTERFACE: &str = "org.freedesktop.portal.Background";
+const REQUEST_INTERFACE: &str = "org.freedesktop.portal.Request";
+/// The portal may be waiting for the user to answer a permission dialog.
+const PORTAL_ANSWER_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Arguments of `Background.RequestBackground`: no parent window and the
+/// options vardict. Flatpak turns `commandline` into a `flatpak run` line.
+fn background_request(enabled: bool) -> glib::Variant {
+    let commandline = vec!["nextsync".to_string(), "--background".to_string()];
+    let options: HashMap<String, glib::Variant> = HashMap::from([
+        ("autostart".to_string(), enabled.to_variant()),
+        ("commandline".to_string(), commandline.to_variant()),
+    ]);
+    (String::new(), options).to_variant()
+}
+
+/// Read a `Request.Response` signal: whether autostart is now on, or `None`
+/// when the portal could not tell.
+fn background_answer(response: &glib::Variant) -> Option<bool> {
+    let (code, results) = response.get::<(u32, HashMap<String, glib::Variant>)>()?;
+    match code {
+        0 => results.get("autostart")?.get::<bool>(),
+        // The user, or the stored permission, said no.
+        1 => Some(false),
+        _ => None,
+    }
+}
+
+/// What the switch has to show after asking for `wanted`. Without an answer
+/// nothing is known to have changed, so it goes back.
+pub fn settled_autostart(wanted: bool, answer: Option<bool>) -> bool {
+    answer.unwrap_or(!wanted)
+}
+
+/// Ask the Background portal to turn autostart on or off. Must run on a GLib
+/// main context.
+pub async fn request_portal_autostart(enabled: bool) -> Option<bool> {
+    match call_background_portal(enabled).await {
+        Ok(answer) => answer,
+        Err(error) => {
+            eprintln!("nextsync: the background portal request failed: {error}");
+            None
+        }
+    }
+}
+
+async fn call_background_portal(enabled: bool) -> Result<Option<bool>, glib::Error> {
+    let connection = gio::bus_get_future(gio::BusType::Session).await?;
+    let (sender, receiver) = async_channel::unbounded();
+    // Subscribed before the call so a quick answer is not lost.
+    let _subscription = connection.subscribe_to_signal(
+        Some(PORTAL_NAME),
+        Some(REQUEST_INTERFACE),
+        Some("Response"),
+        None,
+        None,
+        gio::DBusSignalFlags::NONE,
+        move |signal| {
+            let _ = sender.try_send((signal.object_path.to_string(), signal.parameters.clone()));
+        },
+    );
+    let reply = connection
+        .call_future(
+            Some(PORTAL_NAME),
+            PORTAL_PATH,
+            BACKGROUND_INTERFACE,
+            "RequestBackground",
+            Some(&background_request(enabled)),
+            None,
+            gio::DBusCallFlags::NONE,
+            -1,
+        )
+        .await?;
+    let Some(handle) = reply.try_child_value(0) else {
+        return Ok(None);
+    };
+    let answer = glib::future_with_timeout(PORTAL_ANSWER_TIMEOUT, async {
+        while let Ok((path, parameters)) = receiver.recv().await {
+            if handle.str() == Some(path.as_str()) {
+                return background_answer(&parameters);
+            }
+        }
+        None
+    })
+    .await;
+    Ok(answer.ok().flatten())
+}
+
+/// Store the autostart preference.
+pub fn store_autostart(store: &ConfigStore, enabled: bool) {
+    let saved = store.load().and_then(|mut config| {
+        config.general.autostart = enabled;
+        store.save(&config)
+    });
+    if let Err(error) = saved {
+        eprintln!("nextsync: could not save the autostart preference: {error}");
+    }
+}
 
 /// Owns the autostart `.desktop` entry for the current user.
 pub struct AutostartManager {
@@ -216,6 +329,50 @@ mod tests {
         manager.set_enabled(true).unwrap();
         assert!(!path.with_extension("tmp").exists());
         assert!(path.is_file());
+    }
+
+    #[test]
+    fn portal_request_asks_for_autostart_in_the_background() {
+        for enabled in [true, false] {
+            let request = background_request(enabled);
+            assert_eq!(request.type_().as_str(), "(sa{sv})");
+            let (window, options) = request
+                .get::<(String, HashMap<String, glib::Variant>)>()
+                .unwrap();
+            assert_eq!(window, "");
+            assert_eq!(options["autostart"].get::<bool>(), Some(enabled));
+            assert_eq!(
+                options["commandline"].get::<Vec<String>>().unwrap(),
+                ["nextsync", "--background"]
+            );
+        }
+    }
+
+    fn response(code: u32, autostart: Option<bool>) -> glib::Variant {
+        let results: HashMap<String, glib::Variant> = autostart
+            .map(|value| ("autostart".to_string(), value.to_variant()))
+            .into_iter()
+            .collect();
+        (code, results).to_variant()
+    }
+
+    #[test]
+    fn portal_answer_reports_the_real_state() {
+        assert_eq!(background_answer(&response(0, Some(true))), Some(true));
+        assert_eq!(background_answer(&response(0, Some(false))), Some(false));
+        assert_eq!(background_answer(&response(1, Some(false))), Some(false));
+        assert_eq!(background_answer(&response(1, None)), Some(false));
+        assert_eq!(background_answer(&response(2, Some(false))), None);
+        assert_eq!(background_answer(&response(0, None)), None);
+        assert_eq!(background_answer(&true.to_variant()), None);
+    }
+
+    #[test]
+    fn switch_never_shows_an_unconfirmed_change() {
+        assert!(!settled_autostart(true, Some(false)));
+        assert!(settled_autostart(true, Some(true)));
+        assert!(!settled_autostart(true, None));
+        assert!(settled_autostart(false, None));
     }
 
     #[test]

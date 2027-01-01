@@ -24,7 +24,8 @@
 //!   switches are absent, like the Python. The [`DesktopIntegration`] runs on
 //!   the UI thread (tiny file/metadata writes, same as the Python handlers).
 //! - Autostart is persisted to the configuration and mirrored into the
-//!   desktop session immediately (atomic `~/.config/autostart` entry).
+//!   desktop session immediately (atomic `~/.config/autostart` entry, or the
+//!   Background portal under Flatpak).
 //! - The Add Folder dialog is rebuilt on every open so a failed attempt can
 //!   show an inline error label; the previous values are carried over.
 //!   libadwaita 0.9 `AlertDialog` closes on response, so errors surface as
@@ -36,13 +37,14 @@
 //!   can mark the row with the `error` CSS class without coupling to the
 //!   private validator in `storage::config`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use libadwaita::prelude::*;
 
 use crate::state::PushState;
 
+use crate::core::autostart;
 use crate::core::sync_safety::{
     local_folder_is_empty, review_required, stale_artifact_names, FirstSyncFacts,
 };
@@ -57,7 +59,7 @@ use crate::storage::config::{
     ConfigError, ConfigStore, FolderConfig, GeneralConfig, LoggingConfig, DEFAULT_PATTERNS,
 };
 use crate::util::i18n::t;
-use crate::util::paths::state_dir;
+use crate::util::paths::{self, state_dir};
 
 /// A simple no-argument callback.
 pub type SettingsCallback = Rc<dyn Fn()>;
@@ -441,7 +443,15 @@ fn build_general_page(
         let quiet_guard = quiet.clone();
         let quiet_start_guard = quiet_start.clone();
         let quiet_end_guard = quiet_end.clone();
-        autostart.connect_active_notify(move |_| {
+        // Set while the switch is moved to match the portal's answer.
+        let settling = Rc::new(Cell::new(false));
+        if paths::is_flatpak() && general.autostart {
+            request_sandbox_autostart(&store, &autostart, &settling, true, false);
+        }
+        autostart.connect_active_notify(move |row| {
+            if settling.get() {
+                return;
+            }
             save_general(
                 &store,
                 &autostart_guard,
@@ -451,6 +461,9 @@ fn build_general_page(
                 &quiet_start_guard,
                 &quiet_end_guard,
             );
+            if paths::is_flatpak() {
+                request_sandbox_autostart(&store, row, &settling, row.is_active(), true);
+            }
         });
     }
     {
@@ -1409,11 +1422,45 @@ fn save_general(
         quiet_end.remove_css_class("error");
     }
     // Reflect the startup preference in the desktop session immediately
-    // (atomic desktop-entry write under ~/.config/autostart).
+    // (atomic desktop-entry write under ~/.config/autostart). Under Flatpak
+    // only the startup switch itself talks to the portal.
+    if paths::is_flatpak() {
+        return;
+    }
     let enabled = autostart.is_active();
     if let Err(error) = crate::core::autostart::AutostartManager::new(None).set_enabled(enabled) {
         eprintln!("Settings: could not update the autostart entry: {error}");
     }
+}
+
+/// Ask the portal for `wanted` and move the switch to what really happened.
+/// An unanswered request is only stored when it comes from a toggle, so that
+/// opening Preferences never drops the preference on a passing failure.
+fn request_sandbox_autostart(
+    store: &ConfigStore,
+    row: &libadwaita::SwitchRow,
+    settling: &Rc<Cell<bool>>,
+    wanted: bool,
+    toggled: bool,
+) {
+    let (store, row, settling) = (store.clone(), row.clone(), settling.clone());
+    row.set_sensitive(false);
+    glib::spawn_future_local(async move {
+        let answer = autostart::request_portal_autostart(wanted).await;
+        let shown = autostart::settled_autostart(wanted, answer);
+        if answer.is_some() || toggled {
+            autostart::store_autostart(&store, shown);
+        }
+        settling.set(true);
+        row.set_active(shown);
+        settling.set(false);
+        row.set_subtitle(if shown == wanted {
+            ""
+        } else {
+            t("The system did not apply this change")
+        });
+        row.set_sensitive(true);
+    });
 }
 
 fn save_sync(

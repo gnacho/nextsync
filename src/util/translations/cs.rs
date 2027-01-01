@@ -497,6 +497,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "Vzdálená složka zabírá přibližně {size}. Její soubory budou staženy do {target}."),
     ("The server rejected the account credentials.", "Server odmítl přihlašovací údaje účtu."),
     ("The setup wizard lets you finish the login without choosing any folder, and folders can be added or removed later from Settings.", "Průvodce nastavením umožňuje dokončit přihlášení bez výběru složky a složky lze později přidat nebo odebrat v Nastavení."),
+    ("The system did not apply this change", "Systém tuto změnu neprovedl"),
     ("The tray shows an aggregated state and per-account actions for syncing, opening, and pausing.", "Systémová lišta zobrazuje souhrnný stav a akce pro jednotlivé účty: synchronizaci, otevření a pozastavení."),
     ("The update notice now remains above the main window when the application is opened from its launcher.", "Oznámení o aktualizaci zůstává nad hlavním oknem, i když se aplikace otevře z nabídky spouštěče."),
     ("The update window now shows a short summary and an expandable full changelog.", "Okno aktualizace nyní zobrazuje krátký souhrn a rozbalitelný úplný seznam změn."),

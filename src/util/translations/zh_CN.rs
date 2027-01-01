@@ -460,6 +460,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "无法暂存此文件夹先前的同步历史。请稍后重试。"),
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "远程文件夹大约占用 {size}。其中的文件将被下载到 {target}。"),
     ("The server rejected the account credentials.", "服务器拒绝了账户凭据。"),
+    ("The system did not apply this change", "系统未应用此更改"),
     ("The update notice now remains above the main window when the application is opened from its launcher.", "当应用从启动器打开时，更新提示现在会保持在主窗口上方。"),
     ("The update window now shows a short summary and an expandable full changelog.", "更新窗口现在会显示简短摘要和可展开的完整变更日志。"),
     ("The version information could not be obtained. Check your connection and try again later.", "无法获取版本信息。请检查网络连接，稍后重试。"),

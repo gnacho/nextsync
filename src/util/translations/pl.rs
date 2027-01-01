@@ -460,6 +460,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "Nie można odłożyć poprzedniej historii synchronizacji tego folderu. Spróbuj ponownie za chwilę."),
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "Folder zdalny zajmuje około {size}. Jego pliki zostaną pobrane do {target}."),
     ("The server rejected the account credentials.", "Serwer odrzucił dane logowania konta."),
+    ("The system did not apply this change", "System nie zastosował tej zmiany"),
     ("The update notice now remains above the main window when the application is opened from its launcher.", "Powiadomienie o aktualizacji pozostaje teraz nad oknem głównym, gdy aplikacja jest otwierana z jej menu."),
     ("The update window now shows a short summary and an expandable full changelog.", "Okno aktualizacji wyświetla teraz krótkie podsumowanie i rozwijany pełny dziennik zmian."),
     ("The version information could not be obtained. Check your connection and try again later.", "Nie udało się uzyskać informacji o wersji. Sprawdź połączenie i spróbuj ponownie później."),

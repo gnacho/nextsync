@@ -12,6 +12,7 @@ use gio::prelude::*;
 use libadwaita::prelude::*;
 
 use nextsync::core::account_runtime::AccountManager;
+use nextsync::core::autostart;
 use nextsync::core::debounce::GlibTimeoutSource;
 use nextsync::nextcloud::credentials::CredentialsStore;
 use nextsync::nextcloud::push::NotifyPushClient;
@@ -106,6 +107,17 @@ fn main() {
                     std::process::exit(1);
                 }
             };
+
+            // Under Flatpak only the portal can register the entry, and the
+            // switch is on by default: ask, and store a refusal.
+            if nextsync::util::paths::is_flatpak() && config.general.autostart {
+                let store = config_store.clone();
+                glib::spawn_future_local(async move {
+                    if autostart::request_portal_autostart(true).await == Some(false) {
+                        autostart::store_autostart(&store, false);
+                    }
+                });
+            }
 
             let source: Rc<RefCell<dyn nextsync::core::debounce::TimeoutSource>> =
                 Rc::new(RefCell::new(GlibTimeoutSource::new()));
