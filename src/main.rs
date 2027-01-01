@@ -33,6 +33,13 @@ type TraySlot = Rc<RefCell<Option<Tray>>>;
 /// Shared holder for the tray's state subscription.
 type TraySubscriptionSlot = Rc<RefCell<Option<nextsync::state::Subscription>>>;
 
+/// Whether an activation shows the window. Only the first one of a process
+/// started with `--background` does not: later ones come from the user opening
+/// the app again, which may be the only way in when there is no tray.
+fn presents_window(background: &std::cell::Cell<bool>) -> bool {
+    !background.replace(false)
+}
+
 fn main() {
     let application = libadwaita::Application::builder()
         .application_id(APPLICATION_ID)
@@ -354,7 +361,7 @@ fn main() {
         let background = background.clone();
         application.connect_activate(move |_application| {
             if let Some(main) = window_slot.borrow().as_ref() {
-                if !background.get() {
+                if presents_window(&background) {
                     main.borrow().window().present();
                 }
             }
@@ -362,4 +369,20 @@ fn main() {
     }
 
     application.run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::presents_window;
+    use std::cell::Cell;
+
+    /// Issue #408.
+    #[test]
+    fn only_the_first_background_activation_is_silent() {
+        let background = Cell::new(true);
+        assert!(!presents_window(&background));
+        assert!(presents_window(&background));
+        assert!(presents_window(&background));
+        assert!(presents_window(&Cell::new(false)));
+    }
 }
