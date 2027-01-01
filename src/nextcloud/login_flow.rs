@@ -149,7 +149,9 @@ impl LoginFlowV2 {
     pub fn initiate(&self, server: &str) -> Result<LoginFlowStart, LoginFlowError> {
         let url = format!("{}/{LOGIN_V2_PATH}", server.trim_end_matches('/'));
         let agent = user_agent();
-        let headers = [("User-Agent", agent.as_str())];
+        // Without it the empty body goes out chunked, and some reverse proxies
+        // answer 411 (issue #445).
+        let headers = [("User-Agent", agent.as_str()), ("Content-Length", "0")];
         let response = self
             .http
             .request("POST", &url, &headers, None)
@@ -386,6 +388,32 @@ mod tests {
             start.poll_token,
             "v5E2lQAZKdzqW5OSR7OQFnpZ8oERmLXdc7n6NTuplbqXFsTpEVXzIpmZMx35O51e"
         );
+    }
+
+    /// Some reverse proxies answer 411 to a POST without a length (issue
+    /// #445), so this looks at what the real transport sends.
+    #[test]
+    fn initiate_declares_an_empty_body() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let handle = std::thread::spawn(move || {
+            let request = server.recv().unwrap();
+            let headers: Vec<String> = request
+                .headers()
+                .iter()
+                .map(|header| header.to_string().to_lowercase())
+                .filter(|h| h.starts_with("content-length") || h.starts_with("transfer-encoding"))
+                .collect();
+            let start = String::from_utf8_lossy(START_JSON).into_owned();
+            request
+                .respond(tiny_http::Response::from_string(start))
+                .unwrap();
+            headers
+        });
+
+        LoginFlowV2::new().initiate(&base).unwrap();
+
+        assert_eq!(handle.join().unwrap(), ["content-length: 0"]);
     }
 
     #[test]
