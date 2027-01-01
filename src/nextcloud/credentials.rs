@@ -448,6 +448,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "writes to a Secret Service, see CONTRIBUTING.md"]
     fn roundtrip_set_get_delete() {
         match SecretService::connect(EncryptionType::Dh) {
             Ok(_) => {}
@@ -509,6 +510,7 @@ mod tests {
     /// A legacy Python-era entry (`{server, username}` attributes) must be
     /// found by `get_for_account`, returned, and adopted under `account_id`.
     #[test]
+    #[ignore = "writes to a Secret Service, see CONTRIBUTING.md"]
     fn legacy_python_entry_is_found_and_adopted() {
         match SecretService::connect(EncryptionType::Dh) {
             Ok(_) => {}
@@ -620,6 +622,7 @@ mod tests {
 
     /// Issue #178: `set` writes through to the cache and `delete` evicts it.
     #[test]
+    #[ignore = "writes to a Secret Service, see CONTRIBUTING.md"]
     fn set_writes_through_and_delete_evicts() {
         match SecretService::connect(EncryptionType::Dh) {
             Ok(_) => {}
