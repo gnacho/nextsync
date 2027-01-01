@@ -1256,9 +1256,18 @@ impl AccountRuntime {
     /// Reconcile the folder runtimes with the account's current folders.
     pub fn sync_folders(&mut self) {
         let desired = self.account.folders.clone();
-        let desired_ids: HashSet<String> = desired.iter().map(|folder| folder.id.clone()).collect();
-        for folder_id in self.folders.keys().cloned().collect::<Vec<_>>() {
-            if !desired_ids.contains(&folder_id) {
+        // The id leaves the space out, and an import may bring another one.
+        let wanted: HashSet<(String, Option<String>)> = desired
+            .iter()
+            .map(|folder| (folder.id.clone(), folder.space_id.clone()))
+            .collect();
+        for (folder_id, space_id) in self
+            .folders
+            .iter()
+            .map(|(id, runtime)| (id.clone(), runtime.folder.space_id.clone()))
+            .collect::<Vec<_>>()
+        {
+            if !wanted.contains(&(folder_id.clone(), space_id)) {
                 if let Some(mut runtime) = self.folders.remove(&folder_id) {
                     let state = runtime.state();
                     runtime.stop();
@@ -1532,6 +1541,23 @@ impl AccountManager {
         }
         self.aggregate_sources
             .insert(account_id.to_string(), sources);
+    }
+
+    /// Match the accounts of a configuration that was replaced as a whole. The
+    /// ones that stay keep running; [`Self::sync_folders`] updates them.
+    pub fn sync_accounts(&mut self, config: &Config) {
+        let gone: Vec<String> = self
+            .runtimes
+            .keys()
+            .filter(|id| !config.accounts.iter().any(|account| account.id == **id))
+            .cloned()
+            .collect();
+        for account_id in gone {
+            self.remove(&account_id);
+        }
+        for account in &config.accounts {
+            self.ensure_runtime(account.clone());
+        }
     }
 
     /// Drop a single account runtime, leaving the rest running.
@@ -1960,6 +1986,13 @@ mod tests {
         runtime.account = account;
         runtime.sync_folders();
         assert_eq!(runtime.folders().len(), 2);
+
+        runtime.account.folders[1].space_id = Some("space".to_string());
+        runtime.sync_folders();
+        assert_eq!(
+            runtime.folders()["folder-2"].folder.space_id.as_deref(),
+            Some("space")
+        );
 
         runtime.account.folders.clear();
         runtime.sync_folders();

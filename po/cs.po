@@ -1511,14 +1511,6 @@ msgstr "Heslo účtu se nepodařilo uložit."
 msgid "Remote folder (optional, default /)"
 msgstr "Vzdálená složka (volitelná, výchozí /)"
 
-#: src/nextsync/ui/setup.py:353
-msgid "This local folder is already added."
-msgstr "Tato místní složka je již přidána."
-
-#: src/storage/config.rs
-msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
-msgstr "Tato místní složka je již nastavena. Nejprve ji odeberte, chcete-li ji synchronizovat s jinou vzdálenou složkou."
-
 #: src/core/scheduler.rs
 msgid "This local folder is configured twice. Remove one of them."
 msgstr "Tato místní složka je nastavena dvakrát. Odeberte jednu z nich."
@@ -2723,3 +2715,43 @@ msgstr "Nelze sledovat změny ve složce {folder}: {reason}"
 #: src/core/account_runtime.rs
 msgid "Change monitoring was interrupted for {folder}: {reason}"
 msgstr "Sledování změn ve složce {folder} bylo přerušeno: {reason}"
+
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
+msgstr "{folder} a {other} jsou stejná místní složka, nebo jedna obsahuje druhou. Vyberte oddělené složky."
+
+#: src/ui/main_window.rs
+msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
+msgstr "Tuto složku nelze přesunout do koše, protože se překrývá se složkou {folder}, která se také synchronizuje."
+
+#: src/storage/config.rs
+msgid "This file is not a NextSync configuration."
+msgstr "Tento soubor není konfigurace NextSync."
+
+#: src/storage/config.rs
+msgid "Configuration schema {version} is newer than this application supports."
+msgstr "Schéma konfigurace {version} je novější, než tato aplikace podporuje."
+
+#: src/ui/settings.rs
+msgid "Could not import the configuration"
+msgstr "Konfiguraci se nepodařilo importovat"
+
+#: src/ui/settings.rs
+msgid "Replace the current configuration?"
+msgstr "Nahradit aktuální konfiguraci?"
+
+#: src/ui/settings.rs
+msgid "Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}."
+msgstr "Vaše účty, složky a předvolby budou nahrazeny těmi ze souboru. Aktuální konfigurace se uloží jako {file}."
+
+#: src/ui/settings.rs
+msgid "Replace"
+msgstr "Nahradit"
+
+#: src/ui/startup_error.rs
+msgid "Could not load the configuration"
+msgstr "Konfiguraci se nepodařilo načíst"
+
+#: src/ui/startup_error.rs
+msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
+msgstr "Nic se nesynchronizuje. Soubor nebyl změněn: opravte ho nebo přesuňte a znovu otevřete NextSync."

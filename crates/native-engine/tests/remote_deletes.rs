@@ -1044,3 +1044,47 @@ fn a_very_deep_tree_is_never_deleted_from_the_server() {
     assert_eq!(counts(&sync(&server, root)), (0, 0, 1, 0));
     assert!(!server.exists(&file) && server.exists(&dir));
 }
+
+/// An earlier version uploaded the journal of a folder configured inside this
+/// one. Leaving it out now must not read as a deletion on either side.
+#[test]
+fn a_nested_journal_that_was_uploaded_survives_on_both_sides() {
+    const JOURNAL: &str = "docs/.nextsync/state.db";
+    // With the same listing as before, and with a server that changed.
+    for changed in [false, true] {
+        let (server, root) = synced_docs(&["docs/a.txt"]);
+        let root = root.path();
+        server.mkdir("docs/.nextsync");
+        server.write(JOURNAL, "seeded");
+        let run_hidden = || {
+            let mut cfg = config(&server, root);
+            cfg.sync_hidden_files = true;
+            run(cfg)
+        };
+        run_hidden();
+        seed(root, JOURNAL);
+        if changed {
+            server.write("docs/b.txt", "b");
+        }
+        server.take_log();
+
+        for _ in 0..2 {
+            let summary = run_hidden();
+            assert_eq!(counts(&summary), (0, 0, 0, 0));
+        }
+
+        assert_eq!(read(root, JOURNAL).as_deref(), Some("seeded"));
+        assert_eq!(server.read(JOURNAL).as_deref(), Some("seeded"));
+        let writes: Vec<String> = server
+            .take_log()
+            .into_iter()
+            .filter(|line| !line.starts_with("PROPFIND") && !line.starts_with("GET"))
+            .collect();
+        assert_eq!(writes, Vec::<String>::new());
+        let rows = native_engine::StateDb::open(&root.join(".nextsync/state.db"))
+            .unwrap()
+            .load_all()
+            .unwrap();
+        assert!(!rows.iter().any(|row| row.path.contains(".nextsync")));
+    }
+}

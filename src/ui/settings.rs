@@ -55,8 +55,9 @@ use crate::nextcloud::api::{
 use crate::nextcloud::credentials::CredentialsStore;
 use crate::nextcloud::provider::Provider;
 use crate::storage::config::{
-    default_sync_root_for, expanduser, remote_path_for, validate_pattern, AccountConfig, Config,
-    ConfigError, ConfigStore, FolderConfig, GeneralConfig, LoggingConfig, DEFAULT_PATTERNS,
+    default_sync_root_for, expanduser, parse_export, remote_path_for, validate_pattern,
+    AccountConfig, Config, ConfigError, ConfigStore, FolderConfig, GeneralConfig, LoggingConfig,
+    DEFAULT_PATTERNS,
 };
 use crate::util::i18n::t;
 use crate::util::paths::{self, state_dir};
@@ -80,6 +81,8 @@ pub struct SettingsCallbacks {
     pub on_remove_account: Option<SettingsCallback>,
     /// Invoked after a folder is added or removed (refreshes the account view).
     pub on_folder_changed: Option<SettingsCallback>,
+    /// Invoked after the whole configuration was replaced by an imported one.
+    pub on_imported: Option<SettingsCallback>,
     /// Invoked after trigger/logging settings change (hot-reconfigures the
     /// account runtimes).
     pub on_reconfigure: Option<SettingsCallback>,
@@ -1800,7 +1803,7 @@ pub fn present_add_folder_dialog(
                 );
             }
             Err(error) => {
-                let message = t(&error.to_string()).to_string();
+                let message = error.localized();
                 on_error_for_response(message.clone());
                 // Re-open with the typed values and an inline error so the user
                 // can correct them without losing what was entered.
@@ -1932,7 +1935,7 @@ fn review_then_add_folder(
                 ) {
                     Ok(_) => on_folder_added(),
                     Err(error) => {
-                        let message = t(&error.to_string()).to_string();
+                        let message = error.localized();
                         on_error(message.clone());
                         present_add_folder_dialog(
                             store.clone(),
@@ -2737,8 +2740,8 @@ fn export_configuration(row: &libadwaita::ActionRow, store: &ConfigStore) {
     );
 }
 
-/// Import a configuration backup, validating it through the same loader
-/// before replacing the current settings atomically (issue #47).
+/// Import a configuration backup (issue #47). Nothing changes until the file
+/// has been validated and the user has confirmed (issue #398).
 fn import_configuration(
     row: &libadwaita::ActionRow,
     store: &ConfigStore,
@@ -2748,6 +2751,8 @@ fn import_configuration(
     dialog.set_title(t("Import configuration"));
     let store = store.clone();
     let callbacks = callbacks.clone();
+    // The window, because the row may be gone when the file is chosen.
+    let parent = row.root().map(|root| root.upcast::<gtk4::Widget>());
     let chooser = crate::ui::file_chooser::OpenChooser::from(row);
     dialog.open(
         chooser.parent().as_ref(),
@@ -2757,26 +2762,59 @@ fn import_configuration(
             let Ok(file) = result else {
                 return;
             };
-            let path = file.path().unwrap_or_default();
-            let imported = std::fs::read_to_string(&path).ok().and_then(|body| {
-                serde_json::from_str::<crate::storage::config::Config>(&body).ok()
-            });
-            match imported {
-                Some(config) => {
-                    // `save` performs the same schema validation and
-                    // atomic replace as every other write.
-                    if let Err(error) = store.import(&config) {
-                        eprintln!("Settings: import save failed: {error}");
-                        return;
-                    }
-                    invoke(&callbacks.on_reconfigure);
-                }
-                None => {
-                    eprintln!("Settings: import file is not a valid NextSync configuration");
-                }
-            }
+            let imported = std::fs::read(file.path().unwrap_or_default())
+                .map_err(|error| ConfigError::new(error.to_string()))
+                .and_then(|content| parse_export(&content));
+            let dialog = match imported {
+                Ok(config) => import_confirmation(&store, config, &callbacks, parent.clone()),
+                Err(error) => import_failure(&error),
+            };
+            dialog.present(parent.as_ref());
         },
     );
+}
+
+/// Ask before replacing the configuration. `parent` is for the error dialog,
+/// should the import fail.
+fn import_confirmation(
+    store: &ConfigStore,
+    config: Config,
+    callbacks: &SettingsCallbacks,
+    parent: Option<gtk4::Widget>,
+) -> libadwaita::AlertDialog {
+    let dialog = libadwaita::AlertDialog::new(
+        Some(t("Replace the current configuration?")),
+        Some(
+            &t("Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}.")
+                .replacen("{file}", &store.backup_path().to_string_lossy(), 1),
+        ),
+    );
+    dialog.add_response("cancel", t("Cancel"));
+    dialog.add_response("replace", t("Replace"));
+    dialog.set_response_appearance("replace", libadwaita::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    let store = store.clone();
+    let callbacks = callbacks.clone();
+    dialog.connect_response(None, move |_dialog, response| {
+        if response != "replace" {
+            return;
+        }
+        match store.import(&config) {
+            Ok(()) => invoke(&callbacks.on_imported),
+            Err(error) => import_failure(&error).present(parent.as_ref()),
+        }
+    });
+    dialog
+}
+
+fn import_failure(error: &ConfigError) -> libadwaita::AlertDialog {
+    let dialog = libadwaita::AlertDialog::new(
+        Some(t("Could not import the configuration")),
+        Some(&error.localized()),
+    );
+    dialog.add_response("ok", t("OK"));
+    dialog
 }
 
 #[cfg(test)]
@@ -3023,7 +3061,44 @@ mod tests {
         };
         store.add_folder(&account_id, &folder).unwrap();
         let error = store.add_folder(&account_id, &folder).unwrap_err();
-        assert!(error.message.contains("already configured"));
+        assert!(error.to_string().contains("/tmp/nsync-settings-b"));
+    }
+
+    /// Issue #398: the configuration only changes after the confirmation, and a
+    /// failure is shown.
+    #[test]
+    fn an_import_waits_for_the_confirmation() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            store.add_account(&sample_account()).unwrap();
+            let before = store.load().unwrap();
+            let refreshed = Rc::new(Cell::new(0));
+            let callbacks = SettingsCallbacks {
+                on_imported: Some(Rc::new({
+                    let refreshed = refreshed.clone();
+                    move || refreshed.set(refreshed.get() + 1)
+                })),
+                ..SettingsCallbacks::default()
+            };
+            let imported = Config::default();
+            let dialog = import_confirmation(&store, imported.clone(), &callbacks, None);
+            let backup = store.backup_path().to_string_lossy().into_owned();
+            assert!(dialog.body().contains(&backup));
+
+            dialog.emit_by_name::<()>("response", &[&"cancel"]);
+            assert_eq!(store.load().unwrap(), before);
+            assert_eq!(refreshed.get(), 0);
+
+            dialog.emit_by_name::<()>("response", &[&"replace"]);
+            assert_eq!(store.load().unwrap(), imported);
+            assert_eq!(refreshed.get(), 1);
+
+            let failure = import_failure(&parse_export(b"{}").unwrap_err());
+            assert_eq!(failure.body(), "This file is not a NextSync configuration.");
+            reset_locale();
+        });
     }
 
     // ---- i18n --------------------------------------------------------------

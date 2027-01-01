@@ -1,16 +1,30 @@
 //! Persistent sync journal.
 
 use crate::{Error, Result};
-use rusqlite::{params, Connection, ErrorCode, OpenFlags};
-use std::collections::{BTreeSet, HashMap};
+use rusqlite::{params, Connection, ErrorCode, OpenFlags, Row};
+use std::collections::{btree_map, BTreeMap, BTreeSet, HashMap};
 use std::io::ErrorKind;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 const SCHEMA_VERSION: i64 = 3;
 
 /// `meta` key naming the remote folder the journal describes (#371).
 const IDENTITY: &str = "identity";
+
+/// `meta` key with the time of the last full check (#467).
+const CHECKED: &str = "checked";
+
+/// `meta` key that is there from a rebuild until a run reconciles everything.
+/// Holds what to tell the user, and nothing once that was said.
+const REBUILT: &str = "rebuilt";
+
+/// Every open pays for `quick_check`, which finds an index with missing or
+/// extra rows. `integrity_check` also compares their contents but takes ten
+/// times longer, a second for 100,000 rows, so a run does it once a day.
+const FULL_CHECK_SECONDS: i64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbEntry {
@@ -28,11 +42,43 @@ pub struct StateDb {
 }
 
 impl StateDb {
+    /// Open a journal, rebuilding it first when it is damaged (#467).
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        Self::prepare(sound(connect(path)?, path, false)?)
+    }
+
+    /// Open a journal without checking it, for the thread that draws the
+    /// window: the check takes a tenth of a second for 100,000 rows, and a
+    /// rebuild far longer. Only for [`Self::forget`] and
+    /// [`Self::forget_missing`], which fail on a damaged journal.
+    pub fn open_unchecked(path: &Path) -> Result<Self> {
+        Self::prepare(Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?)
+    }
+
+    /// As [`Self::open`], with the full check when it is due.
+    fn open_for_run(path: &Path) -> Result<Self> {
+        let conn = connect(path)?;
+        let full = full_check_due(&conn);
+        let db = Self::prepare(sound(conn, path, full)?)?;
+        if full {
+            db.set_meta(CHECKED, &crate::http::now_epoch().to_string())?;
         }
-        Self::prepare(Connection::open(path)?)
+        Ok(db)
+    }
+
+    /// As [`Self::open`], but what a damaged journal still holds goes to memory.
+    fn open_for_dry_run(path: &Path) -> Result<Self> {
+        let conn = connect(path)?;
+        if damage(&conn, false)?.is_none() {
+            return Self::prepare(conn);
+        }
+        let salvage = Salvage::read(&conn).map_err(|e| beyond_repair(path, e))?;
+        let db = Self::prepare(Connection::open_in_memory()?)?;
+        salvage.write(&db)?;
+        Ok(db)
     }
 
     /// Open the journal of the remote folder `identity` names. A journal of
@@ -46,7 +92,11 @@ impl StateDb {
     ///
     /// A dry run changes nothing: it plans against an empty journal instead.
     pub fn open_for(path: &Path, identity: &str, dry_run: bool) -> Result<Self> {
-        let db = Self::open(path)?;
+        let db = if dry_run {
+            Self::open_for_dry_run(path)?
+        } else {
+            Self::open_for_run(path)?
+        };
         match db.get_meta(IDENTITY)? {
             Some(stored) if stored == identity => return Ok(db),
             Some(_) => {}
@@ -120,17 +170,7 @@ impl StateDb {
         let mut stmt = self.conn.prepare(
             "SELECT path, is_dir, size, mtime, etag, fileid, inode FROM entries ORDER BY path",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(DbEntry {
-                path: r.get(0)?,
-                is_dir: r.get::<_, i64>(1)? != 0,
-                size: r.get::<_, i64>(2)? as u64,
-                mtime: r.get(3)?,
-                etag: r.get(4)?,
-                fileid: r.get(5)?,
-                inode: r.get::<_, i64>(6)? as u64,
-            })
-        })?;
+        let rows = stmt.query_map([], read_entry)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -144,15 +184,7 @@ impl StateDb {
         )?;
         let mut rows = stmt.query(params![path])?;
         Ok(match rows.next()? {
-            Some(r) => Some(DbEntry {
-                path: r.get(0)?,
-                is_dir: r.get::<_, i64>(1)? != 0,
-                size: r.get::<_, i64>(2)? as u64,
-                mtime: r.get(3)?,
-                etag: r.get(4)?,
-                fileid: r.get(5)?,
-                inode: r.get::<_, i64>(6)? as u64,
-            }),
+            Some(r) => Some(read_entry(r)?),
             None => None,
         })
     }
@@ -229,9 +261,9 @@ impl StateDb {
     pub fn forget_missing(&self, root: &Path) -> Result<usize> {
         let mut directories = HashMap::new();
         let mut missing = Vec::new();
-        for entry in self.load_all()? {
-            if !on_disk(root, &entry.path, &mut directories)? {
-                missing.push(entry.path);
+        for (rowid, path) in self.rows()? {
+            if !on_disk(root, &path, &mut directories)? {
+                missing.push((rowid, path));
             }
         }
         let tx = self.conn.unchecked_transaction()?;
@@ -245,15 +277,34 @@ impl StateDb {
     /// finds there as new. Directories lose their ETags, as in
     /// [`Self::forget_missing`].
     pub fn forget(&self, paths: &[String]) -> Result<()> {
+        let mut rows = self.rows()?;
+        let paths: BTreeSet<&String> = paths.iter().collect();
+        rows.retain(|(_, path)| paths.contains(path));
         let tx = self.conn.unchecked_transaction()?;
-        self.forget_rows(paths)?;
+        for path in paths {
+            self.clear_failure(path)?;
+        }
+        self.forget_rows(&rows)?;
         tx.commit()?;
         Ok(())
     }
 
-    fn forget_rows(&self, paths: &[String]) -> Result<()> {
-        for path in paths {
-            self.remove(path)?;
+    /// Every row and its path, from the table itself. A row the index misses
+    /// must not be skipped: a rebuild would bring it back, and its file would
+    /// be deleted on the server (#467).
+    fn rows(&self) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT rowid, path FROM entries NOT INDEXED")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Deleting by rowid, SQLite fails if the index does not have the row.
+    fn forget_rows(&self, rows: &[(i64, String)]) -> Result<()> {
+        for (rowid, path) in rows {
+            self.conn
+                .execute("DELETE FROM entries WHERE rowid = ?1", params![rowid])?;
             self.clear_failure(path)?;
         }
         self.conn
@@ -285,6 +336,27 @@ impl StateDb {
             params![key, value],
         )?;
         Ok(())
+    }
+
+    /// Whether the journal was rebuilt and no run has reconciled everything
+    /// since. Until then a row may be missing that would say which side changed.
+    pub fn recovering(&self) -> Result<bool> {
+        Ok(self.get_meta(REBUILT)?.is_some())
+    }
+
+    /// What to tell the user about a rebuild, once. `reconciled` ends the
+    /// recovery.
+    pub fn take_rebuilt(&self, reconciled: bool) -> Result<Option<String>> {
+        let Some(notice) = self.get_meta(REBUILT)? else {
+            return Ok(None);
+        };
+        if reconciled {
+            self.conn
+                .execute("DELETE FROM meta WHERE key = ?1", params![REBUILT])?;
+        } else if !notice.is_empty() {
+            self.set_meta(REBUILT, "")?;
+        }
+        Ok(Some(notice).filter(|notice| !notice.is_empty()))
     }
 
     /// Remember a directory the server deleted that stayed on disk. While it
@@ -360,6 +432,408 @@ impl StateDb {
     }
 }
 
+/// The first seven columns of `entries`.
+fn read_entry(r: &Row) -> rusqlite::Result<DbEntry> {
+    Ok(DbEntry {
+        path: r.get(0)?,
+        is_dir: r.get::<_, i64>(1)? != 0,
+        size: r.get::<_, i64>(2)? as u64,
+        mtime: r.get(3)?,
+        etag: r.get(4)?,
+        fileid: r.get(5)?,
+        inode: r.get::<_, i64>(6)? as u64,
+    })
+}
+
+/// The entries of a journal, one for each path, without checking, changing or
+/// rebuilding it. Read from the table itself, so an index that does not match
+/// hides nothing. For the thread that draws the window.
+pub fn peek(path: &Path) -> Result<Vec<DbEntry>> {
+    // Not read-only: the last one to close it could not remove the `-wal`.
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    // Without the files of an old version that never arrived, as in `prepare`.
+    let mut stmt = conn.prepare(
+        "SELECT path, is_dir, size, mtime, etag, fileid, inode FROM entries NOT INDEXED
+         WHERE inode != 0 OR (SELECT user_version FROM pragma_user_version) >= ?1
+         ORDER BY rowid",
+    )?;
+    let mut entries = BTreeMap::new();
+    for entry in stmt.query_map([SCHEMA_VERSION], read_entry)? {
+        let entry = entry?;
+        entries.insert(entry.path.clone(), entry);
+    }
+    Ok(entries.into_values().collect())
+}
+
+fn connect(path: &Path) -> Result<Connection> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(Connection::open(path)?)
+}
+
+fn full_check_due(conn: &Connection) -> bool {
+    let last = conn
+        .query_row(
+            "SELECT value FROM meta NOT INDEXED WHERE key = ?1",
+            params![CHECKED],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|at| at.parse::<i64>().ok());
+    !last.is_some_and(|at| (0..FULL_CHECK_SECONDS).contains(&(crate::http::now_epoch() - at)))
+}
+
+/// Whether SQLite says the file itself is wrong. A busy, full or failing disk
+/// says nothing about the journal.
+pub(crate) fn is_damage(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
+}
+
+/// The first problem SQLite finds in the file, if any.
+fn damage(conn: &Connection, full: bool) -> Result<Option<String>> {
+    let check = if full {
+        "PRAGMA integrity_check(1)"
+    } else {
+        "PRAGMA quick_check(1)"
+    };
+    match conn.query_row(check, [], |r| r.get::<_, String>(0)) {
+        Ok(answer) if answer == "ok" => Ok(None),
+        Ok(problem) => Ok(Some(problem)),
+        Err(e) if is_damage(&e) => Ok(Some(e.to_string())),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// `conn`, or a connection to the journal that replaces it when it is damaged.
+/// Nothing may be written before this: with an index that does not match its
+/// table, updating a row adds a second one.
+fn sound(conn: Connection, path: &Path, full: bool) -> Result<Connection> {
+    if damage(&conn, full)?.is_none() {
+        return Ok(conn);
+    }
+    drop(conn);
+    rebuild(path, full).map_err(|e| beyond_repair(path, e))?;
+    Ok(Connection::open(path)?)
+}
+
+/// An empty journal would take the place of one that cannot be read without
+/// deleting anything, but what was deleted on one side would come back and
+/// what changed on one side would become a conflict. That is for the user to
+/// decide, so the run stops.
+fn beyond_repair(path: &Path, error: Error) -> Error {
+    let reason = match error {
+        Error::Db(e) if is_damage(&e) => e.to_string(),
+        Error::Journal(reason) => reason,
+        other => return other,
+    };
+    Error::Journal(format!(
+        "the synchronization history in {} is damaged and cannot be rebuilt ({reason}). \
+         Nothing was changed. Remove this folder and add it again to start over",
+        path.display()
+    ))
+}
+
+/// Replace a damaged journal with a sound one holding what it still says. The
+/// original is kept as `<name>.damaged`, only the latest one. Until the last
+/// step, a rename, the original is in place, so a failure changes nothing.
+fn rebuild(path: &Path, full: bool) -> Result<()> {
+    static REBUILDING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = REBUILDING.lock().unwrap_or_else(PoisonError::into_inner);
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let Some(problem) = damage(&conn, full)? else {
+        return Ok(());
+    };
+    // A `-wal` left next to the new file would be replayed into it. Folding it
+    // also fails while somebody else has the journal open.
+    leave_wal(&conn)?;
+    conn.execute_batch("BEGIN EXCLUSIVE")?;
+    let salvage = Salvage::read(&conn)?;
+    let fresh = with_suffix(path, ".rebuild");
+    let replaced = remove_database(&fresh)
+        .and_then(|()| create_like(&fresh, path))
+        .and_then(|()| salvage.write_file(&fresh))
+        .and_then(|()| keep_copy(path, &with_suffix(path, ".damaged")))
+        .and_then(|()| Ok(std::fs::rename(&fresh, path)?));
+    if let Err(e) = replaced {
+        let _ = remove_database(&fresh);
+        return Err(e);
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
+    }
+    eprintln!("{} was damaged ({problem}): rebuilt", path.display());
+    Ok(())
+}
+
+/// An empty file with the permissions of `original`, never wider.
+fn create_like(path: &Path, original: &Path) -> Result<()> {
+    let permissions = std::fs::metadata(original)?.permissions();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?
+        .set_permissions(permissions)?;
+    Ok(())
+}
+
+fn leave_wal(conn: &Connection) -> Result<()> {
+    conn.pragma_update_and_check(None, "journal_mode", "DELETE", |row| {
+        row.get::<_, String>(0)
+    })?;
+    Ok(())
+}
+
+fn remove_database(path: &Path) -> Result<()> {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        remove_if_present(&with_suffix(path, suffix))?;
+    }
+    Ok(())
+}
+
+/// A second name for `path`, or a copy where the file system has no links.
+fn keep_copy(path: &Path, copy: &Path) -> Result<()> {
+    remove_database(copy)?;
+    if std::fs::hard_link(path, copy).is_err() {
+        std::fs::copy(path, copy)?;
+    }
+    Ok(())
+}
+
+/// What can still be read from a damaged journal.
+struct Salvage {
+    entries: Vec<DbEntry>,
+    meta: Vec<(String, String)>,
+    failures: Vec<(String, String, i64, String, i64)>,
+    /// Rows that could not be read.
+    lost: usize,
+}
+
+impl Salvage {
+    /// Fails when it cannot tell what is missing, when most of it is, or when
+    /// it cannot tell which remote folder the journal belongs to.
+    fn read(conn: &Connection) -> Result<Self> {
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let (rows, lost) = read_entries(conn)?;
+        if lost > rows.len() {
+            return Err(Error::Journal(format!(
+                "{lost} of {} entries are unreadable",
+                lost + rows.len()
+            )));
+        }
+        let mut entries = without_repeats(rows);
+        if version < SCHEMA_VERSION {
+            // What `prepare` does to a journal of that version (#355).
+            entries.retain(|e| e.inode != 0);
+        }
+        let mut failures = Vec::new();
+        // Without its failures a file is only tried again sooner.
+        let _ = scan(
+            conn,
+            "SELECT path, signature, attempts, last_error, at FROM failures NOT INDEXED
+             ORDER BY rowid",
+            |r| {
+                if let (Ok(path), Ok(signature), Ok(attempts), Ok(error), Ok(at)) =
+                    (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+                {
+                    failures.push((path, signature, attempts, error, at));
+                }
+            },
+        );
+        Ok(Self {
+            entries,
+            meta: read_meta(conn)?,
+            failures,
+            lost,
+        })
+    }
+
+    /// Fill an empty journal. Directories have no ETags and neither has the
+    /// root, so the next run lists the whole server once: while they match,
+    /// rows that were lost would be taken for files the server does not have.
+    fn write(&self, db: &StateDb) -> Result<()> {
+        let tx = db.conn.unchecked_transaction()?;
+        for entry in &self.entries {
+            db.upsert(entry)?;
+        }
+        for (key, value) in &self.meta {
+            db.set_meta(key, value)?;
+        }
+        for row in &self.failures {
+            tx.execute(
+                "INSERT OR REPLACE INTO failures(path, signature, attempts, last_error, at)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![row.0, row.1, row.2, row.3, row.4],
+            )?;
+        }
+        db.forget_rows(&[])?;
+        let mut notice = "the synchronization history was damaged and has been rebuilt".to_string();
+        if self.lost > 0 {
+            notice.push_str(&format!(", {} entries could not be read", self.lost));
+        }
+        notice.push_str(". Files deleted recently may come back");
+        db.set_meta(REBUILT, &notice)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Write a journal to `path` as a single file that is safely on disk.
+    fn write_file(&self, path: &Path) -> Result<()> {
+        let db = StateDb::prepare(Connection::open(path)?)?;
+        self.write(&db)?;
+        leave_wal(&db.conn)?;
+        if let Some(problem) = damage(&db.conn, true)? {
+            return Err(Error::Journal(format!(
+                "the new one is not sound: {problem}"
+            )));
+        }
+        db.conn.close().map_err(|(_, e)| e)?;
+        std::fs::File::open(path)?.sync_all()?;
+        Ok(())
+    }
+}
+
+/// Run `query` to its end, or until the damage stops it. Returns which.
+fn scan(conn: &Connection, query: &str, mut each: impl FnMut(&Row)) -> Result<bool> {
+    let mut read = || -> rusqlite::Result<()> {
+        let mut stmt = conn.prepare(query)?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            each(row);
+        }
+        Ok(())
+    };
+    match read() {
+        Ok(()) => Ok(true),
+        Err(e) if is_damage(&e) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The rows of a damaged journal and how many more it had. The table is
+/// what counts, read by rowid. The index only tells which rows are missing
+/// from it, and leads to the ones after an unreadable page.
+fn read_entries(conn: &Connection) -> Result<(Vec<DbEntry>, usize)> {
+    const COLUMNS: &str = "path, is_dir, size, mtime, etag, fileid, inode";
+    let mut found: BTreeMap<i64, DbEntry> = BTreeMap::new();
+    let mut lost: BTreeSet<i64> = BTreeSet::new();
+    let whole_table = scan(
+        conn,
+        &format!("SELECT {COLUMNS}, rowid FROM entries NOT INDEXED ORDER BY rowid"),
+        |r| {
+            let Ok(rowid) = r.get(7) else { return };
+            match read_entry(r) {
+                Ok(entry) => {
+                    found.insert(rowid, entry);
+                }
+                Err(_) => {
+                    lost.insert(rowid);
+                }
+            }
+        },
+    )?;
+    let mut indexed = Vec::new();
+    let whole_index = scan(
+        conn,
+        "SELECT rowid FROM entries INDEXED BY sqlite_autoindex_entries_1 ORDER BY path",
+        |r| indexed.extend(r.get::<_, i64>(0)),
+    )?;
+    if !whole_table && !whole_index {
+        return Err(Error::Journal(
+            "neither its entries nor their index can be read".into(),
+        ));
+    }
+    let mut by_rowid = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM entries NOT INDEXED WHERE rowid = ?1"
+    ))?;
+    for rowid in indexed {
+        if found.contains_key(&rowid) {
+            continue;
+        }
+        match by_rowid.query_row(params![rowid], read_entry) {
+            Ok(entry) => {
+                found.insert(rowid, entry);
+            }
+            Err(e) if e.sqlite_error_code().is_some() && !is_damage(&e) => return Err(e.into()),
+            Err(_) => {
+                lost.insert(rowid);
+            }
+        }
+    }
+    Ok((found.into_values().collect(), lost.len()))
+}
+
+/// One entry for each path. Copies that describe different versions of a file
+/// are all dropped: the wrong one could upload old content over the server's,
+/// while a file without an entry is recorded again if both sides are equal,
+/// is never deleted, and is a conflict if they differ (see `recovering`).
+fn without_repeats(entries: Vec<DbEntry>) -> Vec<DbEntry> {
+    let mut kept: BTreeMap<String, Option<DbEntry>> = BTreeMap::new();
+    for entry in entries {
+        match kept.entry(entry.path.clone()) {
+            btree_map::Entry::Vacant(slot) => {
+                slot.insert(Some(entry));
+            }
+            btree_map::Entry::Occupied(mut slot) => {
+                let agree = slot.get().as_ref().is_some_and(|other| {
+                    other.is_dir == entry.is_dir
+                        && (entry.is_dir
+                            || (other.size, other.mtime, &other.etag)
+                                == (entry.size, entry.mtime, &entry.etag))
+                });
+                slot.insert(agree.then_some(entry));
+            }
+        }
+    }
+    kept.into_values().flatten().collect()
+}
+
+/// The `meta` rows of a damaged journal, oldest first. A journal without an
+/// identity is adopted, so it must be certain that it never had one: read as
+/// history of another remote folder, it would delete local files (#371).
+fn read_meta(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let mut meta: Vec<(String, String)> = Vec::new();
+    let whole = scan(
+        conn,
+        "SELECT key, value FROM meta NOT INDEXED ORDER BY rowid",
+        |r| {
+            if let (Ok(key), Ok(value)) = (r.get(0), r.get(1)) {
+                meta.push((key, value));
+            }
+        },
+    )?;
+    let identities: BTreeSet<&String> = meta
+        .iter()
+        .filter(|(key, _)| key == IDENTITY)
+        .map(|(_, value)| value)
+        .collect();
+    let known = match identities.len() {
+        0 => {
+            let mut indexed = false;
+            let whole_index = scan(
+                conn,
+                "SELECT 1 FROM meta INDEXED BY sqlite_autoindex_meta_1 WHERE key = 'identity'",
+                |_| indexed = true,
+            )?;
+            whole && whole_index && !indexed
+        }
+        1 => true,
+        _ => false,
+    };
+    if !known {
+        return Err(Error::Journal(
+            "it does not say which remote folder it belongs to".into(),
+        ));
+    }
+    meta.retain(|(key, _)| key != CHECKED);
+    Ok(meta)
+}
+
 /// `path` with `suffix` appended to its file name.
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
@@ -429,12 +903,13 @@ fn remove_if_present(path: &Path) -> Result<()> {
 
 /// Set a journal aside unless it says which remote folder it describes. For a
 /// folder that is being added: an unidentified journal is a leftover of some
-/// earlier sync, with nothing to tell which one (#371).
+/// earlier sync, with nothing to tell which one (#371). Read without the index:
+/// a damaged journal that names its remote is for the engine to rebuild (#467).
 pub fn set_aside_unidentified(path: &Path) -> Result<bool> {
     let identity =
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|conn| {
             conn.query_row(
-                "SELECT value FROM meta WHERE key = ?1",
+                "SELECT value FROM meta NOT INDEXED WHERE key = ?1",
                 params![IDENTITY],
                 |row| row.get::<_, String>(0),
             )
@@ -696,5 +1171,42 @@ mod tests {
         assert_eq!(db.count().unwrap(), 1);
         db.set_meta("k", "v").unwrap();
         assert_eq!(db.get_meta("k").unwrap().as_deref(), Some("v"));
+    }
+
+    #[test]
+    fn peeking_skips_what_an_old_version_never_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let db = StateDb::open(&path).unwrap();
+        for (path, inode) in [("here", 7), ("never", 0)] {
+            db.conn
+                .execute(
+                    "INSERT INTO entries VALUES(?1, 0, 1, 1, 'e', NULL, ?2)",
+                    params![path, inode],
+                )
+                .unwrap();
+        }
+        for (version, seen) in [(SCHEMA_VERSION, 2), (2, 1)] {
+            db.conn
+                .pragma_update(None, "user_version", version)
+                .unwrap();
+            assert_eq!(peek(&path).unwrap().len(), seen);
+        }
+    }
+
+    /// The temporary one is never readable by more people than the original.
+    #[test]
+    fn a_new_journal_starts_with_the_permissions_of_the_old_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        std::fs::write(&old, "").unwrap();
+        for mode in [0o600, 0o640] {
+            std::fs::set_permissions(&old, PermissionsExt::from_mode(mode)).unwrap();
+            create_like(&new, &old).unwrap();
+            let meta = std::fs::metadata(&new).unwrap();
+            assert_eq!((meta.permissions().mode() & 0o777, meta.len()), (mode, 0));
+            std::fs::remove_file(&new).unwrap();
+        }
     }
 }

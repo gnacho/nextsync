@@ -15,7 +15,7 @@
 //! is ever raised above one.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 /// Error returned when constructing a [`SyncPermit`] with `max_concurrent < 1`.
@@ -30,15 +30,29 @@ impl std::fmt::Display for SyncPermitError {
 
 impl std::error::Error for SyncPermitError {}
 
-/// Canonical form of a local sync root: symlinks resolved when the path
-/// exists, `~`-expanded and made absolute otherwise. Two roots only count
-/// as distinct when their canonical forms do.
+/// Canonical form of a local sync root: `~`-expanded, absolute and with its
+/// symlinks resolved. For a folder that does not exist yet, those of its
+/// closest existing ancestor are. Two roots only count as distinct when their
+/// canonical forms do.
 pub fn canonical_sync_root(path: &Path) -> PathBuf {
-    if let Ok(resolved) = path.canonicalize() {
+    let expanded = crate::storage::config::expanduser(&path.to_string_lossy());
+    let absolute = std::path::absolute(&expanded).unwrap_or(expanded);
+    for ancestor in absolute.ancestors() {
+        let Ok(mut resolved) = ancestor.canonicalize() else {
+            continue;
+        };
+        let missing = absolute.strip_prefix(ancestor).unwrap_or(Path::new(""));
+        for component in missing.components() {
+            match component {
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                component => resolved.push(component),
+            }
+        }
         return resolved;
     }
-    let expanded = crate::storage::config::expanduser(&path.to_string_lossy());
-    std::path::absolute(&expanded).unwrap_or(expanded)
+    absolute
 }
 
 /// Whether two paths cover a common tree: one is equal to, an ancestor of,
@@ -336,6 +350,26 @@ mod tests {
             Path::new("/data/nc"),
             Path::new("/data/nc-docs")
         ));
+    }
+
+    #[test]
+    fn a_missing_root_resolves_the_symlinks_of_its_closest_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(base.join("real")).unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+
+        for (spelling, expected) in [
+            ("link", "real"),
+            ("link/a/b", "real/a/b"),
+            ("link/a/../b/", "real/b"),
+            ("other/c", "other/c"),
+        ] {
+            assert_eq!(
+                canonical_sync_root(&base.join(spelling)),
+                base.join(expected)
+            );
+        }
     }
 
     #[test]

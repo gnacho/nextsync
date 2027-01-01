@@ -55,7 +55,7 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<V
         if rel.is_empty() {
             continue;
         }
-        if path == db_path || rel == ".nextsync" || rel.starts_with(".nextsync/") {
+        if path == db_path {
             continue;
         }
         let is_dir = meta.is_dir();
@@ -107,6 +107,13 @@ fn inode_of(_meta: &std::fs::Metadata) -> u64 {
     0
 }
 
+/// Whether `rel` is the state folder of a synchronized folder, or something in
+/// it. Any depth counts: a folder configured inside this one has its own
+/// journal, which must never travel with the files (issue #428).
+pub(crate) fn in_state_folder(rel: &str) -> bool {
+    rel.split('/').any(|segment| segment == ".nextsync")
+}
+
 /// Whether a relative path is outside the sync scope. Shared by the local scan
 /// and the remote listing so both sides agree on what the engine ignores: an
 /// entry missing from one side because it is ignored must never look like a
@@ -117,6 +124,9 @@ pub fn ignored(rel: &str, is_dir: bool, cfg: &EngineConfig) -> bool {
 }
 
 fn excluded(rel: &str, name: &str, is_dir: bool, cfg: &EngineConfig) -> bool {
+    if in_state_folder(rel) {
+        return true;
+    }
     // The engine's own download artefacts must never pass for user files
     // (issue #272): a part file, its range bookkeeping and its version marker.
     if !is_dir
@@ -325,6 +335,22 @@ mod tests {
                 ..config.clone()
             }
         ));
+    }
+
+    #[test]
+    fn state_folders_are_ignored_at_any_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        touch(&dir.path().join("sub/.nextsync/state.db"), "x");
+        touch(&dir.path().join("sub/.nextsync.txt"), "x");
+        let mut config = cfg(dir.path());
+        config.sync_hidden_files = true;
+
+        assert!(ignored("sub/.nextsync", true, &config));
+        assert!(ignored("a/b/.nextsync/state.db-wal", false, &config));
+        assert!(!ignored("sub/.nextsync.txt", false, &config));
+        let found = scan_local(dir.path(), &config).unwrap();
+        let names: Vec<_> = found.iter().map(|e| e.rel.as_str()).collect();
+        assert_eq!(names, ["sub", "sub/.nextsync.txt"]);
     }
 
     #[test]
