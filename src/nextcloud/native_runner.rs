@@ -285,12 +285,18 @@ impl SyncRunner for NativeEngineRunner {
                 another_sync_needed.set(summary.another_sync_needed);
             }
             let (outcome, error) = match result {
-                Ok(Ok(summary)) => match summary.exit {
-                    ExitState::Success => (SyncOutcome::Success, None),
-                    ExitState::Conflict => (SyncOutcome::Conflict, None),
-                    ExitState::AuthFailed => (SyncOutcome::AuthFailed, None),
-                    ExitState::Failed => (SyncOutcome::Failed, None),
-                },
+                Ok(Ok(summary)) => {
+                    let outcome = match summary.exit {
+                        ExitState::Success => SyncOutcome::Success,
+                        ExitState::Conflict => SyncOutcome::Conflict,
+                        ExitState::AuthFailed => SyncOutcome::AuthFailed,
+                        ExitState::Failed => SyncOutcome::Failed,
+                    };
+                    (
+                        outcome,
+                        summary.journal_rebuilt.map(|note| format!("({note})")),
+                    )
+                }
                 Ok(Err(e)) => {
                     let (outcome, error) = classify_error(&e);
                     if error.is_some() {
@@ -736,6 +742,70 @@ mod tests {
                 outcome.get().unwrap()
             })
             .unwrap()
+    }
+
+    /// Issue #467: the run that rebuilt the journal says so in the activity log.
+    #[test]
+    fn a_rebuilt_journal_reaches_the_activity_log() {
+        let server = super::webdav::Server::start();
+        server.mkdir("Docs");
+        server.write("Docs/a.txt", "a");
+        let root = tempfile::tempdir().unwrap();
+        let mut account = account(crate::nextcloud::provider::Provider::Nextcloud, &server.url);
+        account.custom_proxy = None;
+        let folder = folder(root.path().to_str().unwrap());
+        let run = || {
+            let context = glib::MainContext::new();
+            context
+                .with_thread_default(|| {
+                    let (tx, _rx) = async_channel::bounded(4);
+                    let mut runner = NativeEngineRunner::new(
+                        account.clone(),
+                        folder.clone(),
+                        NetworkConfig::default(),
+                        tx,
+                    )
+                    .with_credentials(Arc::new(Password));
+                    runner.config_store = None;
+                    let done = Rc::new(std::cell::RefCell::new(None));
+                    let slot = Rc::clone(&done);
+                    runner.start(
+                        &[],
+                        Box::new(move |result| *slot.borrow_mut() = Some(result)),
+                    );
+                    while done.borrow().is_none() {
+                        context.iteration(true);
+                    }
+                    let result = done.borrow_mut().take().unwrap();
+                    crate::core::account_runtime::activity_line("me", &server.url, "/f", &result)
+                })
+                .unwrap()
+        };
+        assert!(!run().contains("history"));
+
+        // The index of the entries, emptied behind the back of the table.
+        let journal = rusqlite::Connection::open(native_engine::journal_path(root.path())).unwrap();
+        journal
+            .execute_batch(
+                "CREATE TABLE empty(path TEXT PRIMARY KEY);
+                 PRAGMA writable_schema = ON;
+                 UPDATE sqlite_schema SET rootpage = (SELECT rootpage FROM sqlite_schema
+                     WHERE name = 'sqlite_autoindex_empty_1')
+                     WHERE name = 'sqlite_autoindex_entries_1';
+                 PRAGMA writable_schema = RESET;",
+            )
+            .unwrap();
+        drop(journal);
+
+        let line = run();
+        assert!(
+            line.ends_with(
+                "(the synchronization history was damaged and has been rebuilt. \
+                 Files deleted recently may come back)"
+            ),
+            "{line}"
+        );
+        assert!(!run().contains("history"));
     }
 
     /// Issue #371: settings written before the check on adding a folder may

@@ -131,7 +131,8 @@ pub struct SyncResult {
     /// this is the only signal the deletion guard can use (issue #276).
     pub deleted_local: u64,
     /// Engine error text for a failed run; `None` for a clean end. Surfaced
-    /// in the activity log so a failure names its cause (issue #373).
+    /// in the activity log so a failure names its cause (issue #373). A run
+    /// that had to rebuild its journal says so here too (issue #467).
     pub error: Option<String>,
 }
 

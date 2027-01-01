@@ -7,10 +7,11 @@ use crate::reconcile::{
     deletes_of_locally_renamed_files, deletes_of_renamed_files, reconcile, Action,
 };
 use crate::{
-    CancelToken, EngineConfig, Error, ExitState, Progress, ProgressSink, Provider, Result,
+    CancelToken, ConflictPolicy, EngineConfig, Error, ExitState, Progress, ProgressSink, Provider,
+    Result,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 /// Consecutive failed runs after which a path is skipped for a while, or until
@@ -373,6 +374,8 @@ pub struct SyncSummary {
     /// The run left work for the next one on purpose, and nothing else may
     /// ask for it: the caller should run again.
     pub another_sync_needed: bool,
+    /// What to tell the user about a journal that had to be rebuilt (#467).
+    pub journal_rebuilt: Option<String>,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -399,6 +402,31 @@ struct Outcome<'a> {
     /// Files the run uploaded, with the ETag the upload itself returned
     /// (`None` when the server did not send one).
     uploaded: &'a BTreeMap<String, Option<String>>,
+}
+
+/// Stands for the ETag of a folder that the journal does not know. It matches
+/// none, and it is never stored.
+const UNKNOWN_ETAG: &str = "(unknown)";
+
+fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::{BufRead, BufReader};
+    let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (BufReader::new(a), BufReader::new(b));
+    loop {
+        let (left, right) = (a.fill_buf()?, b.fill_buf()?);
+        let n = left.len().min(right.len());
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+        if n == 0 {
+            return Ok(left.len() == right.len());
+        }
+        a.consume(n);
+        b.consume(n);
+    }
 }
 
 struct Endpoints {
@@ -431,7 +459,22 @@ impl Engine {
 
         let identity = journal_identity(&self.cfg, &endpoints);
         let db = StateDb::open_for(&self.cfg.db_path(), &identity, self.cfg.dry_run)?;
-        let db_entries = db.load_all()?;
+        let mut db_entries = db.load_all()?;
+        // Until a run has reconciled everything after a rebuild, a missing row
+        // may be the one that said which side changed. So nothing is dropped
+        // for being older, and a folder is not deleted whole on the server:
+        // its ETag would say whether it holds something not listed here (#467).
+        let recovering = db.recovering()?;
+        let conflict_policy = if recovering {
+            for entry in &mut db_entries {
+                if entry.is_dir && entry.etag.is_empty() {
+                    entry.etag = UNKNOWN_ETAG.to_string();
+                }
+            }
+            ConflictPolicy::KeepBoth
+        } else {
+            self.cfg.conflict_policy
+        };
 
         sink.event(Progress::new("checking", "/"));
         // Fast path: when the sync root ETag did not move, the server tree is
@@ -467,13 +510,7 @@ impl Engine {
             .filter(|entry| !crate::local::ignored(&entry.path, entry.is_dir, &self.cfg))
             .collect();
         let local = scan_local(&self.cfg.local_root, &self.cfg)?;
-        let plan = reconcile(
-            &local,
-            &remote,
-            &db_entries,
-            complete,
-            self.cfg.conflict_policy,
-        );
+        let plan = reconcile(&local, &remote, &db_entries, complete, conflict_policy);
         let loc: BTreeMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
         let rem: BTreeMap<&str, &RemoteEntry> =
             remote.iter().map(|e| (e.path.as_str(), e)).collect();
@@ -543,6 +580,21 @@ impl Engine {
                 }
             }
         }
+        if recovering && complete {
+            // A folder that is gone here and stays there comes back. With its
+            // row, the next run would know its ETag and delete it whole.
+            let deleted: HashSet<&str> = plan
+                .iter()
+                .filter(|a| matches!(a, Action::DeleteRemote { .. }))
+                .map(Action::rel)
+                .collect();
+            for entry in db_entries.iter().filter(|e| e.is_dir) {
+                let path = entry.path.as_str();
+                if rem.contains_key(path) && !loc.contains_key(path) && !deleted.contains(path) {
+                    db.remove(path)?;
+                }
+            }
+        }
 
         let mut processed = 0u32;
         // Directories whose remote content this run changed.
@@ -598,7 +650,6 @@ impl Engine {
                     Action::Download { .. } => summary.downloaded += 1,
                     Action::Upload { .. } => summary.uploaded += 1,
                     Action::DeleteRemote { .. } => summary.deleted_remote += 1,
-                    Action::Conflict { .. } => summary.conflicts += 1,
                     _ => {}
                 },
                 Err(Error::Auth(m)) => return Err(Error::Auth(m)),
@@ -837,6 +888,8 @@ impl Engine {
             ExitState::Success
         };
         db.set_meta("last_sync", &crate::http::now_epoch().to_string())?;
+        let reconciled = complete && summary.errors == 0 && !summary.another_sync_needed;
+        summary.journal_rebuilt = db.take_rebuilt(reconciled)?;
         let _ = total_actions;
         Ok(summary)
     }
@@ -1120,6 +1173,7 @@ impl Engine {
                 // remote collection. Files can be renamed, trees cannot.
                 if !conflict_may_rename(&path) {
                     log::warn!("conflict on a directory left untouched: {rel}");
+                    *conflicts += 1;
                     return Ok(());
                 }
                 let mut set_aside = None;
@@ -1147,6 +1201,7 @@ impl Engine {
                     // The remote side is a collection: fetching it with GET
                     // would return the server's HTML page, not a file.
                     std::fs::create_dir_all(&dest)?;
+                    *conflicts += 1;
                     return Ok(());
                 }
                 let meta = crate::transfer::download(
@@ -1168,10 +1223,18 @@ impl Engine {
                     None,
                     set_aside.as_deref(),
                 )?;
-                match rem.get(rel.as_str()) {
-                    Some(entry) => self.record_download(db, entry, &meta),
-                    None => Ok(()),
+                if let Some(entry) = rem.get(rel.as_str()) {
+                    self.record_download(db, entry, &meta)?;
                 }
+                // Without its row, a file whose dates differ looks like a
+                // conflict even if both sides are equal (#467).
+                match set_aside {
+                    Some(copy) if db.recovering()? && same_content(&copy, &dest)? => {
+                        std::fs::remove_file(copy)?;
+                    }
+                    _ => *conflicts += 1,
+                }
+                Ok(())
             }
         }
     }
