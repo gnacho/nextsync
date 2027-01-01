@@ -160,6 +160,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("File patterns", "Bestandspatronen"),
     ("File synchronization and notify_push resume together after the keyring is unlocked.", "Bestandssynchronisatie en notify_push worden samen hervat nadat de sleutelring is ontgrendeld."),
     ("File synchronization for GNOME", "Bestandssynchronisatie voor GNOME"),
+    ("Files written again in the meantime were left as they are, and their copies are still on disk: {count}.", "Bestanden die intussen opnieuw zijn geschreven zijn ongemoeid gelaten, en hun kopieën staan nog op de schijf: {count}."),
     ("Filesystem monitor", "Bestandssysteemmonitor"),
     ("Finish Setup", "Installatie voltooien"),
     ("Finish setup and start synchronizing", "Installatie voltooien en synchronisatie starten"),

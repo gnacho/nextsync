@@ -2815,6 +2815,10 @@ msgstr "1 copia no se pudo restaurar."
 msgid "{count} copies could not be restored."
 msgstr "{count} copias no se pudieron restaurar."
 
+#: src/ui/deletion_restore.rs
+msgid "Files written again in the meantime were left as they are, and their copies are still on disk: {count}."
+msgstr "Los archivos que se han vuelto a escribir entretanto se han dejado como estaban, y sus copias siguen en el disco: {count}."
+
 msgid "Delete these files on the server too"
 msgstr "Borrar tambien estos ficheros en el servidor"
 

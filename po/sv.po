@@ -2652,6 +2652,10 @@ msgstr "1 kopia kunde inte återställas."
 msgid "{count} copies could not be restored."
 msgstr "{count} kopior kunde inte återställas."
 
+#: src/ui/deletion_restore.rs
+msgid "Files written again in the meantime were left as they are, and their copies are still on disk: {count}."
+msgstr "Filer som har skrivits på nytt under tiden har lämnats som de är, och deras kopior finns kvar på disken: {count}."
+
 msgid "Delete these files on the server too"
 msgstr "Radera även dessa filer på servern"
 

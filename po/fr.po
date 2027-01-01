@@ -2987,6 +2987,10 @@ msgstr "1 copie n'a pas pu être restaurée."
 msgid "{count} copies could not be restored."
 msgstr "{count} copies n'ont pas pu être restaurées."
 
+#: src/ui/deletion_restore.rs
+msgid "Files written again in the meantime were left as they are, and their copies are still on disk: {count}."
+msgstr "Les fichiers réécrits entre-temps ont été laissés tels quels et leurs copies sont toujours sur le disque : {count}."
+
 msgid "Delete these files on the server too"
 msgstr "Supprimer aussi ces fichiers sur le serveur"
 

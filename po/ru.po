@@ -2943,6 +2943,10 @@ msgstr "Не удалось восстановить 1 копию."
 msgid "{count} copies could not be restored."
 msgstr "Не удалось восстановить копий: {count}."
 
+#: src/ui/deletion_restore.rs
+msgid "Files written again in the meantime were left as they are, and their copies are still on disk: {count}."
+msgstr "Файлы, записанные заново за это время, оставлены без изменений, а их копии по-прежнему на диске: {count}."
+
 msgid "Delete these files on the server too"
 msgstr "Удалить эти файлы также на сервере"
 

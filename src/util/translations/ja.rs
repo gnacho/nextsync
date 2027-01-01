@@ -176,6 +176,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("File patterns", "ファイルパターン"),
     ("File synchronization and notify_push resume together after the keyring is unlocked.", "キーリングのロック解除後、ファイル同期と notify_push が同時に再開されます。"),
     ("File synchronization for GNOME", "GNOME 向けファイル同期"),
+    ("Files written again in the meantime were left as they are, and their copies are still on disk: {count}.", "その間に書き直されたファイルはそのまま残し、コピーもディスクに残っています: {count} 件。"),
     ("Filesystem monitor", "ファイルシステムモニター"),
     ("Finish Setup", "設定を完了"),
     ("Finish setup and start synchronizing", "設定を完了して同期を開始"),

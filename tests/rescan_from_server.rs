@@ -954,6 +954,36 @@ fn a_restored_copy_survives_an_approved_deletion_after_a_failed_rescan() {
     });
 }
 
+/// Issue #448: a file written again while the review is open is newer than its
+/// copy. It syncs as an edit, and the copy stays.
+#[test]
+fn a_file_written_again_during_the_review_is_not_restored_over() {
+    for policy in [ConflictPolicy::KeepBoth, ConflictPolicy::KeepNewest] {
+        with_context(|context| {
+            let [rewritten, restored] = COPIED;
+            let folder = with_copies_and_policy(context, policy, |folder| {
+                folder.drop_from_server(restored);
+            });
+            let copies = folder.copies();
+            std::fs::write(folder.path(&name(rewritten)), "written again").unwrap();
+            let before = folder.runs.get();
+
+            assert_eq!(folder.restore_with(copies, promotion(policy)), Some(1));
+            folder.pump("the rescan", || folder.runs.get() > before);
+
+            let mine = Some("written again".to_string());
+            assert_eq!(
+                (folder.local(rewritten), folder.remote(rewritten)),
+                (mine.clone(), mine)
+            );
+            assert_eq!(folder.local(restored), copy(restored));
+            let kept = std::fs::read_to_string(folder.copy_of(rewritten)).ok();
+            assert_eq!(kept, copy(rewritten));
+            assert_eq!(folder.deletes(), 0);
+        });
+    }
+}
+
 /// Press the button and stop while the first copy is being put back. The
 /// restore goes on when the sender is dropped, and leaves its result.
 fn pause_restoring(folder: &Fixture) -> (Sender<()>, Rc<Cell<Option<usize>>>) {

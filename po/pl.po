@@ -2652,6 +2652,10 @@ msgstr "Nie udało się przywrócić 1 kopii."
 msgid "{count} copies could not be restored."
 msgstr "Nie udało się przywrócić {count} kopii."
 
+#: src/ui/deletion_restore.rs
+msgid "Files written again in the meantime were left as they are, and their copies are still on disk: {count}."
+msgstr "Pliki zapisane w międzyczasie na nowo pozostawiono bez zmian, a ich kopie nadal są na dysku: {count}."
+
 msgid "Delete these files on the server too"
 msgstr "Usuń te pliki również na serwerze"
 
