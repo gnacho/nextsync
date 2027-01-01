@@ -242,6 +242,7 @@ pub struct FakeTimeoutSource {
     entries: std::collections::HashMap<u64, FakeEntry>,
     next_id: u64,
     now: Duration,
+    delays: std::collections::HashMap<u64, Duration>,
 }
 
 #[cfg(test)]
@@ -255,6 +256,11 @@ impl FakeTimeoutSource {
     /// Number of currently scheduled timers.
     pub fn pending(&self) -> usize {
         self.entries.len()
+    }
+
+    /// The delay a one-shot timer was scheduled with.
+    pub fn delay(&self, id: u64) -> Option<Duration> {
+        self.delays.get(&id).copied()
     }
 
     /// Whether a timer with the given id is scheduled.
@@ -287,9 +293,10 @@ impl FakeTimeoutSource {
 
 #[cfg(test)]
 impl TimeoutSource for FakeTimeoutSource {
-    fn add_timeout(&mut self, _delay: Duration, callback: Box<dyn FnOnce()>) -> u64 {
+    fn add_timeout(&mut self, delay: Duration, callback: Box<dyn FnOnce()>) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
+        self.delays.insert(id, delay);
         self.entries.insert(id, FakeEntry::OneShot(Some(callback)));
         id
     }
