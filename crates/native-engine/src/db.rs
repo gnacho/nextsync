@@ -55,6 +55,12 @@ impl StateDb {
         Self::prepare(sound(connect(path)?, path, false)?)
     }
 
+    /// Rebuild a journal if the full check finds damage. For when an operation
+    /// failed because of it: [`Self::open`] may see nothing wrong (#467).
+    pub fn repair(path: &Path) -> Result<()> {
+        sound(connect(path)?, path, true).map(drop)
+    }
+
     /// Open a journal without checking it, for the thread that draws the
     /// window: the check takes a tenth of a second for 100,000 rows, and a
     /// rebuild far longer. Only for [`Self::forget`] and

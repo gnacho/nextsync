@@ -461,6 +461,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The local folder and all files inside it will remain untouched.", "De lokale map en alle bestanden erin blijven onaangetast."),
     ("The local folder does not exist. Check that its disk is mounted and try again.", "De lokale map bestaat niet. Controleer of de schijf is aangekoppeld en probeer het opnieuw."),
     ("The missing files could not be restored. Nothing was changed.", "De ontbrekende bestanden konden niet worden hersteld. Er is niets gewijzigd."),
+    ("The missing files could not be restored. Nothing was changed. Try again in a moment.", "De ontbrekende bestanden konden niet worden hersteld. Er is niets gewijzigd. Probeer het over een moment opnieuw."),
     ("The package now confirms that the old instance has exited before replacing application files.", "Het pakket bevestigt nu dat de oude instantie is afgesloten voordat applicatiebestanden worden vervangen."),
     ("The password keyring is locked.", "De wachtwoordsleutelring is vergrendeld."),
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "De eerdere synchronisatiegeschiedenis van deze map kon niet opzij worden gezet. Probeer het over een moment opnieuw."),

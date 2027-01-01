@@ -637,6 +637,99 @@ fn the_full_check_finds_rows_swapped_behind_the_index() {
     synced.assert_sound();
 }
 
+/// The rows of two files change places and the index does not know: it leads to
+/// the row of the other one. Only the full check sees it.
+fn exchange(journal: &Path, one: usize, other: usize) {
+    behind_the_index(journal, "entries", |conn| {
+        let rowid = |n: usize| -> i64 {
+            conn.query_row(
+                "SELECT rowid FROM entries WHERE path = ?1",
+                [name(n)],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let (first, second) = (rowid(one), rowid(other));
+        for (from, to) in [(first, -1), (second, first), (-1, second)] {
+            conn.execute(
+                "UPDATE entries SET rowid = ?2 WHERE rowid = ?1",
+                params![from, to],
+            )
+            .unwrap();
+        }
+    });
+}
+
+/// A row that is only in the index, next to one that is only in the table: the
+/// numbers match, so the quick check sees nothing and the run trips over it. It
+/// repairs the journal for the next one, without waiting for the full check of
+/// the next day.
+#[test]
+fn a_run_that_finds_the_journal_damaged_repairs_it() {
+    let synced = Synced::new();
+    repeat(&synced.journal(), 1..2);
+    behind_the_index(&synced.journal(), "entries", |conn| {
+        conn.execute("DELETE FROM entries WHERE path = ?1", [name(0)])
+            .unwrap();
+    });
+    let mut cfg = synced.config();
+    cfg.dry_run = true;
+    let _ = Engine::new(cfg).run(&NullSink, &CancelToken::new());
+    assert!(!synced.beside(".damaged").exists());
+
+    let error = synced.run().unwrap_err();
+    assert!(error.is_damaged_journal(), "{error}");
+    assert!(synced.beside(".damaged").is_file());
+    synced.assert_sound();
+
+    let summary = synced.sync();
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!(moved(&summary), [0; 6]);
+    for n in 0..FILES {
+        assert!(synced.local(n).is_file() && synced.server.exists(&path_on_server(n)));
+    }
+}
+
+#[test]
+fn the_repair_finds_what_the_quick_check_misses() {
+    let synced = Synced::new();
+    exchange(&synced.journal(), 0, 1);
+    std::fs::remove_file(synced.local(0)).unwrap();
+    let forget = || {
+        StateDb::open_unchecked(&synced.journal())
+            .and_then(|db| db.forget_missing(synced.root.path()))
+    };
+    assert!(forget().unwrap_err().is_damaged_journal());
+    drop(StateDb::open(&synced.journal()).unwrap());
+    assert!(forget().unwrap_err().is_damaged_journal());
+
+    StateDb::repair(&synced.journal()).unwrap();
+
+    assert_eq!(forget().unwrap(), 1);
+}
+
+/// A row that the index misses would come back with the rebuild, and its file
+/// would be deleted on the server.
+#[test]
+fn forgetting_fails_when_the_index_misses_a_missing_file() {
+    let synced = Synced::new();
+    behind_the_index(&synced.journal(), "entries", |conn| {
+        conn.execute(
+            "INSERT INTO entries SELECT 'only in the table', is_dir, size, mtime, etag,
+             fileid, inode FROM entries WHERE path = ?1",
+            [name(0)],
+        )
+        .unwrap();
+    });
+    std::fs::remove_file(synced.local(0)).unwrap();
+    let db = StateDb::open_unchecked(&synced.journal()).unwrap();
+
+    let error = db.forget_missing(synced.root.path()).unwrap_err();
+
+    assert!(error.is_damaged_journal(), "{error}");
+    assert!(db.entry(&name(0)).unwrap().is_some());
+}
+
 #[test]
 fn a_file_that_is_not_a_database_stops_the_run() {
     let synced = Synced::new();

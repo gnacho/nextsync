@@ -2488,6 +2488,10 @@ msgid "The missing files could not be restored. Nothing was changed."
 msgstr "无法恢复缺失的文件。未进行任何更改。"
 
 #: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed. Try again in a moment."
+msgstr "无法恢复缺失的文件。未进行任何更改。请稍后重试。"
+
+#: src/core/scheduler.rs
 msgid "Synchronization is paused"
 msgstr "同步已暂停"
 

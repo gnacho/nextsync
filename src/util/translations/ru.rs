@@ -497,6 +497,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The local folder does not exist. Check that its disk is mounted and try again.", "Локальная папка не существует. Проверьте, смонтирован ли её диск, и повторите попытку."),
     ("The main window now has an accounts sidebar and a per-account status and activity panel.", "В главном окне появилась боковая панель учётных записей и панель состояния и активности для каждой записи."),
     ("The missing files could not be restored. Nothing was changed.", "Не удалось восстановить отсутствующие файлы. Ничего не изменено."),
+    ("The missing files could not be restored. Nothing was changed. Try again in a moment.", "Не удалось восстановить отсутствующие файлы. Ничего не изменено. Повторите попытку позже."),
     ("The package now confirms that the old instance has exited before replacing application files.", "Пакет теперь проверяет, что старый экземпляр завершился, прежде чем заменять файлы приложения."),
     ("The password keyring is locked.", "Связка ключей заблокирована."),
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "Не удалось отложить прежнюю историю синхронизации этой папки. Повторите попытку позже."),

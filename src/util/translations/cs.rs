@@ -497,6 +497,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The local folder does not exist. Check that its disk is mounted and try again.", "Místní složka neexistuje. Zkontrolujte, zda je její disk připojen, a zkuste to znovu."),
     ("The main window now has an accounts sidebar and a per-account status and activity panel.", "Hlavní okno má nyní postranní panel účtů a panel stavu a aktivity pro každý účet."),
     ("The missing files could not be restored. Nothing was changed.", "Chybějící soubory se nepodařilo obnovit. Nic se nezměnilo."),
+    ("The missing files could not be restored. Nothing was changed. Try again in a moment.", "Chybějící soubory se nepodařilo obnovit. Nic se nezměnilo. Zkuste to za chvíli znovu."),
     ("The package now confirms that the old instance has exited before replacing application files.", "Balíček nyní potvrzuje, že stará instance skončila, než nahradí soubory aplikace."),
     ("The password keyring is locked.", "Klíčenka hesel je uzamčená."),
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "Předchozí historii synchronizace této složky se nepodařilo odložit. Zkuste to za chvíli znovu."),

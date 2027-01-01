@@ -2558,6 +2558,10 @@ msgid "The missing files could not be restored. Nothing was changed."
 msgstr "欠落したファイルを復元できませんでした。何も変更されていません。"
 
 #: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed. Try again in a moment."
+msgstr "欠落したファイルを復元できませんでした。何も変更されていません。しばらくしてからもう一度お試しください。"
+
+#: src/core/scheduler.rs
 msgid "Synchronization is paused"
 msgstr "同期は一時停止しています"
 

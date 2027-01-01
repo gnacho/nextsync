@@ -2724,6 +2724,10 @@ msgid "The missing files could not be restored. Nothing was changed."
 msgstr "Les fichiers manquants n'ont pas pu être restaurés. Rien n'a été modifié."
 
 #: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed. Try again in a moment."
+msgstr "Les fichiers manquants n'ont pas pu être restaurés. Rien n'a été modifié. Réessayez dans un instant."
+
+#: src/core/scheduler.rs
 msgid "Synchronization is paused"
 msgstr "La synchronisation est en pause"
 

@@ -1143,6 +1143,8 @@ fn break_journal(root: &Path) {
 }
 
 const NOT_RESTORED: &str = "The missing files could not be restored. Nothing was changed.";
+const TRY_AGAIN: &str =
+    "The missing files could not be restored. Nothing was changed. Try again in a moment.";
 
 fn stays_blocked(message: &str, break_it: impl FnOnce(&Path)) {
     with_context(|context| {
@@ -1173,6 +1175,22 @@ fn stays_blocked(message: &str, break_it: impl FnOnce(&Path)) {
 #[test]
 fn an_unreadable_journal_keeps_the_folder_blocked() {
     stays_blocked(NOT_RESTORED, break_journal);
+}
+
+/// Every page but the first, which says what the file is.
+#[test]
+fn a_damaged_journal_keeps_the_folder_blocked_and_asks_to_try_again() {
+    stays_blocked(TRY_AGAIN, |root| {
+        let path = root.join(".nextsync/state.db");
+        let journal = rusqlite::Connection::open(&path).unwrap();
+        journal
+            .pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(()))
+            .unwrap();
+        drop(journal);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[4096..].fill(0xff);
+        std::fs::write(&path, bytes).unwrap();
+    });
 }
 
 /// Symbolic links are not synchronized, so the rescan stops there.

@@ -497,6 +497,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The local folder does not exist. Check that its disk is mounted and try again.", "ローカルフォルダーが存在しません。ディスクがマウントされているか確認して、もう一度お試しください。"),
     ("The main window now has an accounts sidebar and a per-account status and activity panel.", "メインウィンドウにアカウントのサイドバーと、アカウントごとの状態・アクティビティパネルが追加されました。"),
     ("The missing files could not be restored. Nothing was changed.", "欠落したファイルを復元できませんでした。何も変更されていません。"),
+    ("The missing files could not be restored. Nothing was changed. Try again in a moment.", "欠落したファイルを復元できませんでした。何も変更されていません。しばらくしてからもう一度お試しください。"),
     ("The package now confirms that the old instance has exited before replacing application files.", "パッケージはアプリケーションファイルを置き換える前に、古いインスタンスが終了したことを確認するようになりました。"),
     ("The password keyring is locked.", "パスワードキーリングがロックされています。"),
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "このフォルダーの以前の同期履歴を退避できませんでした。しばらくしてからもう一度お試しください。"),
