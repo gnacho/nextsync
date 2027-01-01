@@ -14,6 +14,14 @@ pub(crate) fn opencloud_space_choice_label(space: &OpenCloudSpace) -> String {
     }
 }
 
+/// A toast for text that may have a path in it, whose `&` is not markup.
+pub(crate) fn plain_toast(message: &str) -> libadwaita::Toast {
+    let toast = libadwaita::Toast::new("");
+    toast.set_use_markup(false);
+    toast.set_title(message);
+    toast
+}
+
 pub mod about;
 pub mod activity;
 pub mod conflict_resolver;
@@ -28,6 +36,7 @@ pub mod safety_review;
 pub mod server_trash;
 pub mod settings;
 pub mod setup;
+pub mod startup_error;
 pub mod tray;
 pub mod tray_state;
 

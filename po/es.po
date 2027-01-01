@@ -1655,14 +1655,6 @@ msgstr "No se pudo guardar la contraseña de la cuenta."
 msgid "Remote folder (optional, default /)"
 msgstr "Carpeta remota (opcional, por defecto /)"
 
-#: src/nextsync/ui/setup.py:353
-msgid "This local folder is already added."
-msgstr "Esta carpeta local ya está añadida."
-
-#: src/storage/config.rs
-msgid "This local folder is already configured. Remove it first to synchronize it with another remote folder."
-msgstr "Esta carpeta local ya está configurada. Quítala primero para sincronizarla con otra carpeta remota."
-
 #: src/core/scheduler.rs
 msgid "This local folder is configured twice. Remove one of them."
 msgstr "Esta carpeta local está configurada dos veces. Quita una de ellas."
@@ -2886,3 +2878,43 @@ msgstr "No se pueden supervisar los cambios en {folder}: {reason}"
 #: src/core/account_runtime.rs
 msgid "Change monitoring was interrupted for {folder}: {reason}"
 msgstr "Se interrumpió la supervisión de cambios en {folder}: {reason}"
+
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
+msgstr "{folder} y {other} son la misma carpeta local, o una contiene a la otra. Elige carpetas separadas."
+
+#: src/ui/main_window.rs
+msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
+msgstr "Esta carpeta no se puede mover a la papelera porque comparte archivos con {folder}, que también se sincroniza."
+
+#: src/storage/config.rs
+msgid "This file is not a NextSync configuration."
+msgstr "Este archivo no es una configuración de NextSync."
+
+#: src/storage/config.rs
+msgid "Configuration schema {version} is newer than this application supports."
+msgstr "El esquema de configuración {version} es más nuevo que el que admite esta aplicación."
+
+#: src/ui/settings.rs
+msgid "Could not import the configuration"
+msgstr "No se ha podido importar la configuración"
+
+#: src/ui/settings.rs
+msgid "Replace the current configuration?"
+msgstr "¿Sustituir la configuración actual?"
+
+#: src/ui/settings.rs
+msgid "Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}."
+msgstr "Tus cuentas, carpetas y preferencias se sustituirán por las del archivo. La configuración actual se guardará en {file}."
+
+#: src/ui/settings.rs
+msgid "Replace"
+msgstr "Sustituir"
+
+#: src/ui/startup_error.rs
+msgid "Could not load the configuration"
+msgstr "No se ha podido cargar la configuración"
+
+#: src/ui/startup_error.rs
+msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
+msgstr "No se está sincronizando nada. El archivo no se ha modificado: corrígelo o muévelo a otro sitio y vuelve a abrir NextSync."

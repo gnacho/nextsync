@@ -68,7 +68,7 @@ use crate::nextcloud::login_flow::{
 use crate::nextcloud::provider::Provider;
 use crate::storage::config::{
     account_id, default_sync_root_for, expanduser, normalize_remote_path, normalize_server_url,
-    AccountConfig, Config, ConfigError, ConfigStore, FolderConfig,
+    require_separate, AccountConfig, Config, ConfigError, ConfigStore, FolderConfig,
 };
 use crate::util::i18n::t;
 
@@ -1186,27 +1186,13 @@ fn present_add_folder_dialog(
         let folder =
             validate_add_folder(provider, &local_root, &remote_text, chosen_space.as_deref())
                 .and_then(|folder| {
-                    ctx.config_store
-                        .check_local_root_free(&folder.local_root)
+                    let typed = &ctx.state.borrow().folders;
+                    check_typed_folder(&ctx.config_store, typed, &folder.local_root)
                         .map(|()| folder)
-                        .map_err(|error| t(&error.to_string()).to_string())
+                        .map_err(|error| error.localized())
                 });
         match folder {
             Ok(folder) => {
-                if ctx
-                    .state
-                    .borrow()
-                    .folders
-                    .iter()
-                    .any(|item| item.local_root == folder.local_root)
-                {
-                    present_add_folder_dialog(
-                        &ctx,
-                        Some((local_root, remote_text)),
-                        Some(t("This local folder is already added.").to_string()),
-                    );
-                    return;
-                }
                 ctx.state.borrow_mut().folders.push(folder.clone());
                 append_folder_row(&ctx, &folder);
                 ctx.widgets.folder_error.set_text("");
@@ -1515,7 +1501,7 @@ fn finish_setup(ctx: &SetupContext) {
         Err(error) => {
             let dialog = libadwaita::AlertDialog::new(
                 Some(t("Could Not Add the Account")),
-                Some(t(&error.to_string())),
+                Some(&error.localized()),
             );
             dialog.add_response("ok", t("OK"));
             dialog.present(Some(&ctx.window));
@@ -1612,6 +1598,18 @@ fn validate_add_folder(
         remote_path,
         space_id,
     })
+}
+
+/// Check a local folder against the configured ones and against the ones typed
+/// so far, which are not in the configuration yet.
+fn check_typed_folder(
+    store: &ConfigStore,
+    typed: &[WizardFolder],
+    local_root: &str,
+) -> Result<(), ConfigError> {
+    store.check_local_root_free(local_root)?;
+    let typed = typed.iter().map(|folder| folder.local_root.as_str());
+    require_separate(typed, local_root)
 }
 
 /// Comma-separated base names of the local folders (Python `", ".join(...)`).
@@ -2045,6 +2043,39 @@ mod tests {
             validate_add_folder(Provider::Nextcloud, "/tmp/nsync-nc", "/", Some("space:42"))
                 .unwrap();
         assert_eq!(nextcloud.space_id, None);
+    }
+
+    #[test]
+    fn a_typed_folder_must_be_separate_from_the_others() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let root = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let folder = |local_root: String| WizardFolder {
+            local_root,
+            remote_path: "/".to_string(),
+            space_id: None,
+        };
+        let typed = [folder(root("one")), folder(root("two/deep"))];
+
+        for name in ["one", "one/", "one/inside", "two"] {
+            assert!(check_typed_folder(&store, &typed, &root(name)).is_err());
+        }
+        check_typed_folder(&store, &typed, &root("three")).unwrap();
+
+        let mut account = AccountConfig {
+            server_url: "https://cloud.example.com".to_string(),
+            login_name: "alice".to_string(),
+            ..AccountConfig::default()
+        };
+        account.folders.push(FolderConfig {
+            id: String::new(),
+            local_root: root("three"),
+            remote_path: "/".to_string(),
+            space_id: None,
+            size_confirmed: false,
+        });
+        store.add_account(&account).unwrap();
+        assert!(check_typed_folder(&store, &typed, &root("three/inside")).is_err());
     }
 
     #[test]

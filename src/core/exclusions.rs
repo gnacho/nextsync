@@ -249,12 +249,7 @@ mod tests {
         use crate::storage::config::ConfigError;
         let long = format!("a{}", "b".repeat(260));
         let err = validate_pattern(&long).unwrap_err();
-        assert_eq!(
-            err,
-            ConfigError {
-                message: "Pattern is invalid or too long.".into()
-            }
-        );
+        assert_eq!(err, ConfigError::new("Pattern is invalid or too long."));
     }
 
     #[test]
