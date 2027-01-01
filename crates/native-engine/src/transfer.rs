@@ -1008,6 +1008,12 @@ fn tus(
                 continue;
             }
         };
+        // Past the end there is nothing left to send, which would pass for done.
+        if offset > size {
+            return Err(Error::Response(format!(
+                "upload offset {offset} is past the {size} bytes of the file"
+            )));
+        }
         let mut f = std::fs::File::open(local)?;
         if offset > 0 {
             std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(offset))?;

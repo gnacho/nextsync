@@ -164,7 +164,6 @@ struct Listing {
     entries: Vec<RemoteEntry>,
     /// Directories to list next, as path and URL.
     pending: Vec<(String, String)>,
-    complete: bool,
 }
 
 /// Everything the walk has found so far.
@@ -245,7 +244,6 @@ impl Walk {
             Ok(listing) => {
                 found.entries.extend(listing.entries);
                 found.pending.extend(listing.pending);
-                found.complete &= listing.complete;
             }
             // A 403 on one directory is about that directory: it is recorded as
             // unlisted and the run goes on. A 403 on the root is a rejection of
@@ -260,7 +258,11 @@ impl Walk {
             // (transport failure or a reverse-proxy 502..=504) nothing can be
             // listed. End the run with that error so the app classifies it as
             // an unreachable server and shows the folder Offline (#474).
-            Err(e) if prefix.is_empty() && unreachable(&e) => {
+            // Nor can anything be listed below a root that makes no sense.
+            Err(e)
+                if prefix.is_empty()
+                    && (unreachable(&e) || matches!(e, Error::Xml(_) | Error::Response(_))) =>
+            {
                 found.fatal = Some(e);
             }
             Err(e) => {
@@ -1738,7 +1740,6 @@ impl Engine {
         let entries = http.propfind(url, "1")?;
         let mut out = Vec::new();
         let mut queue = Vec::new();
-        let mut complete = true;
         for mut entry in entries {
             let rel = if prefix.is_empty() {
                 entry.path.clone()
@@ -1748,9 +1749,9 @@ impl Engine {
             entry.path = rel.clone();
             if !crate::is_safe_rel(&rel) {
                 // Never let a server-chosen path leave the synced folder.
-                log::warn!("ignoring unsafe remote path: {rel:?}");
-                complete = false;
-                continue;
+                return Err(Error::Response(format!(
+                    "unsafe path in a listing: {rel:?}"
+                )));
             }
             if !accept_remote_entry(&rel, entry.is_dir, &self.cfg) {
                 // Issue #271: the local scan never yields hidden or
@@ -1798,7 +1799,6 @@ impl Engine {
         Ok(Listing {
             entries: out,
             pending: queue,
-            complete,
         })
     }
 }
@@ -1926,7 +1926,10 @@ fn resolve_space(http: &HttpClient, base: &str) -> Result<String> {
     let mut reader = http.get_reader(&url)?;
     let mut body = String::new();
     use std::io::Read;
-    reader.read_to_string(&mut body)?;
+    reader
+        .by_ref()
+        .take(crate::http::MAX_LISTING_BYTES)
+        .read_to_string(&mut body)?;
     let json: serde_json::Value =
         serde_json::from_str(&body).map_err(|e| Error::Config(format!("graph: {e}")))?;
     let drives = json

@@ -1,0 +1,335 @@
+//! What the engine does with listings that are huge (#388) or broken (#389).
+
+mod support;
+
+use native_engine::http::{parse_multistatus, HttpClient, HttpOptions};
+use native_engine::transfer::upload;
+use native_engine::{Engine, EngineConfig, NullSink, Provider, SyncSummary};
+use std::path::Path;
+use support::Server;
+
+const PREFIX: &str = "/remote.php/dav/files/user";
+
+fn config(server: &Server, root: &Path) -> EngineConfig {
+    let mut cfg = EngineConfig::new(
+        Provider::Nextcloud,
+        server.url.clone(),
+        "user",
+        "secret",
+        root,
+        "",
+    );
+    cfg.delete_guard.enabled = false;
+    cfg.max_retries = 0;
+    cfg
+}
+
+fn try_sync(server: &Server, root: &Path) -> native_engine::Result<SyncSummary> {
+    Engine::new(config(server, root)).run(&NullSink, &Default::default())
+}
+
+fn sync(server: &Server, root: &Path) -> SyncSummary {
+    try_sync(server, root).unwrap()
+}
+
+/// `docs/a.txt`, `docs/b.txt` and `other.txt`, synchronized.
+fn synced() -> (Server, tempfile::TempDir) {
+    let server = Server::start();
+    server.mkdir("docs");
+    server.write("docs/a.txt", "a");
+    server.write("docs/b.txt", "b");
+    server.write("other.txt", "other");
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(sync(&server, root.path()).downloaded, 3);
+    (server, root)
+}
+
+fn multistatus(responses: &str) -> String {
+    format!("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">{responses}</d:multistatus>")
+}
+
+/// One entry below the synced root; a name ending in `/` is a folder.
+fn response(name: &str) -> String {
+    let kind = if name.ends_with('/') || name.is_empty() {
+        "<d:resourcetype><d:collection/></d:resourcetype>"
+    } else {
+        "<d:resourcetype/><d:getcontentlength>1</d:getcontentlength>"
+    };
+    format!(
+        "<d:response><d:href>{PREFIX}/{name}</d:href><d:propstat><d:prop><d:getetag>\"x\"</d:getetag>{kind}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+    )
+}
+
+/// `docs` is listed again, answers `response`, and nothing of it is lost here
+/// nor is the run taken for a clean one.
+fn docs_survive(break_it: impl FnOnce(&Server)) {
+    let (server, root) = synced();
+    server.write("docs/new.txt", "new");
+    std::fs::remove_file(root.path().join("other.txt")).unwrap();
+    break_it(&server);
+
+    let summary = sync(&server, root.path());
+    assert_eq!(summary.errors, 1, "{summary:?}");
+    assert_eq!(summary.deleted_local, 0, "{summary:?}");
+    assert_eq!(summary.deleted_remote, 0, "{summary:?}");
+    assert!(root.path().join("docs/a.txt").exists());
+    assert!(root.path().join("docs/b.txt").exists());
+}
+
+// #388
+
+#[test]
+fn a_listing_larger_than_ten_mebibytes_is_synced() {
+    let server = Server::start();
+    server.mkdir("photos");
+    server.write("photos/a.txt", "a");
+    let padding = format!("<!--{}-->", "x".repeat(11 << 20));
+    server.answer(
+        "PROPFIND",
+        "photos",
+        207,
+        multistatus(&format!(
+            "{padding}{}{}",
+            response("photos/"),
+            response("photos/a.txt")
+        )),
+    );
+    let root = tempfile::tempdir().unwrap();
+
+    let summary = sync(&server, root.path());
+    assert_eq!((summary.errors, summary.downloaded), (0, 1), "{summary:?}");
+}
+
+/// A gzip body of one repeated byte, `blocks * 258` bytes once expanded. The
+/// trailer is not right, which only matters to whoever reads to the end.
+fn gzip_bomb(blocks: usize) -> Vec<u8> {
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    let (mut bits, mut count) = (0u32, 0);
+    let mut put = |out: &mut Vec<u8>, value: u32, width: u32| {
+        bits |= value << count;
+        count += width;
+        while count >= 8 {
+            out.push(bits as u8);
+            bits >>= 8;
+            count -= 8;
+        }
+    };
+    // Final block, fixed Huffman codes (written most significant bit first).
+    put(&mut out, 0b011, 3);
+    let reversed = |code: u32, width: u32| code.reverse_bits() >> (32 - width);
+    put(&mut out, reversed(0x30 + u32::from(b' '), 8), 8);
+    for _ in 0..blocks {
+        put(&mut out, reversed(0b1100_0101, 8), 8); // length 258
+        put(&mut out, 0, 5); // distance 1
+    }
+    put(&mut out, 0, 7);
+    put(&mut out, 0, 8);
+    out
+}
+
+#[test]
+fn a_listing_over_the_limit_once_expanded_fails_and_says_why() {
+    let body = gzip_bomb((300 << 20) / 258);
+    let mut raw = format!(
+        "HTTP/1.1 207 Test\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    raw.extend(body);
+    let server = Server::start();
+    server.answer_raw("PROPFIND", "", raw);
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("mine.txt"), "mine").unwrap();
+
+    let error = try_sync(&server, root.path()).unwrap_err().to_string();
+    assert!(error.contains("larger than 256 MiB"), "{error}");
+    assert!(root.path().join("mine.txt").exists());
+    assert!(!server.exists("mine.txt"));
+}
+
+#[test]
+fn a_listing_cut_short_by_the_connection_deletes_nothing() {
+    docs_survive(|server| {
+        let body = multistatus(&(response("docs/") + &response("docs/new.txt")));
+        let mut raw = format!(
+            "HTTP/1.1 207 Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len() + 500
+        )
+        .into_bytes();
+        raw.extend(body.into_bytes());
+        server.answer_raw("PROPFIND", "docs", raw);
+    });
+}
+
+#[test]
+fn a_listing_cut_between_two_entries_deletes_nothing() {
+    docs_survive(|server| {
+        let body = multistatus(&(response("docs/") + &response("docs/new.txt")));
+        let body = body.strip_suffix("</d:multistatus>").unwrap();
+        server.answer("PROPFIND", "docs", 207, body);
+    });
+}
+
+#[test]
+fn a_listing_may_take_longer_than_a_short_request_while_data_moves() {
+    let server = Server::start();
+    server.write("a.txt", "a");
+    server.mkdir("photos");
+    server.write("photos/b.txt", "b");
+    let body = multistatus(&(response("photos/") + &response("photos/b.txt")));
+    server.answer("PROPFIND", "photos", 207, body);
+    server.trickle(std::time::Duration::from_millis(400));
+    let root = tempfile::tempdir().unwrap();
+    let mut cfg = config(&server, root.path());
+    cfg.timeout = std::time::Duration::from_secs(1);
+
+    let summary = Engine::new(cfg)
+        .run(&NullSink, &Default::default())
+        .unwrap();
+    assert_eq!((summary.errors, summary.downloaded), (0, 2), "{summary:?}");
+}
+
+// #389
+
+#[test]
+fn a_percent_sign_before_a_multibyte_character_is_kept_as_text() {
+    for name in ["%aé", "%é", "%+1", "a%", "%a"] {
+        let entries = parse_multistatus(
+            &multistatus(&response(name)),
+            &format!("http://cloud.example.com{PREFIX}"),
+        )
+        .unwrap();
+        assert_eq!(entries[0].path, name);
+    }
+}
+
+#[test]
+fn deeply_nested_xml_is_an_error_and_not_a_stack_overflow() {
+    let nested = format!("{}{}", "<a>".repeat(50_000), "</a>".repeat(50_000));
+    let xml = multistatus(&nested);
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || parse_multistatus(&xml, "").unwrap_err())
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn markup_inside_comments_and_attributes_does_not_count_as_depth() {
+    let noise = format!(
+        "<!--{0}--><x a=\"/>\" b='>'><![CDATA[{0}]]></x>{1}",
+        "<a>".repeat(200),
+        "<b/>".repeat(200)
+    );
+    let xml = multistatus(&(noise + &response("a.txt")));
+    let url = format!("http://cloud.example.com{PREFIX}");
+    assert_eq!(parse_multistatus(&xml, &url).unwrap().len(), 1);
+}
+
+#[test]
+fn an_absurd_date_is_unknown_and_not_an_overflow() {
+    for date in [
+        "Sun, 06 Nov 9223372036854775807 08:49:37 GMT",
+        "Sun, 9223372036854775807 Nov 1994 08:49:37 GMT",
+        "Sun, 06 Nov 1994 9223372036854775807:49:37 GMT",
+        "Sun, 06 Nov 1994 08:9223372036854775807:37 GMT",
+        "Sun, 06 Nov 1994 08:49:9223372036854775807 GMT",
+        "Sun, 06 Nov -9223372036854775808 08:49:37 GMT",
+    ] {
+        assert_eq!(native_engine::http::parse_http_date(date), None, "{date}");
+    }
+}
+
+#[test]
+fn a_page_that_is_not_a_listing_deletes_nothing() {
+    // A single file asked about, where there is no folder to compare with.
+    assert!(parse_multistatus("<html/>", "").is_err());
+    for status in [200, 207] {
+        docs_survive(|server| {
+            server.answer(
+                "PROPFIND",
+                "docs",
+                status,
+                "<html><body>Back soon</body></html>",
+            );
+        });
+    }
+}
+
+#[test]
+fn an_entry_without_an_href_deletes_nothing() {
+    docs_survive(|server| {
+        let nameless = response("docs/a.txt").replace("d:href", "d:other");
+        let body = multistatus(&(response("docs/") + &nameless + &response("docs/b.txt")));
+        server.answer("PROPFIND", "docs", 207, body);
+    });
+}
+
+#[test]
+fn entries_of_another_folder_delete_nothing() {
+    docs_survive(|server| {
+        let body = multistatus(&response("docs/a.txt")).replace(PREFIX, "/elsewhere");
+        server.answer("PROPFIND", "docs", 207, body);
+    });
+}
+
+#[test]
+fn a_name_that_leaves_the_folder_fails_the_listing() {
+    docs_survive(|server| {
+        let body = multistatus(&(response("docs/") + &response("docs/%2e%2e")));
+        server.answer("PROPFIND", "docs", 207, body);
+    });
+}
+
+#[test]
+fn a_broken_listing_of_the_whole_folder_ends_the_run_with_the_reason() {
+    let (server, root) = synced();
+    server.write("new.txt", "new");
+    server.answer("PROPFIND", "", 207, "<d:multistatus xmlns:d=\"DAV:\">");
+
+    let error = try_sync(&server, root.path()).unwrap_err().to_string();
+    assert!(error.contains("invalid xml"), "{error}");
+    assert!(root.path().join("docs/a.txt").exists());
+}
+
+#[test]
+fn an_upload_offset_past_the_end_of_the_file_is_not_a_finished_upload() {
+    let server = Server::start();
+    let created = "HTTP/1.1 201 Test\r\nLocation: /remote.php/dav/files/user/up\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    server.answer_raw("POST", "", created.into());
+    let offset =
+        "HTTP/1.1 200 Test\r\nUpload-Offset: 999\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    server.answer_raw("HEAD", "up", offset.into());
+    let root = tempfile::tempdir().unwrap();
+    let local = root.path().join("a.txt");
+    std::fs::write(&local, "abc").unwrap();
+    let http = HttpClient::new(&HttpOptions {
+        base_url: server.url.clone(),
+        username: "user".into(),
+        password: "secret".into(),
+        trust_invalid_certificates: false,
+        proxy: None,
+        timeout: std::time::Duration::from_secs(5),
+    })
+    .unwrap();
+    let space = format!("{}{PREFIX}", server.url);
+
+    let result = upload(
+        &http,
+        &local,
+        &format!("{space}/a.txt"),
+        Provider::OpenCloud,
+        &space,
+        &space,
+        0,
+        None,
+        0,
+        0,
+        &Default::default(),
+        &NullSink,
+        "a.txt",
+    );
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("past the 3 bytes"), "{error}");
+}

@@ -373,6 +373,20 @@ mod tests {
     use crate::storage::config::{AccountConfig, FolderConfig, NetworkConfig};
     use native_engine::Engine;
 
+    #[test]
+    fn a_listing_over_ten_mebibytes_gives_the_folder_size() {
+        let server = webdav::Server::start();
+        let body = format!(
+            "<d:multistatus xmlns:d=\"DAV:\"><!--{}--><d:response><d:href>/a</d:href><d:propstat><d:prop><d:getcontentlength>7</d:getcontentlength></d:prop></d:propstat></d:response></d:multistatus>",
+            "x".repeat(11 << 20)
+        );
+        server.answer("PROPFIND", "", 207, body);
+
+        let size =
+            crate::nextcloud::api::NextcloudApi::new().remote_size(&server.url, "user", "x", "");
+        assert_eq!(size, Ok(Some(7)));
+    }
+
     fn account(provider: crate::nextcloud::provider::Provider, url: &str) -> AccountConfig {
         let sync = crate::storage::config::SyncConfig {
             max_sync_retries: 7,
