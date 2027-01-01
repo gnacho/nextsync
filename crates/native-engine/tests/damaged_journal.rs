@@ -730,6 +730,9 @@ fn a_rebuild_without_room_changes_nothing() {
         .args(["--exact", "--ignored", "--nocapture"])
         .arg("open_the_journal_given")
         .env("DAMAGED_JOURNAL", &journal)
+        // Under coverage the child would write its profile within the same
+        // limit, and a cut profile makes the whole coverage report fail.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
         .output()
         .unwrap();
 
