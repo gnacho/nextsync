@@ -47,7 +47,7 @@ use tungstenite::stream::MaybeTlsStream;
 use crate::nextcloud::provider::Provider;
 use crate::nextcloud::push_protocol::{
     basic_authorization, header_values, parse_http_head, parse_push_capability, parse_url,
-    validate_push_transport, verify_websocket_handshake, HttpHead, PushEndpoints,
+    validate_push_transport, verify_websocket_handshake, HttpHead, PushEndpoints, UrlParts,
 };
 use crate::nextcloud::sse_protocol::{
     is_remote_change_event, parse_sse_capability, sse_subscribe_url, take_sse_frames,
@@ -930,7 +930,7 @@ fn open_websocket(
     let parts = parse_url(url)?;
     let mut stream = connect_stream(&parts, tls, stop)?;
     let key = generate_websocket_key();
-    let request = build_handshake_request(&parts.path, &parts.host, parts.port, &key);
+    let request = build_handshake_request(&parts, &key);
     write_stream(&mut stream, request.as_bytes())?;
     let (head, tail) = read_until_headers_done(&mut stream, stop)?;
     let head = parse_http_head(&head)?;
@@ -1050,9 +1050,7 @@ fn sse_worker_main(inputs: SseWorkerInputs) {
     };
     let request = build_http_request(
         "GET",
-        &parts.path,
-        &parts.host,
-        parts.port,
+        &parts,
         &[
             ("Accept", "text/event-stream"),
             // Without it an intermediate cache may buffer the whole response,
@@ -1232,7 +1230,7 @@ fn json_token(data: &Value) -> Option<String> {
 
 /// Open a TCP (and TLS when `wss`) connection to the URL authority.
 fn connect_stream(
-    parts: &crate::nextcloud::push_protocol::UrlParts,
+    parts: &UrlParts,
     tls: &Arc<ClientConfig>,
     stop: &AtomicBool,
 ) -> Result<PushStream, String> {
@@ -1296,7 +1294,7 @@ fn http_request(
 ) -> Result<HttpResponse, String> {
     let parts = parse_url(url)?;
     let mut stream = connect_stream(&parts, tls, stop)?;
-    let request = build_http_request(method, &parts.path, &parts.host, parts.port, headers);
+    let request = build_http_request(method, &parts, headers);
     write_stream(&mut stream, request.as_bytes())?;
     let (head, mut body) = read_until_headers_done(&mut stream, stop)?;
     let head = parse_http_head(&head)?;
@@ -1494,7 +1492,7 @@ fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Build the WebSocket upgrade request (RFC 6455 client opening handshake).
-fn build_handshake_request(path: &str, host: &str, port: u16, key: &str) -> String {
+fn build_handshake_request(parts: &UrlParts, key: &str) -> String {
     format!(
         "GET {path} HTTP/1.1\r\n\
          Host: {authority}\r\n\
@@ -1503,21 +1501,17 @@ fn build_handshake_request(path: &str, host: &str, port: u16, key: &str) -> Stri
          Sec-WebSocket-Version: 13\r\n\
          Sec-WebSocket-Key: {key}\r\n\
          \r\n",
-        authority = host_authority(host, port),
+        path = parts.path,
+        authority = host_authority(parts),
     )
 }
 
 /// Build a plain HTTP/1.1 request (used for capabilities and pre-auth).
-fn build_http_request(
-    method: &str,
-    path: &str,
-    host: &str,
-    port: u16,
-    headers: &[(&str, &str)],
-) -> String {
+fn build_http_request(method: &str, parts: &UrlParts, headers: &[(&str, &str)]) -> String {
     let mut request = format!(
         "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n",
-        authority = host_authority(host, port),
+        path = parts.path,
+        authority = host_authority(parts),
     );
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
@@ -1526,13 +1520,22 @@ fn build_http_request(
     request
 }
 
-/// The `Host` header value: the port is included only when non-default.
-fn host_authority(host: &str, port: u16) -> String {
-    let default = matches!(port, 80 | 443);
-    if default {
-        host.to_string()
+/// The `Host` header value: an IPv6 literal goes in brackets, and the port is
+/// included unless it is the default one of the scheme.
+fn host_authority(parts: &UrlParts) -> String {
+    let host = if parts.host.contains(':') {
+        format!("[{}]", parts.host)
     } else {
-        format!("{host}:{port}")
+        parts.host.clone()
+    };
+    let default = match parts.scheme.as_str() {
+        "https" | "wss" => 443,
+        _ => 80,
+    };
+    if parts.port == default {
+        host
+    } else {
+        format!("{host}:{}", parts.port)
     }
 }
 
@@ -2825,6 +2828,41 @@ mod tests {
                 client.disconnect(false);
             })
             .expect("the test main context is available");
+    }
+
+    #[test]
+    fn an_ipv6_server_keeps_its_brackets() {
+        let base = "https://[2001:db8::1]:8443";
+        let sse = parse_url(&sse_subscribe_url(base)).expect("a valid URL");
+        assert_eq!((sse.host.as_str(), sse.port), ("2001:db8::1", 8443));
+        assert!(build_http_request("GET", &sse, &[]).contains("Host: [2001:db8::1]:8443\r\n"));
+
+        let websocket = "wss://[2001:db8::1]:8443/push/ws";
+        assert_eq!(validate_push_transport(base, websocket), Ok(()));
+        let parts = parse_url(websocket).expect("a valid URL");
+        let request = build_handshake_request(&parts, "key");
+        assert!(
+            request.starts_with("GET /push/ws HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(
+            request.contains("Host: [2001:db8::1]:8443\r\n"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn the_host_header_omits_only_the_port_of_its_scheme() {
+        for (url, host) in [
+            ("https://cloud.example.com", "cloud.example.com"),
+            ("wss://cloud.example.com:443/ws", "cloud.example.com"),
+            ("https://cloud.example.com:80", "cloud.example.com:80"),
+            ("http://cloud.example.com:443", "cloud.example.com:443"),
+            ("http://[::1]", "[::1]"),
+        ] {
+            let parts = parse_url(url).expect("a valid URL");
+            assert_eq!(host_authority(&parts), host, "{url}");
+        }
     }
 
     #[test]
