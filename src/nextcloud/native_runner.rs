@@ -20,11 +20,10 @@ use std::sync::Arc;
 /// Whether a progress action writes (or removes) a local file, so the engine's
 /// own feedback must be ignored by the scheduler (issue #374). Uploads only
 /// read the local file and `checking` only walks the tree, so neither counts.
+/// Nor does `move`, a rename on the server of a file that already has the new
+/// name here (issue #421): an edit saved there is the user's.
 fn writes_locally(action: &str) -> bool {
-    matches!(
-        action,
-        "download" | "delete" | "mkdir" | "conflict" | "move"
-    )
+    matches!(action, "download" | "delete" | "mkdir" | "conflict")
 }
 
 /// Counts the deletions the run applied locally. A failed run returns no
@@ -624,10 +623,12 @@ mod tests {
         sink.event(Progress::new("download", "docs/report.txt"));
         sink.event(Progress::new("delete", "docs/old.txt"));
         sink.event(Progress::new("upload", "docs/new.txt"));
+        sink.event(Progress::new("move", "docs/renamed.txt"));
         sink.event(Progress::new("checking", "docs/whatever.txt"));
         assert!(writes.contains(std::path::Path::new("/home/u/Fotos/docs/report.txt")));
         assert!(writes.contains(std::path::Path::new("/home/u/Fotos/docs/old.txt")));
         assert!(!writes.contains(std::path::Path::new("/home/u/Fotos/docs/new.txt")));
+        assert!(!writes.contains(std::path::Path::new("/home/u/Fotos/docs/renamed.txt")));
         assert!(!writes.contains(std::path::Path::new("/home/u/Fotos/docs/whatever.txt")));
     }
 
