@@ -1013,3 +1013,33 @@ fn a_cut_download_does_not_keep_a_deleted_folder() {
     assert_eq!(read(root, "other/mine.part").as_deref(), Some("mine"));
     assert!(!server.exists("docs") && !server.exists("other"));
 }
+
+/// #387: the local scan stopped at 64 levels while the server listing did not,
+/// so the next run deleted from the server whatever was below.
+#[test]
+fn a_very_deep_tree_is_never_deleted_from_the_server() {
+    let server = Server::start();
+    let mut dir = String::from("d");
+    server.mkdir(&dir);
+    for _ in 1..70 {
+        dir.push_str("/d");
+        server.mkdir(&dir);
+    }
+    let file = format!("{dir}/a.txt");
+    server.write(&file, "deep");
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+
+    assert_eq!(sync(&server, root).downloaded, 1);
+    assert_eq!(counts(&sync(&server, root)), (0, 0, 0, 0));
+    assert_eq!(server.read(&file).as_deref(), Some("deep"));
+
+    // That deep, local changes travel like anywhere else.
+    write_local(root, &file, "edited here");
+    write_local(root, &format!("{dir}/new.txt"), "new");
+    assert_eq!(counts(&sync(&server, root)), (2, 0, 0, 0));
+    assert_eq!(server.read(&file).as_deref(), Some("edited here"));
+    std::fs::remove_file(root.join(&file)).unwrap();
+    assert_eq!(counts(&sync(&server, root)), (0, 0, 1, 0));
+    assert!(!server.exists(&file) && server.exists(&dir));
+}

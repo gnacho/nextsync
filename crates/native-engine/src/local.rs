@@ -1,9 +1,9 @@
 //! Local filesystem scan.
 
 use crate::{EngineConfig, Error, Result};
+use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-
-const MAX_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalEntry {
@@ -15,33 +15,34 @@ pub struct LocalEntry {
 }
 
 pub fn scan_local(root: &Path, cfg: &EngineConfig) -> Result<Vec<LocalEntry>> {
-    let db_name = cfg.db_path();
-    let mut out = Vec::new();
-    walk(root, root, cfg, &mut out, 0, &db_name)?;
-    out.sort_by(|a, b| a.rel.cmp(&b.rel));
-    Ok(out)
+    scan(root, cfg, |_| {})
 }
 
-fn walk(
-    root: &Path,
-    dir: &Path,
-    cfg: &EngineConfig,
-    out: &mut Vec<LocalEntry>,
-    depth: usize,
-    db_path: &Path,
-) -> Result<()> {
-    if depth > MAX_DEPTH {
-        return Ok(());
-    }
-    let rd = match std::fs::read_dir(dir) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+/// The scan behind [`scan_local`]. `seen` gets each entry as soon as it is
+/// noted, so that the tests can change the tree at that very moment.
+///
+/// Whatever the scan leaves out looks like a deletion and would be deleted
+/// from the server. So there is no depth limit (#387), and a folder that is
+/// moved while it is being read is an error instead of an empty folder.
+/// Symlinks are not followed, so the walk always ends.
+fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<Vec<LocalEntry>> {
+    let db_path = cfg.db_path();
+    let mut out = Vec::new();
+    let names = match std::fs::read_dir(root) {
+        Ok(rd) => names_in(rd)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
         Err(e) => return Err(Error::Io(e)),
     };
-    for entry in rd {
-        let entry = entry?;
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
+    // The folders from the root to the current one, with the names still to
+    // visit. They hold no open directory, however deep the tree is.
+    let mut open = vec![(root.to_path_buf(), names)];
+    while let Some((dir, names)) = open.last_mut() {
+        let Some(name) = names.next() else {
+            open.pop();
+            continue;
+        };
+        let path = dir.join(&name);
+        let name = name.to_string_lossy().to_string();
         let meta = std::fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
             continue;
@@ -74,16 +75,30 @@ fn walk(
             mtime,
             inode: inode_of(&meta),
         });
+        seen(&rel);
         if is_dir {
-            walk(root, &path, cfg, out, depth + 1, db_path)?;
+            let names = names_in(std::fs::read_dir(&path)?)?;
+            // Another folder may have taken the name since it was noted.
+            let now = std::fs::symlink_metadata(&path)?;
+            if (now.dev(), now.ino()) != (meta.dev(), meta.ino()) {
+                return Err(Error::Io(std::io::Error::other(format!(
+                    "{rel} was replaced during the scan"
+                ))));
+            }
+            open.push((path, names));
         }
     }
-    Ok(())
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Ok(out)
+}
+
+fn names_in(dir: std::fs::ReadDir) -> std::io::Result<std::vec::IntoIter<OsString>> {
+    let names: std::io::Result<Vec<_>> = dir.map(|entry| Ok(entry?.file_name())).collect();
+    Ok(names?.into_iter())
 }
 
 #[cfg(unix)]
 fn inode_of(meta: &std::fs::Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
     meta.ino()
 }
 
@@ -202,6 +217,73 @@ mod tests {
         std::os::unix::fs::symlink(dir.path(), dir.path().join("loop")).unwrap();
         let found = scan_local(dir.path(), &cfg(dir.path())).unwrap();
         assert!(!found.iter().any(|e| e.rel == "loop"));
+    }
+
+    /// Folders `a` and `b` with two files each, `victim` moved out of the root
+    /// when the scan notes `moment` and, with `replace`, an empty one in its
+    /// place. Returns the scan and the inode `victim` had.
+    fn scan_moving(
+        root: &Path,
+        victim: &str,
+        moment: &str,
+        replace: bool,
+    ) -> (Result<Vec<LocalEntry>>, u64) {
+        for rel in ["a/1", "a/2", "b/1", "b/2"] {
+            touch(&root.join(rel), "x");
+        }
+        let elsewhere = tempfile::tempdir().unwrap();
+        let from = root.join(victim);
+        let inode = std::fs::metadata(&from).unwrap().ino();
+        let found = scan(root, &cfg(root), |rel| {
+            if rel == moment {
+                std::fs::rename(&from, elsewhere.path().join("moved")).unwrap();
+                if replace {
+                    std::fs::create_dir(&from).unwrap();
+                }
+            }
+        });
+        (found, inode)
+    }
+
+    /// The folder would look empty, and its files deleted.
+    #[test]
+    fn a_folder_moved_before_it_is_read_fails_the_scan() {
+        for victim in ["a", "b"] {
+            for replace in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let (found, _) = scan_moving(dir.path(), victim, victim, replace);
+                assert!(matches!(found, Err(Error::Io(_))), "{victim} {replace}");
+                // Nothing of that failure stays for the next run.
+                let again = scan_local(dir.path(), &cfg(dir.path())).unwrap();
+                assert_eq!(again.iter().any(|e| e.rel == victim), replace);
+            }
+        }
+    }
+
+    /// Whenever a folder is moved, the scan has all of its files or fails.
+    #[test]
+    fn a_folder_is_never_listed_without_its_files() {
+        for victim in ["a", "b"] {
+            for moment in ["a", "a/1", "a/2", "b", "b/1", "b/2"] {
+                for replace in [false, true] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let (found, inode) = scan_moving(dir.path(), victim, moment, replace);
+                    let Ok(found) = found else { continue };
+                    if found.iter().any(|e| e.rel == victim && e.inode == inode) {
+                        let inside = format!("{victim}/");
+                        let files = found.iter().filter(|e| e.rel.starts_with(&inside));
+                        assert_eq!(files.count(), 2, "{victim} {moment} {replace}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_root_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("gone");
+        assert!(scan_local(&root, &cfg(&root)).unwrap().is_empty());
     }
 
     #[test]
