@@ -21,6 +21,14 @@ const CHECKED: &str = "checked";
 /// Holds what to tell the user, and nothing once that was said.
 const REBUILT: &str = "rebuilt";
 
+/// Suffix of the file next to the journal that names the remote folder of the
+/// last finished run (#485).
+const SYNCED: &str = ".synced";
+
+/// What to tell the user about a journal that lost everything.
+const EMPTY: &str = "the synchronization history was empty and has been started again. \
+                     Files deleted recently may come back";
+
 /// Every open pays for `quick_check`, which finds an index with missing or
 /// extra rows. `integrity_check` also compares their contents but takes ten
 /// times longer, a second for 100,000 rows, so a run does it once a day.
@@ -71,6 +79,9 @@ impl StateDb {
 
     /// As [`Self::open`], but what a damaged journal still holds goes to memory.
     fn open_for_dry_run(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Self::prepare(Connection::open_in_memory()?);
+        }
         let conn = connect(path)?;
         if damage(&conn, false)?.is_none() {
             return Self::prepare(conn);
@@ -90,8 +101,16 @@ impl StateDb {
     /// sets them aside when a folder is added, so the ones that get here belong
     /// to a folder that was already configured, and are adopted.
     ///
+    /// A journal with nothing in it, of a folder that has finished a run with
+    /// this remote, lost its history: it starts again as a rebuilt one (#485).
+    ///
     /// A dry run changes nothing: it plans against an empty journal instead.
     pub fn open_for(path: &Path, identity: &str, dry_run: bool) -> Result<Self> {
+        let mark = with_suffix(path, SYNCED);
+        if !dry_run && !path.exists() {
+            // Whoever removed the journal wants to start over.
+            remove_if_present(&mark)?;
+        }
         let db = if dry_run {
             Self::open_for_dry_run(path)?
         } else {
@@ -101,8 +120,21 @@ impl StateDb {
             Some(stored) if stored == identity => return Ok(db),
             Some(_) => {}
             None => {
-                if !dry_run {
-                    db.set_meta(IDENTITY, identity)?;
+                let lost = db.count()? == 0
+                    && std::fs::read_to_string(&mark).is_ok_and(|synced| synced == identity);
+                let db = match (lost, dry_run) {
+                    (false, true) => return Ok(db),
+                    (true, true) => Self::prepare(Connection::open_in_memory()?)?,
+                    (_, false) => db,
+                };
+                let tx = db.conn.unchecked_transaction()?;
+                if lost {
+                    db.set_meta(REBUILT, EMPTY)?;
+                }
+                db.set_meta(IDENTITY, identity)?;
+                tx.commit()?;
+                if lost {
+                    eprintln!("{} was empty: starting again", path.display());
                 }
                 return Ok(db);
             }
@@ -116,9 +148,26 @@ impl StateDb {
             "{} belongs to another remote folder: set aside, starting with a first sync",
             path.display()
         );
-        let db = Self::open(path)?;
-        db.set_meta(IDENTITY, identity)?;
-        Ok(db)
+        Self::open_for(path, identity, dry_run)
+    }
+
+    /// Leave a mark next to the journal that this folder has finished a run, so
+    /// that an empty journal is not taken for a first sync later (#485). It is
+    /// a file of its own, safely on disk and not written again, so what empties
+    /// the journal does not reach it. It moves along with the folder.
+    pub fn mark_synced(path: &Path, identity: &str) -> Result<()> {
+        let mark = with_suffix(path, SYNCED);
+        if std::fs::read_to_string(&mark).is_ok_and(|synced| synced == identity) {
+            return Ok(());
+        }
+        let fresh = with_suffix(&mark, ".new");
+        remove_if_present(&fresh)?;
+        create_like(&fresh, path)?;
+        std::fs::write(&fresh, identity)?;
+        std::fs::File::open(&fresh)?.sync_all()?;
+        std::fs::rename(&fresh, &mark)?;
+        sync_parent(&mark);
+        Ok(())
     }
 
     fn prepare(conn: Connection) -> Result<Self> {
@@ -553,11 +602,16 @@ fn rebuild(path: &Path, full: bool) -> Result<()> {
         let _ = remove_database(&fresh);
         return Err(e);
     }
+    sync_parent(path);
+    eprintln!("{} was damaged ({problem}): rebuilt", path.display());
+    Ok(())
+}
+
+/// Put a rename to `path` safely on disk.
+fn sync_parent(path: &Path) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
     }
-    eprintln!("{} was damaged ({problem}): rebuilt", path.display());
-    Ok(())
 }
 
 /// An empty file with the permissions of `original`, never wider.
@@ -1031,6 +1085,38 @@ mod tests {
         let kept = StateDb::open(&previous).unwrap();
         assert_eq!(kept.get_meta(IDENTITY).unwrap().as_deref(), Some("two"));
         assert_eq!(kept.count().unwrap(), 1);
+    }
+
+    /// Issue #485: only the mark of this remote, and only while nobody removed
+    /// the journal, tells that an empty one lost its history.
+    #[test]
+    fn an_empty_journal_counts_as_lost_only_with_its_own_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let mark = with_suffix(&path, SYNCED);
+        let recovering = |identity: &str| {
+            let db = StateDb::open_for(&path, identity, false).unwrap();
+            db.recovering().unwrap()
+        };
+        assert!(!recovering("one"));
+        StateDb::mark_synced(&path, "one").unwrap();
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), "one");
+        assert!(!recovering("one"), "it has its identity");
+
+        std::fs::write(&path, "").unwrap();
+        assert!(!recovering("two"));
+        std::fs::write(&path, "").unwrap();
+        assert!(recovering("one"));
+        assert!(recovering("one"), "until a run finishes");
+
+        // Opened by the app before the engine sees it: tables, but no rows.
+        std::fs::write(&path, "").unwrap();
+        drop(StateDb::open_unchecked(&path).unwrap());
+        assert!(recovering("one"));
+
+        assert!(set_aside(&path).unwrap());
+        assert!(!recovering("one"));
+        assert!(!mark.exists());
     }
 
     #[test]

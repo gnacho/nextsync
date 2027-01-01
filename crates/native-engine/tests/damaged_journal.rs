@@ -275,12 +275,13 @@ fn an_index_that_does_not_match_is_rebuilt_without_repeating_work() {
     assert_eq!(summary.journal_rebuilt, None);
     repeat(&journal, 0..1);
     assert!(synced.sync().journal_rebuilt.is_some());
-    let beside: Vec<_> = std::fs::read_dir(journal.parent().unwrap())
+    let mut beside: Vec<_> = std::fs::read_dir(journal.parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| !name.ends_with("-wal") && !name.ends_with("-shm"))
         .collect();
-    assert_eq!(beside.len(), 2, "{beside:?}");
+    beside.sort();
+    assert_eq!(beside, ["state.db", "state.db.damaged", "state.db.synced"]);
 }
 
 #[test]
@@ -662,6 +663,97 @@ fn a_journal_that_lost_its_identity_stops_the_run() {
     wreck(&synced.journal(), "meta", true);
     synced.run().unwrap_err();
     assert!(matches!(synced.assert_stops(), Error::Journal(_)));
+}
+
+/// What a power cut may leave of a journal (#485).
+fn empty(synced: &Synced) {
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(synced.beside(suffix));
+    }
+    std::fs::write(synced.journal(), "").unwrap();
+}
+
+#[test]
+fn an_empty_journal_of_a_synced_folder_is_told_and_loses_nothing() {
+    let synced = Synced::new();
+    empty(&synced);
+    std::fs::remove_file(synced.local(0)).unwrap();
+    std::fs::write(synced.local(1), "edited here").unwrap();
+    filetime::set_file_mtime(synced.local(1), filetime::FileTime::from_unix_time(1, 0)).unwrap();
+    synced.server.write(&path_on_server(1), "edited there");
+
+    let summary = synced.run_newest(|_| {}).unwrap();
+
+    let note = summary.journal_rebuilt.clone().unwrap();
+    assert!(note.contains("was empty"), "{note}");
+    assert!(note.ends_with("Files deleted recently may come back"));
+    assert_eq!((summary.deleted_local, summary.deleted_remote), (0, 0));
+    assert!(synced.local(0).is_file());
+    assert!(synced.holds("edited here") && synced.holds("edited there"));
+
+    // It is told once, and from then on the history counts again.
+    for _ in 0..2 {
+        assert_eq!(synced.sync().journal_rebuilt, None);
+    }
+    std::fs::remove_file(synced.local(2)).unwrap();
+    assert_eq!(moved(&synced.sync()), [0, 0, 0, 1, 0, 0]);
+}
+
+/// Neither a run that stops halfway nor a dry run uses up the warning, nor the
+/// care that goes with it.
+#[test]
+fn an_empty_journal_is_told_by_the_run_that_finishes() {
+    let synced = Synced::new();
+    empty(&synced);
+    let mut cfg = synced.config();
+    cfg.dry_run = true;
+    Engine::new(cfg)
+        .run(&NullSink, &CancelToken::new())
+        .unwrap();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let stopped = Engine::new(synced.config()).run(&NullSink, &cancel);
+    assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
+    assert!(synced.journal().metadata().unwrap().len() > 0);
+
+    assert!(synced.sync().journal_rebuilt.is_some());
+}
+
+#[test]
+fn an_empty_journal_of_an_interrupted_first_sync_is_not_told() {
+    let server = Server::start();
+    server.mkdir("docs");
+    server.mkdir("docs/sub");
+    server.write(&path_on_server(0), "one");
+    let synced = Synced {
+        server,
+        root: tempfile::tempdir().unwrap(),
+    };
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    Engine::new(synced.config())
+        .run(&NullSink, &cancel)
+        .unwrap_err();
+    assert!(synced.journal().is_file());
+    empty(&synced);
+
+    let summary = synced.sync();
+
+    assert_eq!(summary.journal_rebuilt, None);
+    assert_eq!(summary.downloaded, 1);
+}
+
+/// Removing the journal is how a folder starts over, in the app too.
+#[test]
+fn a_journal_that_was_removed_is_a_first_sync() {
+    let synced = Synced::new();
+    std::fs::remove_file(synced.journal()).unwrap();
+    let mut cfg = synced.config();
+    cfg.dry_run = true;
+    Engine::new(cfg)
+        .run(&NullSink, &CancelToken::new())
+        .unwrap();
+    assert_eq!(synced.sync().journal_rebuilt, None);
 }
 
 #[test]

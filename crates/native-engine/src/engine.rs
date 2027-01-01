@@ -889,6 +889,10 @@ impl Engine {
             ExitState::Success
         };
         db.set_meta("last_sync", &crate::http::now_epoch().to_string())?;
+        // Without the mark only a warning is lost.
+        if let Err(e) = StateDb::mark_synced(&self.cfg.db_path(), &identity) {
+            eprintln!("the folder could not be marked as synchronized: {e}");
+        }
         let reconciled = complete && summary.errors == 0 && !summary.another_sync_needed;
         summary.journal_rebuilt = db.take_rebuilt(reconciled)?;
         let _ = total_actions;
