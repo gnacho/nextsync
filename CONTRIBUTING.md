@@ -35,6 +35,10 @@ To do the same without windows on your desktop (needs Xvfb):
 NEXTSYNC_TEST_REQUIRE_DISPLAY=1 GDK_BACKEND=x11 dbus-run-session -- xvfb-run -a cargo test
 ```
 
+CI runs the tests as an unprivileged user. Root ignores permission bits, so a
+test that forces an error with `chmod` only means something when it does not run
+as root.
+
 The keyring tests are ignored by default. They write to whatever Secret Service
 answers on the session bus, so run them only in a disposable user account, VM or
 container:

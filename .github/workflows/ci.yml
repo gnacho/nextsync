@@ -36,11 +36,21 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      # Root ignores permission bits, so a test that relies on them proves
+      # nothing. Root also has to create the X socket folder for Xvfb, and
+      # runuser changes HOME, where rustup looks for its toolchains.
+      - name: Unprivileged test user
+        run: |
+          useradd --create-home tester
+          chown -R tester: "$GITHUB_WORKSPACE" "${CARGO_HOME:-$HOME/.cargo}"
+          install -d -m 1777 /tmp/.X11-unix
+          echo "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" >> "$GITHUB_ENV"
+
       - name: Test
         env:
           NEXTSYNC_TEST_REQUIRE_DISPLAY: 1
           GDK_BACKEND: x11
-        run: dbus-run-session -- xvfb-run -a cargo test
+        run: runuser -u tester -- dbus-run-session -- xvfb-run -a cargo test
 
       - name: i18n catalog parity
         run: |
@@ -78,12 +88,22 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # Root ignores permission bits, so a test that relies on them proves
+      # nothing. Root also has to create the X socket folder for Xvfb, and
+      # runuser changes HOME, where rustup looks for its toolchains.
+      - name: Unprivileged test user
+        run: |
+          useradd --create-home tester
+          chown -R tester: "$GITHUB_WORKSPACE" "${CARGO_HOME:-$HOME/.cargo}"
+          install -d -m 1777 /tmp/.X11-unix
+          echo "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" >> "$GITHUB_ENV"
+
       - name: Generate coverage
         env:
           NEXTSYNC_TEST_REQUIRE_DISPLAY: 1
           GDK_BACKEND: x11
         run: |
-          dbus-run-session -- xvfb-run -a \
+          runuser -u tester -- dbus-run-session -- xvfb-run -a \
             cargo llvm-cov --lcov --output-path lcov.info
 
       - name: Upload coverage artifact
