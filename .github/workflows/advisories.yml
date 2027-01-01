@@ -1,0 +1,28 @@
+name: Advisories
+
+# Not part of CI on purpose: an advisory published today would turn unrelated
+# pull requests red. Only pull requests that change the dependencies run it.
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - Cargo.lock
+      - .github/workflows/advisories.yml
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: cargo-deny
+
+      - name: Check Cargo.lock against the advisory database
+        run: cargo deny --locked check advisories

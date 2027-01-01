@@ -20,6 +20,20 @@ cargo test
 
 All three run in CI; a red gate is not merged.
 
+Run `cargo test` from inside the repository. `.cargo/config.toml` starts every
+test binary through `tools/test-sandbox.sh`, which gives it a temporary HOME
+and no session bus, so tests cannot touch your settings, state, trash or
+keyring. A `runner` set for your target triple in your own cargo configuration
+takes precedence and would bypass it.
+
+The keyring tests are ignored by default. They write to whatever Secret Service
+answers on the session bus, so run them only in a disposable user account, VM or
+container:
+
+```bash
+NEXTSYNC_TEST_KEYRING=1 cargo test --lib credentials -- --ignored
+```
+
 ## Commits and Pull Requests
 
 - Conventional commits (`feat:`, `fix:`, `refactor:`...), one logical change

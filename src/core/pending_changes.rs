@@ -266,6 +266,10 @@ mod tests {
 
     #[test]
     fn pending_for_folder_reads_the_folder_manifest() {
+        let _env = crate::util::test_env::lock();
+        let state = tempdir().expect("state dir");
+        let previous = std::env::var_os("XDG_STATE_HOME");
+        std::env::set_var("XDG_STATE_HOME", state.path());
         let dir = tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), "x").expect("write");
         std::fs::write(dir.path().join("b.txt"), "x").expect("write");
@@ -318,5 +322,10 @@ mod tests {
         assert!(had_journal);
         assert_eq!(changes.created, ["b.txt", "c.txt"]);
         assert_eq!(changes.deleted, ["a.txt"]);
+
+        match previous {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
     }
 }

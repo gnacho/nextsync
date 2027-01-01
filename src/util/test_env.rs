@@ -18,3 +18,13 @@ pub fn lock() -> MutexGuard<'static, ()> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
+
+/// Fails when the tests run outside `tools/test-sandbox.sh`, for example when
+/// cargo is started from another directory and never reads `.cargo/config.toml`.
+#[test]
+fn tests_run_inside_the_sandbox() {
+    assert!(
+        std::env::var_os("NEXTSYNC_TEST_SANDBOX").is_some(),
+        "run the tests with cargo from inside the repository, see CONTRIBUTING.md"
+    );
+}

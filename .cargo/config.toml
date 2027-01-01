@@ -1,0 +1,4 @@
+# Every binary cargo starts goes through this script, which gives test binaries a
+# throwaway HOME and no session bus. See tools/test-sandbox.sh.
+[target.'cfg(unix)']
+runner = "tools/test-sandbox.sh"
