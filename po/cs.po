@@ -1810,10 +1810,6 @@ msgid "Could not save credentials."
 msgstr "Přihlašovací údaje se nepodařilo uložit."
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "Účet se nepodařilo aktualizovat."
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Přihlášeno."
 
@@ -1982,10 +1978,6 @@ msgstr "Oznámení"
 #: src/core/notifications.rs
 msgid "The server rejected the account credentials."
 msgstr "Server odmítl přihlašovací údaje účtu."
-
-#: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "Klíčenka hesel je uzamčená."
 
 #: src/core/notifications.rs
 msgid "A synchronization failed."
@@ -2755,3 +2747,31 @@ msgstr "Konfiguraci se nepodařilo načíst"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nic se nesynchronizuje. Soubor nebyl změněn: opravte ho nebo přesuňte a znovu otevřete NextSync."
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "Klíčenka hesel je uzamčená. Pro synchronizaci ji odemkněte."
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "Žádná služba klíčenky. Pro synchronizaci nějakou nainstalujte nebo spusťte."
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "Klíčenka hesel není dostupná"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "Klíčenka hesel není k dispozici"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "Synchronizace zablokována: klíčenka hesel není k dispozici"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "Chcete-li použít jiné uživatelské jméno, přidejte ho jako nový účet."
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "Toto uživatelské jméno nyní patří jiné osobě. Nic nebylo uloženo. Odeberte účet a přidejte ho znovu."

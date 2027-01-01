@@ -33,6 +33,22 @@ pub fn path_segment(server: &str, login: &str, ask: impl FnOnce() -> Option<Vec<
     percent_encode_path(id.as_deref().unwrap_or(login)).replace('/', "%2F")
 }
 
+/// Whether `body`, the answer of [`ENDPOINT`] to a new sign-in, describes the
+/// user this login already answered for. A different id is not remembered.
+/// With nothing to compare with, the new id is kept.
+pub fn confirm(server: &str, login: &str, body: &[u8]) -> bool {
+    let Some(id) = parse(body) else {
+        return true;
+    };
+    let key = (server.trim_end_matches('/').to_string(), login.to_string());
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    *known
+        .get_or_insert_default()
+        .entry(key)
+        .or_insert_with(|| id.clone())
+        == id
+}
+
 /// `ocs.data.id`, unless it could not be one path segment.
 fn parse(body: &[u8]) -> Option<String> {
     let json: serde_json::Value = serde_json::from_slice(body).ok()?;

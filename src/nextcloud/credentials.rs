@@ -32,6 +32,7 @@
 //! password is noticed on the next 401, not before.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use secret_service::blocking::SecretService;
@@ -220,16 +221,21 @@ pub trait CredentialSource: Send + Sync + 'static {
     /// Resolve the password for the given account.
     fn lookup(&self, account: &crate::storage::config::AccountConfig) -> CredentialLookup;
 
-    /// Issue #214: best-effort unlock of the keyring collections. Returns
-    /// `true` when at least one locked collection was unlocked, so the
-    /// caller re-runs [`CredentialSource::lookup`] once. GNOME collections
-    /// created by the desktop session usually share the login password: the
-    /// Secret Service then completes the unlock prompt on its own as long as
-    /// the client connection stays alive through it, so the common case
-    /// needs no user interaction. Sources without an unlock facility keep
-    /// the default: no unlock, no retry.
-    fn unlock_keyring(&self) -> bool {
-        false
+    /// Issue #214: ask for the locked keyring to be unlocked. Returns at
+    /// once: the unlock prompt stays open on its own and a later lookup finds
+    /// the password. Sources without an unlock facility do nothing.
+    fn request_unlock(&self, _account: &crate::storage::config::AccountConfig) {}
+
+    /// Forget a password the server rejected, so that the next lookup reads
+    /// the keyring again.
+    fn invalidate(&self, _account_id: &str) {}
+}
+
+/// Run `ask` the first time only: a keyring prompt steals the focus, so the
+/// app raises one per process and then just waits.
+fn ask_once(asked: &AtomicBool, ask: impl FnOnce()) {
+    if !asked.swap(true, Ordering::SeqCst) {
+        ask();
     }
 }
 
@@ -238,23 +244,75 @@ pub struct KeyringCredentialSource;
 
 impl CredentialSource for KeyringCredentialSource {
     fn lookup(&self, account: &crate::storage::config::AccountConfig) -> CredentialLookup {
-        match CredentialsStore::get_for_account(
+        classify_lookup(CredentialsStore::get_for_account(
             &account.id,
             &account.server_url,
             &account.login_name,
-        ) {
-            Ok(Some(password)) => CredentialLookup::Found(password),
-            Ok(None) => CredentialLookup::Missing,
-            Err(CredentialError::Service(secret_service::Error::Locked)) => {
-                CredentialLookup::Locked
-            }
-            Err(_) => CredentialLookup::Unavailable,
-        }
+        ))
     }
 
-    fn unlock_keyring(&self) -> bool {
-        CredentialsStore::unlock_locked_collections().unwrap_or(false)
+    fn request_unlock(&self, account: &crate::storage::config::AccountConfig) {
+        static ASKED: AtomicBool = AtomicBool::new(false);
+        ask_once(&ASKED, || {
+            let account = account.clone();
+            std::thread::spawn(move || {
+                if let Err(error) = CredentialsStore::unlock_for(
+                    &account.id,
+                    &account.server_url,
+                    &account.login_name,
+                ) {
+                    eprintln!("keyring: could not unlock: {error}");
+                }
+            });
+        });
     }
+
+    fn invalidate(&self, account_id: &str) {
+        CredentialsStore::invalidate(account_id);
+    }
+}
+
+/// What a keyring answer means for a sync run.
+fn classify_lookup(result: Result<Option<String>, CredentialError>) -> CredentialLookup {
+    match result {
+        Ok(Some(password)) => CredentialLookup::Found(password),
+        // A secret that is not text is as good as none: signing in again
+        // replaces it.
+        Ok(None) | Err(CredentialError::Utf8) => CredentialLookup::Missing,
+        Err(CredentialError::Service(
+            secret_service::Error::Locked | secret_service::Error::Prompt,
+        )) => CredentialLookup::Locked,
+        Err(_) => CredentialLookup::Unavailable,
+    }
+}
+
+/// The answer to a search with no readable item. A locked keyring is not a
+/// missing password (issue #98): the item may be listed as locked, or the
+/// locked collection may list nothing at all.
+fn nothing_readable(
+    locked_items: bool,
+    collection_locked: impl FnOnce() -> bool,
+) -> Result<Option<String>, CredentialError> {
+    if locked_items || collection_locked() {
+        Err(CredentialError::Service(secret_service::Error::Locked))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Removing is only done when no locked copy of the password is left behind.
+fn removal_result(locked_items: usize) -> Result<(), CredentialError> {
+    if locked_items == 0 {
+        Ok(())
+    } else {
+        Err(CredentialError::Service(secret_service::Error::Locked))
+    }
+}
+
+fn collection_is_locked(service: &SecretService<'_>) -> bool {
+    collection(service)
+        .and_then(|collection| collection.is_locked().map_err(CredentialError::from))
+        .unwrap_or(false)
 }
 
 /// Prefer the `login` collection (unlocked automatically by the desktop
@@ -302,14 +360,9 @@ impl CredentialsStore {
         with_service(|service| {
             let result = service.search_items(HashMap::from([(ATTR_ACCOUNT_ID, account_id)]))?;
             let Some(item) = result.unlocked.first() else {
-                // Distinguish "no secret at all" from "the keyring is locked":
-                // the latter must surface as an error so callers do not treat it
-                // as missing credentials and demand re-authentication (issue #98).
-                return if result.locked.is_empty() {
-                    Ok(None)
-                } else {
-                    Err(CredentialError::Service(secret_service::Error::Locked))
-                };
+                return nothing_readable(!result.locked.is_empty(), || {
+                    collection_is_locked(service)
+                });
             };
             let secret = item.get_secret()?;
             match std::str::from_utf8(&secret) {
@@ -339,9 +392,15 @@ impl CredentialsStore {
         if let Some(cached) = cache_lock().get(account_id) {
             return Ok(Some(cached.clone()));
         }
-        if let Some(password) = Self::get(account_id)? {
-            cache_lock().insert(account_id.to_string(), password.clone());
-            return Ok(Some(password));
+        let own = Self::get(account_id);
+        match &own {
+            Ok(Some(password)) => {
+                cache_lock().insert(account_id.to_string(), password.clone());
+                return own;
+            }
+            // A locked keyring does not hide a legacy item kept elsewhere.
+            Ok(None) | Err(CredentialError::Service(secret_service::Error::Locked)) => {}
+            Err(_) => return own,
         }
         let legacy = with_service(|service| {
             let result = service.search_items(HashMap::from([
@@ -349,45 +408,42 @@ impl CredentialsStore {
                 (ATTR_USERNAME, login),
             ]))?;
             let Some(item) = result.unlocked.first() else {
-                // Same locked-vs-missing distinction as in `get` (issue #98).
-                return if result.locked.is_empty() {
-                    Ok(None)
-                } else {
-                    Err(CredentialError::Service(secret_service::Error::Locked))
-                };
+                return nothing_readable(!result.locked.is_empty(), || {
+                    collection_is_locked(service)
+                });
             };
             Ok(Some(
                 String::from_utf8_lossy(&item.get_secret()?).into_owned(),
             ))
         })?;
         let Some(password) = legacy else {
-            return Ok(None);
+            return own;
         };
         let _ = Self::set(account_id, &password);
         cache_lock().insert(account_id.to_string(), password.clone());
         Ok(Some(password))
     }
 
-    /// Try to unlock every locked collection (issue #214).
-    ///
-    /// GNOME collections created by the desktop session usually share the
-    /// login password: the Secret Service then completes the unlock prompt
-    /// on its own as long as the client connection stays alive through it,
-    /// so the common case returns without any user interaction. Returns
-    /// `Ok(true)` when at least one collection was locked and got unlocked.
-    /// Per-collection failures are skipped so one stubborn collection does
-    /// not block the rest.
-    pub fn unlock_locked_collections() -> Result<bool, CredentialError> {
-        with_service(|service| {
-            let mut unlocked_any = false;
-            for collection in service.get_all_collections()? {
-                let was_locked = collection.is_locked().unwrap_or(false);
-                if was_locked && collection.unlock().is_ok() {
-                    unlocked_any = true;
-                }
+    /// Ask the keyring to unlock the place that holds this account's
+    /// password (issue #214). Blocks until the prompt is answered, so it runs
+    /// off the main thread and on its own connection: waiting on the shared
+    /// session would hold every other keyring call.
+    pub fn unlock_for(account_id: &str, server: &str, login: &str) -> Result<(), CredentialError> {
+        let service = SecretService::connect(EncryptionType::Dh)?;
+        for attributes in [
+            HashMap::from([(ATTR_ACCOUNT_ID, account_id)]),
+            HashMap::from([(ATTR_SERVER, server), (ATTR_USERNAME, login)]),
+        ] {
+            if let Some(item) = service.search_items(attributes)?.locked.first() {
+                item.unlock()?;
+                return Ok(());
             }
-            Ok(unlocked_any)
-        })
+        }
+        let collection = collection(&service)?;
+        if collection.is_locked()? {
+            collection.unlock()?;
+        }
+        Ok(())
     }
 
     /// Drop the cached password for an account (issue #178).
@@ -404,12 +460,12 @@ impl CredentialsStore {
         cache_lock().remove(account_id);
         with_service(|service| {
             let result = service.search_items(HashMap::from([(ATTR_ACCOUNT_ID, account_id)]))?;
-            // Only the unlocked items are reachable; items in a locked collection
-            // (the legacy default keyring) cannot be removed without unlocking.
+            // Only the unlocked items are reachable: a locked one stays, and
+            // the caller is told.
             for item in result.unlocked {
                 item.delete()?;
             }
-            Ok(())
+            removal_result(result.locked.len())
         })
     }
 }
@@ -570,6 +626,67 @@ mod tests {
         )
         .expect("get_for_account should succeed");
         assert!(missing.is_none());
+    }
+
+    fn service(error: secret_service::Error) -> Result<Option<String>, CredentialError> {
+        Err(CredentialError::Service(error))
+    }
+
+    /// Issue #397: each keyring answer has its own meaning, and only a real
+    /// absence counts as "no saved password".
+    #[test]
+    fn keyring_answers_are_told_apart() {
+        use secret_service::Error;
+        assert_eq!(
+            classify_lookup(Ok(Some("secret".into()))),
+            CredentialLookup::Found("secret".into())
+        );
+        assert_eq!(classify_lookup(Ok(None)), CredentialLookup::Missing);
+        assert_eq!(
+            classify_lookup(service(Error::Locked)),
+            CredentialLookup::Locked
+        );
+        assert_eq!(
+            classify_lookup(service(Error::Prompt)),
+            CredentialLookup::Locked
+        );
+        assert_eq!(
+            classify_lookup(service(Error::Unavailable)),
+            CredentialLookup::Unavailable
+        );
+        assert_eq!(
+            classify_lookup(Err(CredentialError::Utf8)),
+            CredentialLookup::Missing
+        );
+    }
+
+    #[test]
+    fn a_locked_keyring_is_not_a_missing_password() {
+        let locked = |result| matches!(classify_lookup(result), CredentialLookup::Locked);
+        assert!(locked(nothing_readable(true, || false)));
+        assert!(locked(nothing_readable(false, || true)));
+        assert!(matches!(nothing_readable(false, || false), Ok(None)));
+    }
+
+    /// Issue #396: a password left behind in a locked keyring is an error.
+    #[test]
+    fn removal_reports_a_password_left_in_a_locked_keyring() {
+        assert!(removal_result(0).is_ok());
+        assert!(matches!(
+            removal_result(1),
+            Err(CredentialError::Service(secret_service::Error::Locked))
+        ));
+    }
+
+    /// Issue #397: one unlock prompt, however often the lookup is repeated.
+    #[test]
+    fn the_unlock_is_asked_only_once() {
+        let asked = AtomicBool::new(false);
+        let mut prompts = 0;
+        for _ in 0..3 {
+            ask_once(&asked, || prompts += 1);
+        }
+        assert_eq!(prompts, 1);
     }
 
     #[test]
