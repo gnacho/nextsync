@@ -805,7 +805,8 @@ pub struct AccountRuntime {
     /// Repeating timer that re-reads the battery while the preference is on.
     power_poll: Option<u64>,
     suspend_watcher: Option<SuspendWatcher>,
-    /// notify_push client; `None` for OpenCloud or when remote push is disabled.
+    /// Push client (notify_push, or SSE on OpenCloud). Built even when the
+    /// account has remote push disabled; `configure` decides whether it runs.
     push: Option<NotifyPushClient>,
     /// Live handles the watcher callbacks fan out to (shared with the closures).
     targets: Rc<RefCell<WatcherTargets>>,

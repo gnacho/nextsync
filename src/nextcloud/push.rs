@@ -21,9 +21,10 @@
 //! *tolerantly* (see [`push_protocol`]) so servers behind openresty that send
 //! `Upgrade: h2,h2c, websocket` are accepted.
 //!
-//! Provider duality: only `Provider::Nextcloud` accounts get a push channel.
-//! `configure` silently disables push for `Provider::OpenCloud` (which has no
-//! notify_push), so an OpenCloud account never attempts to connect.
+//! Provider duality: Nextcloud accounts use the notify_push WebSocket.
+//! OpenCloud has no notify_push; when the server advertises `core.support-sse`
+//! the same client listens to its Server-Sent Events stream instead (issue
+//! #346).
 
 use std::cell::RefCell;
 use std::io::{self, Read, Write};
@@ -263,8 +264,7 @@ impl NotifyPushClient {
     /// Configure the account and (re)start the push channel as needed.
     ///
     /// Mirrors `configure`: a change in server/user/enabled disconnects first;
-    /// push only starts when enabled *and* online. OpenCloud accounts are
-    /// always treated as disabled.
+    /// push only starts when enabled *and* online.
     pub fn configure(&self, server: &str, username: &str, password: &str, enabled: bool) {
         let effective_enabled = enabled && remote_push_supported(self.inner.borrow().provider);
         let changed = {
