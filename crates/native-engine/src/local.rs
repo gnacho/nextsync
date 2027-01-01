@@ -2,6 +2,8 @@
 
 use crate::{EngineConfig, Error, Result};
 use std::ffi::OsString;
+use std::fs::Metadata;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -15,7 +17,7 @@ pub struct LocalEntry {
 }
 
 pub fn scan_local(root: &Path, cfg: &EngineConfig) -> Result<Vec<LocalEntry>> {
-    scan(root, cfg, |_| {})
+    scan(root, cfg, |_| {}, |_| None)
 }
 
 /// The scan behind [`scan_local`]. `seen` gets each entry as soon as it is
@@ -25,7 +27,26 @@ pub fn scan_local(root: &Path, cfg: &EngineConfig) -> Result<Vec<LocalEntry>> {
 /// from the server. So there is no depth limit (#387), and a folder that is
 /// moved while it is being read is an error instead of an empty folder.
 /// Symlinks are not followed, so the walk always ends.
-fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<Vec<LocalEntry>> {
+///
+/// `mounted` lets the tests, which cannot mount anything, name the device of a
+/// folder that stands for a mounted one.
+fn scan(
+    root: &Path,
+    cfg: &EngineConfig,
+    mut seen: impl FnMut(&str),
+    mounted: impl Fn(&Path) -> Option<u64>,
+) -> Result<Vec<LocalEntry>> {
+    let look = |path: &Path| -> std::io::Result<(Metadata, (u64, u64))> {
+        let device = mounted(path);
+        // Only the root may be a symbolic link.
+        let meta = if path == root {
+            std::fs::metadata(path)?
+        } else {
+            std::fs::symlink_metadata(path)?
+        };
+        let identity = (device.unwrap_or(meta.dev()), meta.ino());
+        Ok((meta, identity))
+    };
     let db_path = cfg.db_path();
     let mut out = Vec::new();
     let names = match std::fs::read_dir(root) {
@@ -35,15 +56,16 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<V
     };
     // The folders from the root to the current one, with the names still to
     // visit. They hold no open directory, however deep the tree is.
-    let mut open = vec![(root.to_path_buf(), names)];
-    while let Some((dir, names)) = open.last_mut() {
+    let (_, top) = look(root)?;
+    let mut open = vec![(root.to_path_buf(), names, top)];
+    while let Some((dir, names, parent)) = open.last_mut() {
         let Some(name) = names.next() else {
             open.pop();
             continue;
         };
         let path = dir.join(&name);
         let name = name.to_string_lossy().to_string();
-        let meta = std::fs::symlink_metadata(&path)?;
+        let (meta, noted) = look(&path)?;
         if meta.file_type().is_symlink() {
             continue;
         }
@@ -62,30 +84,38 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<V
         if excluded(&rel, &name, is_dir, cfg) {
             continue;
         }
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
         out.push(LocalEntry {
             rel: rel.clone(),
             is_dir,
             size: if is_dir { 0 } else { meta.len() },
-            mtime,
+            mtime: mtime_of(&meta),
             inode: inode_of(&meta),
         });
         seen(&rel);
         if is_dir {
-            let names = names_in(std::fs::read_dir(&path)?)?;
+            let mut names = names_in(std::fs::read_dir(&path)?)?;
+            let (_, mut read) = look(&path)?;
+            let mut same = read == noted;
+            // Reading an automount point mounts it, perhaps after those names
+            // were listed. So they are listed again, and this time nothing may
+            // change, not even the folder it is in (#484).
+            if read.0 != noted.0 && (mounted(&path).is_some() || is_mount_point(&path, dir)?) {
+                names = names_in(std::fs::read_dir(&path)?)?;
+                let (now, again) = look(&path)?;
+                same = again == read && look(dir)?.1 == *parent;
+                read = again;
+                if let Some(entry) = out.last_mut() {
+                    entry.inode = inode_of(&now);
+                    entry.mtime = mtime_of(&now);
+                }
+            }
             // Another folder may have taken the name since it was noted.
-            let now = std::fs::symlink_metadata(&path)?;
-            if (now.dev(), now.ino()) != (meta.dev(), meta.ino()) {
+            if !same {
                 return Err(Error::Io(std::io::Error::other(format!(
                     "{rel} was replaced during the scan"
                 ))));
             }
-            open.push((path, names));
+            open.push((path, names, read));
         }
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
@@ -95,6 +125,28 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<V
 fn names_in(dir: std::fs::ReadDir) -> std::io::Result<std::vec::IntoIter<OsString>> {
     let names: std::io::Result<Vec<_>> = dir.map(|entry| Ok(entry?.file_name())).collect();
     Ok(names?.into_iter())
+}
+
+/// Whether something is mounted on `path`, a folder in `dir`. A device of its
+/// own does not tell: a Btrfs subvolume has one too, and it can be moved.
+fn is_mount_point(path: &Path, dir: &Path) -> std::io::Result<bool> {
+    Ok(mount_id(path)? != mount_id(dir)?)
+}
+
+fn mount_id(dir: &Path) -> std::io::Result<u64> {
+    let open = std::fs::File::open(dir)?;
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", open.as_raw_fd()))?;
+    info.lines()
+        .find_map(|line| line.strip_prefix("mnt_id:")?.trim().parse().ok())
+        .ok_or_else(|| std::io::Error::other("no mount id"))
+}
+
+fn mtime_of(meta: &Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 #[cfg(unix)]
@@ -244,14 +296,15 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         let from = root.join(victim);
         let inode = std::fs::metadata(&from).unwrap().ino();
-        let found = scan(root, &cfg(root), |rel| {
+        let swap = |rel: &str| {
             if rel == moment {
                 std::fs::rename(&from, elsewhere.path().join("moved")).unwrap();
                 if replace {
                     std::fs::create_dir(&from).unwrap();
                 }
             }
-        });
+        };
+        let found = scan(root, &cfg(root), swap, |_| None);
         (found, inode)
     }
 
@@ -287,6 +340,87 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A scan of `a/auto`, an automount point with nothing in it, and `a/z`.
+    /// The names of `a/auto` are listed before the mount, as far as the scan
+    /// can tell: `devices` are the ones it sees there, one look after another.
+    /// `late` runs at the third look, just before the second listing counts.
+    fn scan_mounting(
+        root: &Path,
+        devices: &[Option<u64>],
+        late: impl Fn(&Path),
+    ) -> Result<Vec<LocalEntry>> {
+        let auto = root.join("a/auto");
+        std::fs::create_dir_all(&auto).unwrap();
+        touch(&root.join("a/z"), "x");
+        let looks = std::cell::Cell::new(0);
+        scan(
+            root,
+            &cfg(root),
+            |_| {},
+            |path| {
+                if path != auto {
+                    return None;
+                }
+                let look = looks.get();
+                looks.set(look + 1);
+                // What is mounted shows up once the names were listed.
+                if look == 1 {
+                    std::fs::rename(&auto, root.join(".under")).unwrap();
+                    touch(&auto.join("inside"), "x");
+                    filetime::set_file_mtime(&auto, filetime::FileTime::from_unix_time(5, 0))
+                        .unwrap();
+                }
+                if look == 3 {
+                    late(root);
+                }
+                devices[look.min(devices.len() - 1)]
+            },
+        )
+    }
+
+    /// Issue #484: with the first listing, what is mounted would be deleted
+    /// from the server.
+    #[test]
+    fn a_folder_mounted_by_the_scan_is_listed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let found = scan_mounting(root, &[None, Some(1)], |_| {}).unwrap();
+        let names: Vec<_> = found.iter().map(|e| e.rel.as_str()).collect();
+        assert_eq!(names, ["a", "a/auto", "a/auto/inside", "a/z"]);
+        let now = std::fs::metadata(root.join("a/auto")).unwrap();
+        assert_eq!((found[1].inode, found[1].mtime), (now.ino(), 5));
+    }
+
+    #[test]
+    fn a_folder_that_keeps_changing_fails_the_scan() {
+        let fails = |devices: &[Option<u64>], late: fn(&Path)| {
+            let dir = tempfile::tempdir().unwrap();
+            let found = scan_mounting(dir.path(), devices, late);
+            assert!(matches!(found, Err(Error::Io(_))), "{devices:?}");
+        };
+        // Mounted, and something else the next time.
+        fails(&[None, Some(1), Some(1), Some(2)], |_| {});
+        // Mounted, and gone.
+        fails(&[None, Some(1), Some(1), None], |_| {});
+        // Unmounted: what was below is not what was synchronized.
+        fails(&[Some(1), None], |_| {});
+        // The folder around it is another one.
+        fails(&[None, Some(1)], |root| {
+            std::fs::rename(root.join("a"), root.join(".a")).unwrap();
+            std::fs::create_dir(root.join("a")).unwrap();
+            std::fs::rename(root.join(".a/auto"), root.join("a/auto")).unwrap();
+        });
+    }
+
+    #[test]
+    fn only_a_mount_point_has_another_mount_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        assert!(!is_mount_point(&sub, dir.path()).unwrap());
+        assert!(is_mount_point(Path::new("/proc"), Path::new("/")).unwrap());
     }
 
     #[test]
