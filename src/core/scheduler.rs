@@ -162,6 +162,9 @@ pub trait SyncRunner {
     /// Apply fresh synchronization settings to runs started after this call.
     fn update_sync_config(&mut self, _sync: &SyncConfig) {}
 
+    /// Sign in with this user name from the next run on (issue #399).
+    fn update_login_name(&mut self, _login_name: &str) {}
+
     /// Hand a one-time deletion approval to the next run (issue #418).
     fn set_delete_approval(&mut self, _approval: DeleteApproval) {}
 
@@ -516,6 +519,11 @@ impl Scheduler {
         let mut inner = self.inner.borrow_mut();
         inner.settings = TriggerSettings::from(sync);
         inner.runner.update_sync_config(sync);
+    }
+
+    /// Hand a changed user name to the runner (issue #399).
+    pub fn update_login_name(&self, login_name: &str) {
+        self.inner.borrow_mut().runner.update_login_name(login_name);
     }
 
     /// Apply deletion-guard settings to the runner, so a change in Settings

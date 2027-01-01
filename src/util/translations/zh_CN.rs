@@ -71,6 +71,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Cannot monitor changes in {folder}: {reason}", "无法监视 {folder} 中的更改：{reason}"),
     ("Change monitoring was interrupted for {folder}: {reason}", "对 {folder} 的更改监视已中断：{reason}"),
     ("Changed", "已更改"),
+    ("Changes here apply after you restart NextSync.", "此处的更改在重新启动 NextSync 后生效。"),
     ("Check for Updates", "检查更新"),
     ("Checking account…", "正在检查账户…"),
     ("Checking credentials…", "正在检查凭据…"),

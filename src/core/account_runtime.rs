@@ -772,6 +772,7 @@ impl FolderRuntime {
     /// sync settings.
     pub fn reconfigure(&mut self, account: &AccountConfig) {
         self.scheduler.update_sync_config(&account.sync);
+        self.scheduler.update_login_name(&account.login_name);
         self.timers
             .configure(&crate::core::triggers::TriggerSettings::from(&account.sync));
     }
@@ -956,7 +957,8 @@ pub struct AccountRuntime {
 pub struct ActivitySink {
     pub logger: crate::core::log::LogBuffer,
     pub notifier: Option<Rc<dyn crate::core::notifications::DesktopNotifier>>,
-    pub notifications_enabled: bool,
+    /// Shared, so that a change in Settings reaches every folder (#399).
+    pub notifications_enabled: Rc<Cell<bool>>,
 }
 
 /// One activity-log line for a finished run: a human readable account label
@@ -1192,7 +1194,7 @@ impl AccountRuntime {
                 if let Some(notifier) = activity.notifier.as_ref() {
                     crate::core::notifications::notify_for_outcome(
                         notifier,
-                        activity.notifications_enabled,
+                        activity.notifications_enabled.get(),
                         &folder_path,
                         &result.outcome,
                     );
@@ -1442,6 +1444,7 @@ impl AccountRuntime {
     /// stop the push channel when its preference changed (issue #287).
     fn apply_account(&mut self, account: &AccountConfig) {
         let push_was_enabled = self.account.sync.remote_push_enabled;
+        let renamed = self.account.login_name != account.login_name;
         self.account = account.clone();
         if let Some(setup) = self.targets.borrow_mut().push_setup.as_mut() {
             setup.account = account.clone();
@@ -1458,6 +1461,12 @@ impl AccountRuntime {
                     .as_ref()
                     .map(|activity| activity.logger.clone());
                 runtime.reconcile_watcher(account, logger);
+            }
+        }
+        // The log lines name the user.
+        if let Some(activity) = self.activity.as_ref().filter(|_| renamed) {
+            for runtime in self.folders.values() {
+                self.connect_folder_logger(runtime, activity);
             }
         }
         self.sync_folders();
@@ -1751,6 +1760,13 @@ impl AccountManager {
             runtime.connect_logger(activity.clone());
         }
         self.activity = Some(activity);
+    }
+
+    /// Turn the desktop notifications about finished runs on or off.
+    pub fn set_notifications_enabled(&self, enabled: bool) {
+        if let Some(activity) = &self.activity {
+            activity.notifications_enabled.set(enabled);
+        }
     }
 
     /// Sign in the push client of every account, including the ones added later.
@@ -3449,6 +3465,57 @@ mod tests {
         assert_eq!(recorder.hidden_files_updates.borrow().as_slice(), &[true]);
     }
 
+    // ---- issue #399: settings changed while the app runs -------------------
+
+    #[derive(Default)]
+    struct CountingNotifier(Cell<usize>);
+
+    impl crate::core::notifications::DesktopNotifier for CountingNotifier {
+        fn send(&self, _summary: &str, _body: &str) {
+            self.0.set(self.0.get() + 1);
+        }
+        fn send_delete_review(
+            &self,
+            _summary: &str,
+            _body: &str,
+            _on_review: Box<dyn Fn(&str) + Send + 'static>,
+        ) {
+        }
+    }
+
+    #[test]
+    fn notifications_and_the_user_name_change_without_a_restart() {
+        let (mut manager, source, engines) = syncing_manager(&[("acc", &["a"])]);
+        let logger = offline_logger();
+        let notifier = Rc::new(CountingNotifier::default());
+        manager.connect_logger(ActivitySink {
+            logger: logger.clone(),
+            notifier: Some(notifier.clone()),
+            notifications_enabled: Rc::new(Cell::new(false)),
+        });
+        let fail = |manager: &AccountManager| {
+            engines.end_with("a", crate::core::scheduler::SyncOutcome::NoCredentials);
+            manager.runtimes["acc"].folders["a"].sync_now();
+            run_pending(&source);
+        };
+        fail(&manager);
+        assert_eq!(notifier.0.get(), 0);
+
+        manager.set_notifications_enabled(true);
+        let mut account = manager.runtimes["acc"].account.clone();
+        account.login_name = "bob".to_string();
+        manager.sync_folders(&account);
+        fail(&manager);
+        assert_eq!(notifier.0.get(), 1);
+        let lines = logger.recent_lines(2);
+        assert!(lines[0].contains("alice@"), "{lines:?}");
+        assert!(lines[1].contains("bob@"), "{lines:?}");
+
+        manager.set_notifications_enabled(false);
+        fail(&manager);
+        assert_eq!(notifier.0.get(), 1);
+    }
+
     // ---- issue #372: removing folders and accounts during a sync ----------
 
     /// Engines alive at the same time across every folder. Like the real one,
@@ -3471,14 +3538,18 @@ mod tests {
         }
 
         fn end(&self, name: &str) {
+            // Success: these tests exercise permit turn-passing, not the
+            // failure retry, so a clean end must not queue a self-retry (#373).
+            self.end_with(name, crate::core::scheduler::SyncOutcome::Success);
+        }
+
+        fn end_with(&self, name: &str, outcome: crate::core::scheduler::SyncOutcome) {
             let mut state = self.0.borrow_mut();
             let index = state.alive.iter().position(|(id, _)| id == name);
             let (_, on_finished) = state.alive.remove(index.expect("engine alive"));
             drop(state);
-            // Success: these tests exercise permit turn-passing, not the
-            // failure retry, so a clean end must not queue a self-retry (#373).
             on_finished(crate::core::scheduler::SyncResult {
-                outcome: crate::core::scheduler::SyncOutcome::Success,
+                outcome,
                 deleted_local: 0,
                 error: None,
             });

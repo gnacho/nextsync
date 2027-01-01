@@ -320,6 +320,10 @@ impl SyncRunner for NativeEngineRunner {
         });
     }
 
+    fn update_login_name(&mut self, login_name: &str) {
+        self.account.login_name = login_name.to_owned();
+    }
+
     fn update_sync_config(&mut self, sync: &crate::storage::config::SyncConfig) {
         self.account.sync = sync.clone();
     }
@@ -533,6 +537,25 @@ mod tests {
         );
 
         assert!(runner.config("secret").sync_hidden_files);
+    }
+
+    /// Issue #399: the user name of "Sign in again" goes with its password.
+    #[test]
+    fn a_new_user_name_reaches_the_engine_on_the_next_run() {
+        let (tx, _rx) = async_channel::bounded(4);
+        let mut runner = NativeEngineRunner::new(
+            account(
+                crate::nextcloud::provider::Provider::Nextcloud,
+                "https://cloud.example.com/",
+            ),
+            folder("/tmp/ignored"),
+            NetworkConfig::default(),
+            tx,
+        );
+
+        crate::core::scheduler::SyncRunner::update_login_name(&mut runner, "bob");
+
+        assert_eq!(runner.config("secret").username, "bob");
     }
 
     /// Issue #418: turning the guard off in Settings must reach the engine on

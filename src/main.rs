@@ -5,7 +5,7 @@
 //! registers the StatusNotifier tray. All logic lives in the `nextsync`
 //! library.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use gio::prelude::*;
@@ -124,7 +124,12 @@ fn main() {
 
             // Under Flatpak only the portal can register the entry, and the
             // switch is on by default: ask, and store a refusal.
-            if nextsync::util::paths::is_flatpak() && config.general.autostart {
+            if !nextsync::util::paths::is_flatpak() {
+                let entry = autostart::AutostartManager::new(None);
+                if let Err(error) = entry.ensure(config.general.autostart) {
+                    eprintln!("nextsync: could not write the autostart entry: {error}");
+                }
+            } else if config.general.autostart {
                 let store = config_store.clone();
                 glib::spawn_future_local(async move {
                     if autostart::request_portal_autostart(true).await == Some(false) {
@@ -136,6 +141,7 @@ fn main() {
             let source: Rc<RefCell<dyn nextsync::core::debounce::TimeoutSource>> =
                 Rc::new(RefCell::new(GlibTimeoutSource::new()));
             let logger = nextsync::core::log::LogBuffer::new();
+            logger.configure(config.logging.save_logs, config.logging.retention_days);
             let mut account_manager = AccountManager::new(source);
             account_manager.start(&config);
             let aggregate = account_manager.aggregate_state();
@@ -145,11 +151,10 @@ fn main() {
             // its own start-up failures to the log (issue #378).
             let notifier: std::rc::Rc<dyn nextsync::core::notifications::DesktopNotifier> =
                 std::rc::Rc::new(nextsync::core::notifications::FreedesktopNotifier);
-            let notifications_enabled = config.general.show_notifications;
             account_manager.connect_logger(nextsync::core::account_runtime::ActivitySink {
                 logger: logger.clone(),
                 notifier: Some(notifier.clone()),
-                notifications_enabled,
+                notifications_enabled: Rc::new(Cell::new(config.general.show_notifications)),
             });
             // Start the per-folder filesystem watchers and progress forwarders
             // (main-loop consumers, production only).

@@ -82,6 +82,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Cannot monitor changes in {folder}: {reason}", "Nelze sledovat změny ve složce {folder}: {reason}"),
     ("Change monitoring was interrupted for {folder}: {reason}", "Sledování změn ve složce {folder} bylo přerušeno: {reason}"),
     ("Changed", "Změněné"),
+    ("Changes here apply after you restart NextSync.", "Změny v této části se projeví po restartování NextSync."),
     ("Check for Updates", "Zkontrolovat aktualizace"),
     ("Checking account…", "Kontrola účtu…"),
     ("Checking credentials…", "Kontrola přihlašovacích údajů…"),

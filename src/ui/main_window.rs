@@ -1396,6 +1396,7 @@ impl MainWindow {
         // in place; disabling also clears a pending deletion alert.
         self.account_manager.apply_guard_config(&self.config);
         self.account_manager.configuration_changed();
+        self.apply_saved_preferences();
         self.refresh_sidebar();
         self.refresh_overlap_banner();
         let account_id = self.active_account_id.clone();
@@ -1442,6 +1443,17 @@ impl MainWindow {
     fn apply_saved_environment(&mut self) {
         self.config = self.config_store.load().unwrap_or_default();
         self.account_manager.apply_environment(&self.config);
+    }
+
+    /// Apply the saved notification and log preferences (issue #399). If the
+    /// settings cannot be read, the current ones stay.
+    fn apply_saved_preferences(&self) {
+        if let Ok(config) = self.config_store.load() {
+            self.account_manager
+                .set_notifications_enabled(config.general.show_notifications);
+            self.logger
+                .configure(config.logging.save_logs, config.logging.retention_days);
+        }
     }
 
     /// The user re-entered credentials for the active account (issue #72):
@@ -1827,6 +1839,14 @@ impl MainWindow {
                 Some(Rc::new(move || {
                     if let Some(main) = weak.upgrade() {
                         main.borrow_mut().apply_saved_environment();
+                    }
+                }))
+            },
+            on_preferences_changed: {
+                let weak = weak.clone();
+                Some(Rc::new(move || {
+                    if let Some(main) = weak.upgrade() {
+                        main.borrow().apply_saved_preferences();
                     }
                 }))
             },

@@ -82,6 +82,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Cannot monitor changes in {folder}: {reason}", "Impossible de surveiller les modifications dans {folder} : {reason}"),
     ("Change monitoring was interrupted for {folder}: {reason}", "La surveillance des modifications a été interrompue pour {folder} : {reason}"),
     ("Changed", "Modifié"),
+    ("Changes here apply after you restart NextSync.", "Les modifications de cette section s'appliquent après le redémarrage de NextSync."),
     ("Check for Updates", "Rechercher des mises à jour"),
     ("Checking account…", "Vérification du compte…"),
     ("Checking credentials…", "Vérification des identifiants…"),
