@@ -2755,3 +2755,12 @@ msgstr "Konfiguraci se nepodařilo načíst"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nic se nesynchronizuje. Soubor nebyl změněn: opravte ho nebo přesuňte a znovu otevřete NextSync."
+
+msgid "Already synced"
+msgstr "Již synchronizováno"
+
+msgid "Inside a synced folder"
+msgstr "Uvnitř synchronizované složky"
+
+msgid "Contains a synced folder"
+msgstr "Obsahuje synchronizovanou složku"

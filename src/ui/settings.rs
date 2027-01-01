@@ -59,6 +59,7 @@ use crate::storage::config::{
     AccountConfig, Config, ConfigError, ConfigStore, FolderConfig, GeneralConfig, LoggingConfig,
     DEFAULT_PATTERNS,
 };
+use crate::ui::remote_picker::RemotePicker;
 use crate::util::i18n::t;
 use crate::util::paths::{self, state_dir};
 
@@ -1588,7 +1589,7 @@ struct NewFolder {
 #[derive(Clone)]
 struct AddFolderSpaceControls {
     combo: libadwaita::ComboRow,
-    picker: gtk4::DropDown,
+    picker: RemotePicker,
     status: gtk4::Label,
     spaces: Rc<RefCell<Vec<OpenCloudSpace>>>,
 }
@@ -1629,6 +1630,7 @@ pub fn present_add_folder_dialog(
     error: Option<String>,
 ) {
     let account = store.account(&account_id).ok().flatten();
+    let reopened = previous.is_some();
     let (previous_local, previous_remote) = previous.unwrap_or_default();
     let provider = account
         .as_ref()
@@ -1694,21 +1696,12 @@ pub fn present_add_folder_dialog(
     if !previous_remote.is_empty() {
         remote_entry.set_text(&previous_remote);
     }
-    let remote_list = gtk4::StringList::new(&[]);
-    let picker = gtk4::DropDown::from_strings(&[]);
-    picker.set_model(Some(&remote_list));
-    picker.set_selected(u32::MAX);
-    picker.set_tooltip_text(Some(t("Choose an existing remote folder")));
-    let entry_for_pick = remote_entry.clone();
-    picker.connect_selected_notify(move |picker| {
-        if let Some(item) = picker.selected_item() {
-            if let Ok(item) = item.downcast::<gtk4::StringObject>() {
-                entry_for_pick.set_text(&item.string());
-                picker.set_selected(u32::MAX);
-            }
-        }
-    });
-    remote_entry.add_suffix(&picker);
+    let configured = account
+        .iter()
+        .flat_map(|account| &account.folders)
+        .map(|folder| (folder.remote_path.clone(), folder.space_id.clone()))
+        .collect();
+    let picker = RemotePicker::new(&remote_entry, configured, reopened);
     entry_box.append(&remote_entry);
 
     let picker_status = gtk4::Label::builder()
@@ -1754,7 +1747,7 @@ pub fn present_add_folder_dialog(
                 &account_id,
                 &account.server_url,
                 &account.login_name,
-                &remote_list,
+                &picker,
                 &picker_status,
             ),
         }
@@ -2134,6 +2127,7 @@ fn populate_opencloud_remote_picker(
     let username = username.to_string();
     let picker = controls.picker.clone();
     let status = controls.status.clone();
+    let space_for_marks = space_id.clone();
     let handle = gio::spawn_blocking(move || -> Option<Vec<String>> {
         let space = space_id?;
         let password = CredentialsStore::get_for_account(&account_id, &server, &username)
@@ -2144,24 +2138,21 @@ fn populate_opencloud_remote_picker(
             .ok()
     });
     glib::spawn_future_local(async move {
-        let model = gtk4::StringList::new(&[]);
         match handle.await {
             Ok(Some(folders)) => {
-                let empty = folders.is_empty();
-                for folder in folders {
-                    // Display without the leading slash (issue #91).
-                    model.append(folder.trim_start_matches('/'));
-                }
-                // An empty drop-down alone reads as a failure; say why.
-                status.set_text(if empty {
+                // An empty list alone reads as a failure; say why.
+                status.set_text(if folders.is_empty() {
                     t("This space has no folders.")
                 } else {
                     ""
                 });
+                picker.fill(&folders, space_for_marks.as_deref());
             }
-            _ => status.set_text(t("Could not list the remote folders.")),
+            _ => {
+                status.set_text(t("Could not list the remote folders."));
+                picker.fill(&[], space_for_marks.as_deref());
+            }
         }
-        picker.set_model(Some(&model));
     });
 }
 
@@ -2171,19 +2162,19 @@ fn populate_opencloud_remote_picker(
 /// The keyring lookup and the PROPFIND run off the UI thread (blocking Secret
 /// Service + network); the model and the status label are updated back on the
 /// main loop. The picker itself is left always-sensitive by the caller: an
-/// empty model is harmless because the adjacent remote EntryRow is the source
+/// empty list is harmless because the adjacent remote EntryRow is the source
 /// of truth.
 fn populate_remote_picker(
     account_id: &str,
     server: &str,
     username: &str,
-    list: &gtk4::StringList,
+    picker: &RemotePicker,
     status: &gtk4::Label,
 ) {
     let account_id = account_id.to_string();
     let server = server.to_string();
     let username = username.to_string();
-    let list = list.clone();
+    let picker = picker.clone();
     let status = status.clone();
     let handle = gio::spawn_blocking(move || -> RemoteFolderLookup {
         let server_for_lookup = server.clone();
@@ -2209,11 +2200,7 @@ fn populate_remote_picker(
         };
         match outcome {
             RemoteFolderLookup::Ok(folders) => {
-                for folder in folders {
-                    // Display without the leading slash (issue #91); the
-                    // stored value normalizes back to a path.
-                    list.append(folder.trim_start_matches('/'));
-                }
+                picker.fill(&folders, None);
                 // An empty list is fine: the user can still type a remote path.
                 status.set_text("");
             }
@@ -2873,7 +2860,7 @@ mod tests {
             combo.set_model(Some(&model));
             let controls = AddFolderSpaceControls {
                 combo: combo.clone(),
-                picker: gtk4::DropDown::from_strings(&[]),
+                picker: RemotePicker::new(&libadwaita::EntryRow::new(), Vec::new(), false),
                 status: gtk4::Label::new(None),
                 spaces: Rc::new(RefCell::new(vec![
                     OpenCloudSpace {
@@ -2911,6 +2898,46 @@ mod tests {
                 label.text().as_str(),
                 "Account: bob (https://cloud-b.example.com)"
             );
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn add_folder_dialog_proposes_a_remote_folder_that_is_not_synced() {
+        use crate::ui::test_helpers::{dav_server, entry_row, label_texts, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let server = dav_server(&["Docs", "Photos"]);
+            let dir = tempfile::tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let mut account = sample_account();
+            account.server_url = server.clone();
+            account.id = crate::storage::config::account_id(&server, "alice");
+            account.folders[0].local_root = dir.path().join("docs").display().to_string();
+            account.folders[0].remote_path = "/Docs".to_string();
+            let id = store.add_account(&account).unwrap();
+            crate::nextcloud::credentials::seed_cache_for_tests(&id, "secret");
+
+            let window = libadwaita::Window::new();
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            present_add_folder_dialog(
+                store,
+                id,
+                window.upcast_ref::<gtk4::Widget>(),
+                Rc::new(|| {}),
+                Rc::new(|_| {}),
+                None,
+                None,
+            );
+            let root = window.upcast_ref::<gtk4::Widget>();
+            let remote = entry_row(root, "Remote folder");
+            pump_until(|| !remote.text().is_empty());
+
+            assert_eq!(remote.text(), "Photos");
+            assert!(label_texts(root).contains(&"Already synced".to_string()));
+            window.destroy();
             reset_locale();
         });
     }

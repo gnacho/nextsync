@@ -2755,3 +2755,12 @@ msgstr "Det gick inte att läsa in konfigurationen"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Ingenting synkroniseras. Filen har inte ändrats: rätta eller flytta den och öppna sedan NextSync igen."
+
+msgid "Already synced"
+msgstr "Synkroniseras redan"
+
+msgid "Inside a synced folder"
+msgstr "Inuti en synkroniserad mapp"
+
+msgid "Contains a synced folder"
+msgstr "Innehåller en synkroniserad mapp"

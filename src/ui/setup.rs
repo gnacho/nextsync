@@ -70,6 +70,7 @@ use crate::storage::config::{
     account_id, default_sync_root_for, expanduser, normalize_remote_path, normalize_server_url,
     require_separate, AccountConfig, Config, ConfigError, ConfigStore, FolderConfig,
 };
+use crate::ui::remote_picker::RemotePicker;
 use crate::util::i18n::t;
 
 const WINDOW_TITLE: &str = "Add Account";
@@ -1034,6 +1035,7 @@ fn present_add_folder_dialog(
         );
         return;
     }
+    let reopened = previous.is_some();
     let (previous_local, previous_remote) = previous.unwrap_or_default();
     let local_default = if previous_local.is_empty() {
         default_sync_root_for(ctx.state.borrow().provider)
@@ -1092,23 +1094,16 @@ fn present_add_folder_dialog(
     } else {
         &previous_remote
     });
-    // Existing remote folders as a dropdown (issue #82), with the manual
-    // entry as the source of truth for new paths.
-    let remote_list = gtk4::StringList::new(&[]);
-    let picker = gtk4::DropDown::from_strings(&[]);
-    picker.set_model(Some(&remote_list));
-    picker.set_selected(u32::MAX);
-    picker.set_tooltip_text(Some(t("Choose an existing remote folder")));
-    let entry_for_pick = remote_entry.clone();
-    picker.connect_selected_notify(move |picker| {
-        if let Some(item) = picker.selected_item() {
-            if let Ok(item) = item.downcast::<gtk4::StringObject>() {
-                entry_for_pick.set_text(&item.string());
-                picker.set_selected(u32::MAX);
-            }
-        }
-    });
-    remote_entry.add_suffix(&picker);
+    // Existing remote folders as a list (issue #82), with the manual entry as
+    // the source of truth for new paths.
+    let configured = ctx
+        .state
+        .borrow()
+        .folders
+        .iter()
+        .map(|folder| (folder.remote_path.clone(), folder.space_id.clone()))
+        .collect();
+    let picker = RemotePicker::new(&remote_entry, configured, reopened);
     entry_box.append(&remote_entry);
 
     let picker_status = gtk4::Label::builder()
@@ -1152,7 +1147,7 @@ fn present_add_folder_dialog(
                 &picker_status,
             );
         }
-        None => populate_wizard_remote_picker(ctx, &remote_list, &picker_status),
+        None => populate_wizard_remote_picker(ctx, &picker, &picker_status),
     }
 
     if let Some(message) = error {
@@ -1806,12 +1801,13 @@ fn populate_wizard_space_picker(
     server: &str,
     username: &str,
     space_id: Option<&str>,
-    picker: &gtk4::DropDown,
+    picker: &RemotePicker,
     status: &gtk4::Label,
 ) {
     let server = server.to_string();
     let username = username.to_string();
     let space = space_id.map(str::to_string);
+    let space_for_marks = space.clone();
     let picker = picker.clone();
     let status = status.clone();
     let handle = gio::spawn_blocking(move || -> Option<Vec<String>> {
@@ -1826,22 +1822,20 @@ fn populate_wizard_space_picker(
     glib::spawn_future_local(async move {
         match handle.await {
             Ok(Some(folders)) => {
-                let names: Vec<&str> = folders
-                    .iter()
-                    .map(|folder| folder.trim_start_matches('/'))
-                    .collect();
-                let model = gtk4::StringList::new(&names);
-                picker.set_model(Some(&model));
-                // An empty drop-down alone reads as a failure; say why.
-                status.set_text(if names.is_empty() {
+                // An empty list alone reads as a failure; say why.
+                status.set_text(if folders.is_empty() {
                     t("This space has no folders.")
                 } else {
                     ""
                 });
+                picker.fill(&folders, space_for_marks.as_deref());
             }
             // The dialog stays usable: the manual entry is the source of
-            // truth, an empty dropdown just offers no shortcuts.
-            _ => status.set_text(t("Could not list the remote folders.")),
+            // truth, an empty list just offers no shortcuts.
+            _ => {
+                status.set_text(t("Could not list the remote folders."));
+                picker.fill(&[], space_for_marks.as_deref());
+            }
         }
     });
 }
@@ -1852,16 +1846,12 @@ fn populate_wizard_space_picker(
 /// yet, so the secret is read back from the keyring (issue #147). Nextcloud
 /// only; the OpenCloud wizard keeps the manual entry until its listing
 /// lands.
-fn populate_wizard_remote_picker(
-    ctx: &SetupContext,
-    list: &gtk4::StringList,
-    status: &gtk4::Label,
-) {
+fn populate_wizard_remote_picker(ctx: &SetupContext, picker: &RemotePicker, status: &gtk4::Label) {
     let (server, username) = {
         let state = ctx.state.borrow();
         (state.server.clone(), state.username.clone())
     };
-    let list = list.clone();
+    let picker = picker.clone();
     let status = status.clone();
     let handle = gio::spawn_blocking(move || {
         fetch_wizard_remote_folders(&NextcloudApi::new(), &server, &username)
@@ -1871,15 +1861,9 @@ fn populate_wizard_remote_picker(
             return;
         };
         match folders {
-            Some(folders) => {
-                for folder in folders {
-                    // Display without the leading slash (issue #91); the
-                    // stored value normalizes back to a path.
-                    list.append(folder.trim_start_matches('/'));
-                }
-            }
+            Some(folders) => picker.fill(&folders, None),
             // The dialog stays usable: the manual entry is the source of
-            // truth, an empty dropdown just offers no shortcuts.
+            // truth, an empty list just offers no shortcuts.
             None => status.set_text(t("Could not list the remote folders.")),
         }
     });
@@ -2272,6 +2256,46 @@ mod tests {
     }
 
     // ---- GTK smoke --------------------------------------------------------
+
+    #[test]
+    fn wizard_add_folder_skips_the_folders_already_added() {
+        use crate::ui::test_helpers::{dav_server, entry_row, label_texts, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let server = dav_server(&["Docs", "Photos"]);
+            seed_cache_for_tests(&account_id(&server, "alice"), "secret");
+            let parent = libadwaita::Window::new();
+            let dir = tempdir().unwrap();
+            let window = SetupWindow::new(
+                parent.upcast_ref::<gtk4::Widget>(),
+                ConfigStore::with_path(dir.path().join("settings.json")),
+                SetupCallbacks::default(),
+                None,
+            );
+            {
+                let mut state = window.context.state.borrow_mut();
+                state.server = server;
+                state.username = "alice".to_string();
+                state.folders.push(WizardFolder {
+                    local_root: "/tmp/nsync-wizard-docs".to_string(),
+                    remote_path: "/Docs".to_string(),
+                    space_id: None,
+                });
+            }
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            present_add_folder_dialog(&window.context, None, None);
+            let root = parent.upcast_ref::<gtk4::Widget>();
+            let remote = entry_row(root, "Remote folder");
+            pump_until(|| remote.text() != "/");
+
+            assert_eq!(remote.text(), "Photos");
+            assert!(label_texts(root).contains(&"Already synced".to_string()));
+            parent.destroy();
+            reset_locale();
+        });
+    }
 
     #[test]
     fn setup_window_construction_smoke() {

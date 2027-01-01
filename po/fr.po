@@ -3094,3 +3094,12 @@ msgstr "Impossible de charger la configuration"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Rien n'est synchronisé. Le fichier n'a pas été modifié : corrigez-le ou déplacez-le, puis rouvrez NextSync."
+
+msgid "Already synced"
+msgstr "Déjà synchronisé"
+
+msgid "Inside a synced folder"
+msgstr "Dans un dossier synchronisé"
+
+msgid "Contains a synced folder"
+msgstr "Contient un dossier synchronisé"
