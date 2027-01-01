@@ -2747,3 +2747,11 @@ msgstr "Vaše účty, složky a předvolby budou nahrazeny těmi ze souboru. Akt
 #: src/ui/settings.rs
 msgid "Replace"
 msgstr "Nahradit"
+
+#: src/ui/startup_error.rs
+msgid "Could not load the configuration"
+msgstr "Konfiguraci se nepodařilo načíst"
+
+#: src/ui/startup_error.rs
+msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
+msgstr "Nic se nesynchronizuje. Soubor nebyl změněn: opravte ho nebo přesuňte a znovu otevřete NextSync."

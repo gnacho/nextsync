@@ -2747,3 +2747,11 @@ msgstr "Konta, foldery i preferencje zostaną zastąpione tymi z pliku. Bieżąc
 #: src/ui/settings.rs
 msgid "Replace"
 msgstr "Zastąp"
+
+#: src/ui/startup_error.rs
+msgid "Could not load the configuration"
+msgstr "Nie udało się wczytać konfiguracji"
+
+#: src/ui/startup_error.rs
+msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
+msgstr "Nic nie jest synchronizowane. Plik nie został zmieniony: popraw go lub przenieś, a potem ponownie otwórz NextSync."

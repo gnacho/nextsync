@@ -36,6 +36,7 @@ pub mod safety_review;
 pub mod server_trash;
 pub mod settings;
 pub mod setup;
+pub mod startup_error;
 pub mod tray;
 pub mod tray_state;
 

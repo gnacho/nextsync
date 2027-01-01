@@ -2899,3 +2899,11 @@ msgstr "アカウント、フォルダー、設定はファイルの内容に置
 #: src/ui/settings.rs
 msgid "Replace"
 msgstr "置き換える"
+
+#: src/ui/startup_error.rs
+msgid "Could not load the configuration"
+msgstr "設定を読み込めませんでした"
+
+#: src/ui/startup_error.rs
+msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
+msgstr "同期は行われていません。ファイルは変更されていません。修正するか別の場所に移動してから、NextSync を開き直してください。"

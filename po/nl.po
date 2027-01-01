@@ -2747,3 +2747,11 @@ msgstr "Je accounts, mappen en voorkeuren worden vervangen door die uit het best
 #: src/ui/settings.rs
 msgid "Replace"
 msgstr "Vervangen"
+
+#: src/ui/startup_error.rs
+msgid "Could not load the configuration"
+msgstr "Kan de configuratie niet laden"
+
+#: src/ui/startup_error.rs
+msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
+msgstr "Er wordt niets gesynchroniseerd. Het bestand is niet gewijzigd: herstel of verplaats het en open NextSync opnieuw."

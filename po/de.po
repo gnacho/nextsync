@@ -3031,3 +3031,11 @@ msgstr "Ihre Konten, Ordner und Einstellungen werden durch die aus der Datei ers
 #: src/ui/settings.rs
 msgid "Replace"
 msgstr "Ersetzen"
+
+#: src/ui/startup_error.rs
+msgid "Could not load the configuration"
+msgstr "Die Konfiguration konnte nicht geladen werden"
+
+#: src/ui/startup_error.rs
+msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
+msgstr "Es wird nichts synchronisiert. Die Datei wurde nicht verändert: Korrigieren oder verschieben Sie sie und öffnen Sie NextSync erneut."

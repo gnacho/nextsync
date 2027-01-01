@@ -2829,3 +2829,11 @@ msgstr "您的账户、文件夹和偏好设置将被文件中的内容替换。
 #: src/ui/settings.rs
 msgid "Replace"
 msgstr "替换"
+
+#: src/ui/startup_error.rs
+msgid "Could not load the configuration"
+msgstr "无法加载配置"
+
+#: src/ui/startup_error.rs
+msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
+msgstr "当前没有进行任何同步。该文件未被更改：请修复或移走它，然后重新打开 NextSync。"

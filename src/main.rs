@@ -17,8 +17,9 @@ use nextsync::core::debounce::GlibTimeoutSource;
 use nextsync::nextcloud::credentials::CredentialsStore;
 use nextsync::nextcloud::push::NotifyPushClient;
 use nextsync::state::StateSnapshot;
-use nextsync::storage::config::ConfigStore;
+use nextsync::storage::config::{ConfigError, ConfigStore};
 use nextsync::ui::main_window::MainWindow;
+use nextsync::ui::startup_error::startup_error_window;
 use nextsync::ui::tray::{Tray, TrayCallbacks};
 
 const APPLICATION_ID: &str = "io.github.gnacho.nextsync";
@@ -73,6 +74,7 @@ fn main() {
     // Autostart (--background): start minimized to the tray instead of
     // presenting the window. The tray's Open action raises it later.
     let background = Rc::new(std::cell::Cell::new(false));
+    let startup_failed = Rc::new(std::cell::Cell::new(false));
     application.add_main_option(
         "background",
         glib::Char(0),
@@ -95,15 +97,21 @@ fn main() {
         let window_slot = window_slot.clone();
         let tray_slot = tray_slot.clone();
         let tray_subscription = tray_subscription.clone();
+        let startup_failed = startup_failed.clone();
         application.connect_startup(move |application| {
             let app = application
                 .downcast_ref::<libadwaita::Application>()
                 .unwrap();
+            // The window keeps the application running until it is closed.
+            let give_up = |path: Option<&std::path::Path>, error: &ConfigError| {
+                startup_failed.set(true);
+                startup_error_window(app, path, error).present();
+            };
             let config_store = match ConfigStore::new() {
                 Ok(store) => store,
                 Err(error) => {
                     eprintln!("Could not locate configuration: {error}");
-                    std::process::exit(1);
+                    return give_up(None, &error);
                 }
             };
             let config = match config_store.load() {
@@ -111,7 +119,7 @@ fn main() {
 
                 Err(error) => {
                     eprintln!("Could not load configuration: {error}");
-                    std::process::exit(1);
+                    return give_up(Some(config_store.path()), &error);
                 }
             };
 
@@ -359,16 +367,21 @@ fn main() {
     {
         let window_slot = window_slot.clone();
         let background = background.clone();
-        application.connect_activate(move |_application| {
+        application.connect_activate(move |application| {
             if let Some(main) = window_slot.borrow().as_ref() {
                 if presents_window(&background) {
                     main.borrow().window().present();
                 }
+            } else if let Some(error_window) = application.active_window() {
+                error_window.present();
             }
         });
     }
 
     application.run();
+    if startup_failed.get() {
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]

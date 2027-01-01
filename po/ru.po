@@ -3040,3 +3040,11 @@ msgstr "Ваши учётные записи, папки и настройки �
 #: src/ui/settings.rs
 msgid "Replace"
 msgstr "Заменить"
+
+#: src/ui/startup_error.rs
+msgid "Could not load the configuration"
+msgstr "Не удалось загрузить конфигурацию"
+
+#: src/ui/startup_error.rs
+msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
+msgstr "Синхронизация не выполняется. Файл не изменён: исправьте или переместите его и снова откройте NextSync."

@@ -3086,3 +3086,11 @@ msgstr "Vos comptes, dossiers et préférences seront remplacés par ceux du fic
 #: src/ui/settings.rs
 msgid "Replace"
 msgstr "Remplacer"
+
+#: src/ui/startup_error.rs
+msgid "Could not load the configuration"
+msgstr "Impossible de charger la configuration"
+
+#: src/ui/startup_error.rs
+msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
+msgstr "Rien n'est synchronisé. Le fichier n'a pas été modifié : corrigez-le ou déplacez-le, puis rouvrez NextSync."
