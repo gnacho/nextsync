@@ -59,6 +59,8 @@ struct State {
     moves_change_etags: bool,
     /// A change only moves the ETag of the entry and of its folder.
     etags_stay_below: bool,
+    /// The `Destination` of every file moved, as it was sent.
+    destinations: Vec<String>,
 }
 
 /// How the body of a GET leaves the server.
@@ -162,6 +164,11 @@ impl Server {
     /// How often the user id was asked for.
     pub fn user_lookups(&self) -> usize {
         self.state.lock().unwrap().user_lookups
+    }
+
+    /// Where files were asked to be moved to, still encoded.
+    pub fn destinations(&self) -> Vec<String> {
+        self.state.lock().unwrap().destinations.clone()
     }
 
     pub fn set_user(&self, user: &str) {
@@ -511,6 +518,7 @@ fn respond(
             (201, Vec::new())
         }
         "MOVE" => {
+            state.destinations.push(headers["destination"].clone());
             let target = native_engine::http::percent_decode(&headers["destination"]);
             let root = format!("/remote.php/dav/files/{}/", state.user);
             let Some((_, to)) = target.split_once(&root) else {
