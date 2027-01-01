@@ -660,6 +660,50 @@ fn looking_for_what_stays_costs_a_few_requests_per_folder() {
     }
 }
 
+/// The server may lock a folder, or only let it be read.
+#[test]
+fn a_refused_folder_deletion_costs_a_few_requests_per_folder() {
+    const DEPTH: usize = 50;
+    let folders: Vec<String> = (1..=DEPTH).map(|n| vec!["d"; n].join("/")).collect();
+    let (server, root) = synced(&[&format!("{}/a", folders[DEPTH - 1]), "keep.txt"]);
+    let root = root.path();
+    for folder in &folders {
+        server.fail("DELETE", folder, 423, 3);
+    }
+    let first = listings_to_delete(&server, root, "d");
+    assert!(first <= 4 * DEPTH + 10, "{first}");
+    for _ in 0..2 {
+        assert_eq!(sync_unguarded(&server, root).exit, ExitState::Failed);
+        let log = server.take_log();
+        let listings = log.iter().filter(|l| l.starts_with("PROPFIND")).count();
+        assert!(listings <= 2 * DEPTH + 10, "{listings}");
+    }
+    assert_eq!(sync_unguarded(&server, root).exit, ExitState::Success);
+    assert!(!server.exists("d"));
+    assert_settled(&server, root);
+}
+
+#[test]
+fn what_arrives_after_a_refused_deletion_survives() {
+    let (server, root) = synced(&["docs/sub/b", "docs/other/c", "keep.txt"]);
+    let root = root.path();
+    std::fs::remove_dir_all(root.join("docs")).unwrap();
+    server.fail("DELETE", "docs", 423, 1);
+    let server = Arc::new(server);
+    let late = Arc::clone(&server);
+    // The folder was looked at and nothing in it had to stay.
+    let sink = OnEvent::new("delete", move || late.write("docs/sub/.h", "hidden here"));
+    let mut cfg = config(&server, root);
+    cfg.delete_guard.enabled = false;
+    Engine::new(cfg).run(&sink, &CancelToken::new()).unwrap();
+    for _ in 0..3 {
+        sync_unguarded(&server, root);
+    }
+    assert_eq!(server.read("docs/sub/.h").as_deref(), Some("hidden here"));
+    assert!(!server.exists("docs/other"));
+    assert_settled(&server, root);
+}
+
 /// An older version uploaded the state of a folder configured inside this one,
 /// and the journal still lists it (#428).
 #[test]
