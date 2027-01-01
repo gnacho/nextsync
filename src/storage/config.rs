@@ -567,10 +567,10 @@ pub fn validate_config(value: Value) -> Result<Config, ConfigError> {
         }
     };
     if version > SCHEMA_VERSION as i64 {
-        return Err(ConfigError::new(format!(
-            "Configuration schema {} is newer than this application supports.",
-            version
-        )));
+        return Err(ConfigError::with_values(
+            "Configuration schema {version} is newer than this application supports.",
+            vec![("{version}", version.to_string())],
+        ));
     }
 
     migrate_to_v3(&mut data);
@@ -597,6 +597,42 @@ pub fn validate_config(value: Value) -> Result<Config, ConfigError> {
         logging,
         network,
     })
+}
+
+/// Read an exported configuration, from this version or an older one.
+///
+/// Unlike [`validate_config`], which fills in whatever is missing, this refuses
+/// a file that does not look like an export (issue #398), and folders that
+/// could not be added one by one (issue #428).
+pub fn parse_export(content: &[u8]) -> Result<Config, ConfigError> {
+    let foreign = || ConfigError::new("This file is not a NextSync configuration.");
+    let value: Value = serde_json::from_slice(content).map_err(|_| foreign())?;
+    let version = value
+        .get("schema_version")
+        .and_then(Value::as_i64)
+        .ok_or_else(foreign)?;
+    let has_accounts = match value.get("accounts") {
+        Some(accounts) => accounts.is_array(),
+        None => version <= 2 && value.get("account").is_some_and(Value::is_object),
+    };
+    if !has_accounts {
+        return Err(foreign());
+    }
+    let config = validate_config(value)?;
+    let mut ids = HashSet::new();
+    if !config
+        .accounts
+        .iter()
+        .all(|account| ids.insert(&account.id))
+    {
+        return Err(ConfigError::new(
+            "An account with the same server and username already exists.",
+        ));
+    }
+    match first_overlap(&config.accounts) {
+        Some(error) => Err(error),
+        None => Ok(config),
+    }
 }
 
 /// Default local sync root (`$HOME/NextCloud`), as in `util/paths.py`.
@@ -701,49 +737,31 @@ impl ConfigStore {
     pub fn save(&self, config: &Config) -> Result<(), ConfigError> {
         let mut payload = config.clone();
         payload.schema_version = SCHEMA_VERSION;
-
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| ConfigError::new("Configuration path has no parent directory."))?;
-        ensure_private_directory(parent).map_err(|error| {
-            ConfigError::new(format!(
-                "Could not create directory for {}: {}",
-                self.path.display(),
-                error
-            ))
-        })?;
-
         let content = serde_json::to_string_pretty(&payload).map_err(|error| {
             ConfigError::new(format!("Could not serialize configuration: {error}"))
         })? + "\n";
+        write_private(&self.path, content.as_bytes())
+    }
 
-        let temporary = temporary_path(&self.path);
-        let write_result = (|| -> io::Result<()> {
-            let mut handle = fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&temporary)?;
-            handle.write_all(content.as_bytes())?;
-            handle.sync_all()?;
-            drop(handle);
-            fs::rename(&temporary, &self.path)?;
-            // Durability: an fsync of the directory makes the rename itself
-            // survive a power cut, not just the file contents (issue #136).
-            fs::File::open(parent)?.sync_all()?;
-            Ok(())
-        })();
-        if let Err(error) = write_result {
-            let _ = fs::remove_file(&temporary);
-            return Err(ConfigError::new(format!(
-                "Could not save {}: {}",
+    /// Where [`ConfigStore::import`] leaves the configuration it replaces.
+    /// There is only one, the last.
+    pub fn backup_path(&self) -> PathBuf {
+        let mut name = self.path.as_os_str().to_os_string();
+        name.push(".backup");
+        PathBuf::from(name)
+    }
+
+    /// Copy the settings file as it is, even if it does not load.
+    fn back_up(&self) -> Result<(), ConfigError> {
+        match fs::read(&self.path) {
+            Ok(content) => write_private(&self.backup_path(), &content),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(ConfigError::new(format!(
+                "Could not load {}: {}",
                 self.path.display(),
                 error
-            )));
+            ))),
         }
-        Ok(())
     }
 
     /// Add a validated account, persisting immediately. The account is
@@ -796,17 +814,19 @@ impl ConfigStore {
         Ok(folders_on(&self.load()?.accounts, local_root) > 1)
     }
 
-    /// Replace the whole configuration with an imported one. Its folders that
-    /// are not configured here yet are being added, and their journals get
-    /// the same treatment as in [`ConfigStore::add_folder`].
+    /// Replace the whole configuration with an imported one, keeping a copy of
+    /// the current file. The folders that are not configured here yet are being
+    /// added and the ones that are not in the import are being removed: their
+    /// journals get the same treatment as in [`ConfigStore::add_folder`] and
+    /// [`ConfigStore::remove_folder`].
     pub fn import(&self, imported: &Config) -> Result<(), ConfigError> {
-        let known: HashSet<_> = self
-            .load()
-            .unwrap_or_default()
-            .accounts
-            .iter()
-            .flat_map(folder_pairs)
-            .collect();
+        let current = self.load();
+        // Importing the same file again must not lose the earlier copy.
+        if current.as_ref() != Ok(imported) {
+            self.back_up()?;
+        }
+        let current = current.unwrap_or_default();
+        let known: HashSet<_> = current.accounts.iter().flat_map(folder_pairs).collect();
         for account in &imported.accounts {
             for (folder, pair) in account.folders.iter().zip(folder_pairs(account)) {
                 if !known.contains(&pair) {
@@ -814,7 +834,16 @@ impl ConfigStore {
                 }
             }
         }
-        self.save(imported)
+        self.save(imported)?;
+        let kept: HashSet<_> = imported.accounts.iter().flat_map(folder_pairs).collect();
+        for account in &current.accounts {
+            for (folder, pair) in account.folders.iter().zip(folder_pairs(account)) {
+                if !kept.contains(&pair) {
+                    set_aside_journal(&folder.local_root);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Remove an account by id, returning `false` when it did not exist.
@@ -1046,6 +1075,47 @@ fn set_aside_journal(local_root: &str) {
     if let Err(error) = native_engine::db::set_aside(&journal) {
         eprintln!("could not set aside {}: {error}", journal.display());
     }
+}
+
+/// Write a file atomically (tmp file + rename), readable only by the user.
+fn write_private(path: &Path, content: &[u8]) -> Result<(), ConfigError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| ConfigError::new("Configuration path has no parent directory."))?;
+    ensure_private_directory(parent).map_err(|error| {
+        ConfigError::new(format!(
+            "Could not create directory for {}: {}",
+            path.display(),
+            error
+        ))
+    })?;
+
+    let temporary = temporary_path(path);
+    let write_result = (|| -> io::Result<()> {
+        let mut handle = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        handle.write_all(content)?;
+        handle.sync_all()?;
+        drop(handle);
+        fs::rename(&temporary, path)?;
+        // Durability: an fsync of the directory makes the rename itself
+        // survive a power cut, not just the file contents (issue #136).
+        fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temporary);
+        return Err(ConfigError::new(format!(
+            "Could not save {}: {}",
+            path.display(),
+            error
+        )));
+    }
+    Ok(())
 }
 
 /// Counter for unique temporary names within this process.
@@ -1896,7 +1966,7 @@ mod tests {
         let cfg = json!({ "schema_version": 8 });
         let err = validate_config(cfg).unwrap_err();
         assert!(err
-            .message
+            .to_string()
             .contains("Configuration schema 8 is newer than this application supports"));
     }
 
@@ -2879,6 +2949,160 @@ mod tests {
         assert!(known.is_file());
         assert!(!new.exists() && previous(&new).is_file());
         assert_eq!(store.load().unwrap().accounts[0].folders.len(), 2);
+    }
+
+    // ---- importing (issue #398) -------------------------------------------
+
+    fn export(accounts: Value) -> Vec<u8> {
+        json!({"schema_version": SCHEMA_VERSION, "accounts": accounts})
+            .to_string()
+            .into_bytes()
+    }
+
+    fn exported_account(login: &str, roots: &[&str]) -> Value {
+        let folders: Vec<Value> = roots
+            .iter()
+            .enumerate()
+            .map(|(index, root)| json!({"local_root": root, "remote_path": format!("/{index}")}))
+            .collect();
+        json!({
+            "server_url": "https://cloud.example.com",
+            "login_name": login,
+            "folders": folders,
+        })
+    }
+
+    #[test]
+    fn a_file_that_is_not_an_export_is_refused() {
+        for content in [
+            "",
+            "[]",
+            "{}",
+            r#"{"name": "package", "version": "1.0.0"}"#,
+            r#"{"accounts": []}"#,
+            r#"{"schema_version": 7}"#,
+            r#"{"schema_version": 7, "accounts": {}}"#,
+            r#"{"schema_version": 7, "account": {"login_name": "alice"}}"#,
+            r#"{"schema_version": 2, "account": null}"#,
+            r#"{"schema_version": "7", "accounts": []}"#,
+        ] {
+            let error = parse_export(content.as_bytes()).expect_err(content);
+            assert_eq!(
+                error.message, "This file is not a NextSync configuration.",
+                "{content}"
+            );
+        }
+        let newer = parse_export(br#"{"schema_version": 99, "accounts": []}"#).unwrap_err();
+        assert!(newer.to_string().contains("99"));
+    }
+
+    #[test]
+    fn exports_of_every_schema_are_migrated() {
+        let current = parse_export(&export(json!([exported_account("alice", &["/a"])]))).unwrap();
+        assert_eq!(current.accounts[0].folders.len(), 1);
+
+        for version in [1, 2] {
+            let old = json!({
+                "schema_version": version,
+                "account": {
+                    "server_url": "https://cloud.example.com",
+                    "login_name": "alice",
+                    "local_root": "/a",
+                    "remote_path": "/0",
+                },
+            });
+            let config = parse_export(old.to_string().as_bytes()).unwrap();
+            assert_eq!(config.schema_version, SCHEMA_VERSION);
+            assert_eq!(config.accounts.len(), 1, "schema {version}");
+            assert_eq!(config.accounts[0].folders[0].local_root, "/a");
+        }
+        let config = Config {
+            accounts: current.accounts.clone(),
+            ..Config::default()
+        };
+        let text = serde_json::to_vec_pretty(&config).unwrap();
+        assert_eq!(parse_export(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn an_export_that_would_not_load_or_repeats_folders_is_refused() {
+        let mut out_of_range = exported_account("alice", &["/a"]);
+        out_of_range["sync"] = json!({"remote_interval_minutes": 0});
+        assert!(parse_export(&export(json!([out_of_range]))).is_err());
+        let alice = exported_account("alice", &[]);
+        assert!(parse_export(&export(json!([alice, alice]))).is_err());
+
+        for accounts in [
+            json!([exported_account("alice", &["/data/nc", "/data/nc"])]),
+            json!([
+                exported_account("alice", &["/data/nc"]),
+                exported_account("bob", &["/data/nc"])
+            ]),
+            json!([
+                exported_account("alice", &["/data/nc/work"]),
+                exported_account("bob", &["/data/nc"])
+            ]),
+        ] {
+            let error = parse_export(&export(accounts)).unwrap_err().to_string();
+            assert!(error.contains("/data/nc"), "{error}");
+        }
+        let mut same_pair = exported_account("alice", &["/data/nc"]);
+        let folder = same_pair["folders"][0].clone();
+        same_pair["folders"].as_array_mut().unwrap().push(folder);
+        let error = parse_export(&export(json!([same_pair]))).unwrap_err();
+        assert!(error.to_string().contains("/data/nc"));
+    }
+
+    #[test]
+    fn importing_keeps_one_private_copy_of_the_replaced_settings() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let store = ConfigStore::with_path(path.clone());
+        let imported =
+            |login: &str| parse_export(&export(json!([exported_account(login, &[])]))).unwrap();
+        // Nothing to copy yet.
+        store.import(&imported("alice")).unwrap();
+        assert!(!store.backup_path().exists());
+
+        let first = std::fs::read(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        store.import(&imported("bob")).unwrap();
+        // The same file again: there is nothing new to lose.
+        store.import(&imported("bob")).unwrap();
+        assert_eq!(std::fs::read(store.backup_path()).unwrap(), first);
+        for file in [&path, &store.backup_path()] {
+            let mode = std::fs::metadata(file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // Even one that does not load is worth a copy.
+        std::fs::write(&path, "{broken").unwrap();
+        store.import(&imported("carol")).unwrap();
+        assert_eq!(std::fs::read(store.backup_path()).unwrap(), b"{broken");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn importing_sets_aside_the_journals_of_the_folders_it_drops() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        for root in [&one, &two] {
+            store
+                .add_folder(&alice, &folder_fixture(root.to_str().unwrap(), "/A"))
+                .unwrap();
+        }
+        let (kept, dropped) = (journal_in(&one, Some("x")), journal_in(&two, Some("x")));
+        let mut config = store.load().unwrap();
+        config.accounts[0].folders.pop();
+
+        store.import(&config).unwrap();
+
+        assert!(kept.is_file());
+        assert!(!dropped.exists() && previous(&dropped).is_file());
     }
 
     /// "Sign in again" with another user before the first run gave the journal

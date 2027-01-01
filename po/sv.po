@@ -2723,3 +2723,27 @@ msgstr "{folder} och {other} är samma lokala mapp, eller så innehåller den en
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Den här mappen kan inte flyttas till papperskorgen eftersom den överlappar {folder}, som också synkroniseras."
+
+#: src/storage/config.rs
+msgid "This file is not a NextSync configuration."
+msgstr "Den här filen är inte en NextSync-konfiguration."
+
+#: src/storage/config.rs
+msgid "Configuration schema {version} is newer than this application supports."
+msgstr "Konfigurationsschemat {version} är nyare än vad det här programmet stöder."
+
+#: src/ui/settings.rs
+msgid "Could not import the configuration"
+msgstr "Det gick inte att importera konfigurationen"
+
+#: src/ui/settings.rs
+msgid "Replace the current configuration?"
+msgstr "Ersätta den nuvarande konfigurationen?"
+
+#: src/ui/settings.rs
+msgid "Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}."
+msgstr "Dina konton, mappar och inställningar ersätts med dem i filen. Den nuvarande konfigurationen sparas som {file}."
+
+#: src/ui/settings.rs
+msgid "Replace"
+msgstr "Ersätt"

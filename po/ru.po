@@ -3016,3 +3016,27 @@ msgstr "{folder} и {other}: это одна и та же локальная п�
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Эту папку нельзя переместить в корзину: она пересекается с {folder}, которая тоже синхронизируется."
+
+#: src/storage/config.rs
+msgid "This file is not a NextSync configuration."
+msgstr "Этот файл не является конфигурацией NextSync."
+
+#: src/storage/config.rs
+msgid "Configuration schema {version} is newer than this application supports."
+msgstr "Схема конфигурации {version} новее, чем поддерживает это приложение."
+
+#: src/ui/settings.rs
+msgid "Could not import the configuration"
+msgstr "Не удалось импортировать конфигурацию"
+
+#: src/ui/settings.rs
+msgid "Replace the current configuration?"
+msgstr "Заменить текущую конфигурацию?"
+
+#: src/ui/settings.rs
+msgid "Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}."
+msgstr "Ваши учётные записи, папки и настройки будут заменены данными из файла. Текущая конфигурация будет сохранена в {file}."
+
+#: src/ui/settings.rs
+msgid "Replace"
+msgstr "Заменить"

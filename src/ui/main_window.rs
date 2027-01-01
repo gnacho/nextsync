@@ -1420,6 +1420,15 @@ impl MainWindow {
         self.present_account(account_id.as_deref());
     }
 
+    /// An import replaces the accounts too, not only their folders.
+    fn refresh_after_import(&mut self) {
+        match self.config_store.load() {
+            Ok(config) => self.account_manager.sync_accounts(&config),
+            Err(error) => self.logger.append(&format!("import: {error}")),
+        }
+        self.refresh_after_config_change();
+    }
+
     fn refresh_overlap_banner(&self) {
         let overlap = first_overlap(&self.config.accounts);
         if let Some(error) = &overlap {
@@ -1812,6 +1821,14 @@ impl MainWindow {
                 Some(Rc::new(move || {
                     if let Some(main) = weak.upgrade() {
                         main.borrow_mut().refresh_after_config_change();
+                    }
+                }))
+            },
+            on_imported: {
+                let weak = weak.clone();
+                Some(Rc::new(move || {
+                    if let Some(main) = weak.upgrade() {
+                        main.borrow_mut().refresh_after_import();
                     }
                 }))
             },
@@ -3581,6 +3598,67 @@ mod tests {
                 view._account_runtime.account.folders.is_empty(),
                 "removed folder disappears without restart"
             );
+        });
+    }
+
+    /// Issue #398: every account follows an import, not only the active one.
+    #[test]
+    fn an_import_refreshes_every_account_in_place() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            use crate::storage::config::{AccountConfig, FolderConfig};
+            let dir = tempfile::tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let account = |login: &str| AccountConfig {
+                login_name: login.to_string(),
+                id: String::new(),
+                ..window_account()
+            };
+            let alice = store.add_account(&account("alice")).unwrap();
+            let bob = store.add_account(&account("bob")).unwrap();
+            let config = store.load().unwrap();
+            let app = libadwaita::Application::builder()
+                .application_id("io.github.gnacho.nextsync")
+                .build();
+            let mut manager = AccountManager::new(Rc::new(RefCell::new(
+                crate::core::debounce::FakeTimeoutSource::default(),
+            )));
+            manager.start(&config);
+            let mut window = MainWindow::new(
+                &app,
+                config,
+                store.clone(),
+                manager,
+                crate::core::log::LogBuffer::new(),
+                None,
+                Weak::new(),
+            );
+            window.present_account(Some(&alice));
+
+            // Without alice, with a folder for bob and with carol.
+            let other = ConfigStore::with_path(dir.path().join("other.json"));
+            other.add_account(&account("bob")).unwrap();
+            other
+                .add_folder(
+                    &bob,
+                    &FolderConfig {
+                        id: String::new(),
+                        local_root: dir.path().join("one").to_string_lossy().into_owned(),
+                        remote_path: "/one".to_string(),
+                        space_id: None,
+                        size_confirmed: false,
+                    },
+                )
+                .unwrap();
+            let carol = other.add_account(&account("carol")).unwrap();
+            store.import(&other.load().unwrap()).unwrap();
+            window.refresh_after_import();
+
+            let runtimes = window.account_manager.runtimes();
+            assert_eq!(runtimes.len(), 2);
+            assert_eq!(runtimes[&bob].folders().len(), 1);
+            assert!(runtimes.contains_key(&carol));
+            assert_eq!(window.account_rows.len(), 2);
+            assert_eq!(window.active_account_id.as_deref(), Some(bob.as_str()));
         });
     }
 

@@ -2970,3 +2970,27 @@ msgstr "{folder} e {other} sono la stessa cartella locale, oppure una contiene l
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Questa cartella non può essere spostata nel cestino perché si sovrappone a {folder}, che è anch'essa sincronizzata."
+
+#: src/storage/config.rs
+msgid "This file is not a NextSync configuration."
+msgstr "Questo file non è una configurazione di NextSync."
+
+#: src/storage/config.rs
+msgid "Configuration schema {version} is newer than this application supports."
+msgstr "Lo schema di configurazione {version} è più recente di quelli supportati da questa applicazione."
+
+#: src/ui/settings.rs
+msgid "Could not import the configuration"
+msgstr "Impossibile importare la configurazione"
+
+#: src/ui/settings.rs
+msgid "Replace the current configuration?"
+msgstr "Sostituire la configurazione attuale?"
+
+#: src/ui/settings.rs
+msgid "Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}."
+msgstr "Account, cartelle e preferenze saranno sostituiti da quelli del file. La configurazione attuale sarà salvata in {file}."
+
+#: src/ui/settings.rs
+msgid "Replace"
+msgstr "Sostituisci"

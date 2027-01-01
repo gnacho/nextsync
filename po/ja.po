@@ -2875,3 +2875,27 @@ msgstr "{folder} と {other} は同じローカルフォルダーか、一方が
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "このフォルダーは、同じく同期中の {folder} と重なっているため、ゴミ箱に移動できません。"
+
+#: src/storage/config.rs
+msgid "This file is not a NextSync configuration."
+msgstr "このファイルは NextSync の設定ではありません。"
+
+#: src/storage/config.rs
+msgid "Configuration schema {version} is newer than this application supports."
+msgstr "設定スキーマ {version} は、このアプリが対応しているものより新しいバージョンです。"
+
+#: src/ui/settings.rs
+msgid "Could not import the configuration"
+msgstr "設定をインポートできませんでした"
+
+#: src/ui/settings.rs
+msgid "Replace the current configuration?"
+msgstr "現在の設定を置き換えますか？"
+
+#: src/ui/settings.rs
+msgid "Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}."
+msgstr "アカウント、フォルダー、設定はファイルの内容に置き換えられます。現在の設定は {file} に保存されます。"
+
+#: src/ui/settings.rs
+msgid "Replace"
+msgstr "置き換える"

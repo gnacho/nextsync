@@ -2805,3 +2805,27 @@ msgstr "{folder} 和 {other} 是同一个本地文件夹，或者其中一个包
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "无法将此文件夹移到回收站，因为它与同样在同步的 {folder} 重叠。"
+
+#: src/storage/config.rs
+msgid "This file is not a NextSync configuration."
+msgstr "此文件不是 NextSync 配置。"
+
+#: src/storage/config.rs
+msgid "Configuration schema {version} is newer than this application supports."
+msgstr "配置架构 {version} 比此应用支持的版本更新。"
+
+#: src/ui/settings.rs
+msgid "Could not import the configuration"
+msgstr "无法导入配置"
+
+#: src/ui/settings.rs
+msgid "Replace the current configuration?"
+msgstr "要替换当前配置吗？"
+
+#: src/ui/settings.rs
+msgid "Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}."
+msgstr "您的账户、文件夹和偏好设置将被文件中的内容替换。当前配置将保存为 {file}。"
+
+#: src/ui/settings.rs
+msgid "Replace"
+msgstr "替换"

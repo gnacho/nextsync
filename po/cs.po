@@ -2723,3 +2723,27 @@ msgstr "{folder} a {other} jsou stejná místní složka, nebo jedna obsahuje dr
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Tuto složku nelze přesunout do koše, protože se překrývá se složkou {folder}, která se také synchronizuje."
+
+#: src/storage/config.rs
+msgid "This file is not a NextSync configuration."
+msgstr "Tento soubor není konfigurace NextSync."
+
+#: src/storage/config.rs
+msgid "Configuration schema {version} is newer than this application supports."
+msgstr "Schéma konfigurace {version} je novější, než tato aplikace podporuje."
+
+#: src/ui/settings.rs
+msgid "Could not import the configuration"
+msgstr "Konfiguraci se nepodařilo importovat"
+
+#: src/ui/settings.rs
+msgid "Replace the current configuration?"
+msgstr "Nahradit aktuální konfiguraci?"
+
+#: src/ui/settings.rs
+msgid "Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}."
+msgstr "Vaše účty, složky a předvolby budou nahrazeny těmi ze souboru. Aktuální konfigurace se uloží jako {file}."
+
+#: src/ui/settings.rs
+msgid "Replace"
+msgstr "Nahradit"
