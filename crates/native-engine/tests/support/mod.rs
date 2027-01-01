@@ -9,7 +9,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-const PREFIX: &str = "/remote.php/dav/files/user";
+const USER_ENDPOINT: &str = "/ocs/v2.php/cloud/user";
 /// `getlastmodified` of every file, and the same instant in epoch seconds.
 const MODIFIED: &str = "Sun, 06 Nov 1994 08:49:37 GMT";
 pub const MODIFIED_EPOCH: i64 = 784_111_777;
@@ -35,6 +35,14 @@ struct Hook {
 
 #[derive(Default)]
 struct State {
+    /// The user id. Paths of any other user answer 404, as Nextcloud does
+    /// since 35.0.4 even when the other name is this user's email (#380).
+    user: String,
+    /// How the user endpoint answers, and how often it was asked.
+    user_status: u16,
+    user_lookups: usize,
+    /// Chunks of unfinished uploads, by `<transfer>/<chunk>`.
+    chunks: BTreeMap<String, Vec<u8>>,
     nodes: BTreeMap<String, Node>,
     clock: u64,
     failures: Vec<Failure>,
@@ -114,9 +122,18 @@ pub struct Server {
 
 impl Server {
     pub fn start() -> Self {
+        Self::start_for("user")
+    }
+
+    /// A server whose only account has the user id `user`.
+    pub fn start_for(user: &str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let state = Arc::new(Mutex::new(State::default()));
+        let state = Arc::new(Mutex::new(State {
+            user: user.to_string(),
+            user_status: 200,
+            ..State::default()
+        }));
         state.lock().unwrap().put("", None);
         let stop = Arc::new(AtomicBool::new(false));
         let (shared, stopped) = (Arc::clone(&state), Arc::clone(&stop));
@@ -135,6 +152,20 @@ impl Server {
             stop,
             thread: Some(thread),
         }
+    }
+
+    /// Answer the user endpoint with `status` from now on.
+    pub fn user_endpoint(&self, status: u16) {
+        self.state.lock().unwrap().user_status = status;
+    }
+
+    /// How often the user id was asked for.
+    pub fn user_lookups(&self) -> usize {
+        self.state.lock().unwrap().user_lookups
+    }
+
+    pub fn set_user(&self, user: &str) {
+        self.state.lock().unwrap().user = user.to_string();
     }
 
     pub fn mkdir(&self, path: &str) {
@@ -273,7 +304,11 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
     let method = words.next().unwrap().to_string();
     let target = native_engine::http::percent_decode(words.next().unwrap());
     let path = target
-        .strip_prefix(PREFIX)
+        .strip_prefix(&format!(
+            "/remote.php/dav/files/{}",
+            shared.lock().unwrap().user
+        ))
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
         .unwrap_or(&target)
         .trim_matches('/')
         .to_string();
@@ -359,6 +394,18 @@ fn respond(
     headers: &BTreeMap<String, String>,
     body: Vec<u8>,
 ) -> (u16, Vec<u8>) {
+    if format!("/{path}").starts_with(USER_ENDPOINT) {
+        state.user_lookups += 1;
+        let body = format!(
+            r#"{{"ocs":{{"meta":{{"statuscode":200}},"data":{{"id":"{}"}}}}}}"#,
+            state.user
+        );
+        return match headers.get("ocs-apirequest") {
+            Some(_) if state.user_status == 200 => (200, body.into_bytes()),
+            Some(_) => (state.user_status, Vec::new()),
+            None => (412, Vec::new()),
+        };
+    }
     state.log.push(format!("{method} {path}"));
     if let Some(index) = state
         .hooks
@@ -375,12 +422,20 @@ fn respond(
         failure.left -= 1;
         return (failure.status, Vec::new());
     }
+    let uploads = format!("remote.php/dav/uploads/{}/", state.user);
+    if let Some(upload) = path.strip_prefix(&uploads) {
+        return respond_upload(state, method, upload, headers, body);
+    }
+    if path.starts_with("remote.php/dav/") {
+        return (if method == "MKCOL" { 409 } else { 404 }, Vec::new());
+    }
     match method {
         "PROPFIND" => {
             if !state.nodes.contains_key(path) {
                 return (404, Vec::new());
             }
             let deep = headers.get("depth").map(String::as_str) == Some("1");
+            let user = native_engine::http::percent_encode_path(&state.user);
             let mut xml = String::from("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">");
             for (name, node) in &state.nodes {
                 let child = deep && !name.is_empty() && parent(name) == path;
@@ -400,7 +455,7 @@ fn respond(
                     ""
                 };
                 xml.push_str(&format!(
-                    "<d:response><d:href>{PREFIX}/{name}{slash}</d:href><d:propstat><d:prop>\
+                    "<d:response><d:href>/remote.php/dav/files/{user}/{name}{slash}</d:href><d:propstat><d:prop>\
                      <d:getetag>\"e{}\"</d:getetag><d:getlastmodified>{MODIFIED}</d:getlastmodified>\
                      <oc:fileid>{}</oc:fileid>{kind}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
                     node.etag, node.id
@@ -457,7 +512,10 @@ fn respond(
         }
         "MOVE" => {
             let target = native_engine::http::percent_decode(&headers["destination"]);
-            let (_, to) = target.split_once(PREFIX).unwrap();
+            let root = format!("/remote.php/dav/files/{}/", state.user);
+            let Some((_, to)) = target.split_once(&root) else {
+                return (404, Vec::new());
+            };
             let to = to.trim_matches('/').to_string();
             let Some(node) = state.nodes.get(path) else {
                 return (404, Vec::new());
@@ -489,5 +547,41 @@ fn respond(
             (204, Vec::new())
         }
         _ => (405, Vec::new()),
+    }
+}
+
+/// Chunked upload v2: a folder of chunks that a `MOVE` of `.file` assembles.
+fn respond_upload(
+    state: &mut State,
+    method: &str,
+    upload: &str,
+    headers: &BTreeMap<String, String>,
+    body: Vec<u8>,
+) -> (u16, Vec<u8>) {
+    match method {
+        "MKCOL" => (201, Vec::new()),
+        "PUT" => {
+            state.chunks.insert(upload.to_string(), body);
+            (201, Vec::new())
+        }
+        "MOVE" => {
+            let destination = native_engine::http::percent_decode(&headers["destination"]);
+            let root = format!("/remote.php/dav/files/{}/", state.user);
+            let Some((_, target)) = destination.split_once(&root) else {
+                return (404, Vec::new());
+            };
+            let transfer = format!("{}/", parent(upload));
+            let mut content = Vec::new();
+            state.chunks.retain(|name, chunk| {
+                let mine = name.starts_with(&transfer);
+                if mine {
+                    content.append(chunk);
+                }
+                !mine
+            });
+            state.put(target, Some(content));
+            (201, Vec::new())
+        }
+        _ => (404, Vec::new()),
     }
 }

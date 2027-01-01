@@ -547,6 +547,7 @@ struct Endpoints {
     remote_root: String,
     /// Upload staging root (Nextcloud chunked v2) or space root (OpenCloud TUS).
     upload_root: String,
+    /// WebDAV root of the OpenCloud space, or of the user's files on Nextcloud.
     space_root: String,
 }
 
@@ -567,7 +568,7 @@ impl Engine {
         let endpoints = self.endpoints(&http)?;
         std::fs::create_dir_all(&self.cfg.local_root)?;
         if !self.cfg.dry_run {
-            self.ensure_remote_root(&http)?;
+            self.ensure_remote_root(&http, &endpoints)?;
         }
 
         let identity = journal_identity(&self.cfg, &endpoints);
@@ -2031,27 +2032,14 @@ impl Engine {
         Ok((etag, listing))
     }
 
-    fn ensure_remote_root(&self, http: &HttpClient) -> Result<()> {
+    fn ensure_remote_root(&self, http: &HttpClient, ep: &Endpoints) -> Result<()> {
         let segments: Vec<&str> = self
             .cfg
             .remote_path
             .split('/')
             .filter(|s| !s.is_empty())
             .collect();
-        let mut current = match self.cfg.provider {
-            Provider::Nextcloud => format!(
-                "{}/remote.php/dav/files/{}",
-                self.cfg.base_url,
-                percent_encode_path(&self.cfg.username)
-            ),
-            Provider::OpenCloud => {
-                let space = match &self.cfg.space_id {
-                    Some(id) => id.clone(),
-                    None => resolve_space(http, &self.cfg.base_url)?,
-                };
-                format!("{}/dav/spaces/{}", self.cfg.base_url, space)
-            }
-        };
+        let mut current = ep.space_root.clone();
         for seg in segments {
             current = format!("{current}/{}", percent_encode_path(seg));
             // PROPFIND first: in a space where folders cannot be created, a
@@ -2086,19 +2074,16 @@ impl Engine {
     fn endpoints(&self, http: &HttpClient) -> Result<Endpoints> {
         match self.cfg.provider {
             Provider::Nextcloud => {
-                let base = format!(
-                    "{}/remote.php/dav/files/{}",
-                    self.cfg.base_url,
-                    percent_encode_path(&self.cfg.username)
-                );
+                let user =
+                    crate::user_id::path_segment(&self.cfg.base_url, &self.cfg.username, || {
+                        http.current_user(&self.cfg.base_url)
+                    });
+                let base = format!("{}/remote.php/dav/files/{user}", self.cfg.base_url);
                 let root = join_remote(&base, &self.cfg.remote_path);
                 Ok(Endpoints {
-                    remote_root: root.clone(),
-                    upload_root: format!(
-                        "{}/remote.php/dav/uploads/{}",
-                        self.cfg.base_url, self.cfg.username
-                    ),
-                    space_root: root,
+                    remote_root: root,
+                    upload_root: format!("{}/remote.php/dav/uploads/{user}", self.cfg.base_url),
+                    space_root: base,
                 })
             }
             Provider::OpenCloud => {
