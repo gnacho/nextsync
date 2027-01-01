@@ -690,6 +690,35 @@ fn a_run_that_finds_the_journal_damaged_repairs_it() {
     }
 }
 
+/// The damage may also show up while a change is noted down. Nothing else is
+/// deleted with that journal: the next run does it with the repaired one.
+#[test]
+fn a_change_that_finds_the_journal_damaged_repairs_it() {
+    let synced = Synced::new();
+    std::fs::remove_file(synced.local(0)).unwrap();
+    std::fs::remove_file(synced.local(1)).unwrap();
+    let journal = synced.journal();
+    synced.server.on("DELETE", &path_on_server(0), move || {
+        behind_the_index(&journal, "entries", |conn| {
+            conn.execute("UPDATE entries SET rowid = 9999 WHERE path = ?1", [name(0)])
+                .unwrap();
+        });
+    });
+
+    let error = synced.run().unwrap_err();
+    assert!(error.is_damaged_journal(), "{error}");
+    assert!(!synced.server.exists(&path_on_server(0)));
+    assert!(synced.server.exists(&path_on_server(1)));
+    synced.assert_sound();
+
+    let summary = synced.sync();
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!(moved(&summary), [0, 0, 0, 1, 0, 0]);
+    for n in 2..FILES {
+        assert!(synced.local(n).is_file() && synced.server.exists(&path_on_server(n)));
+    }
+}
+
 #[test]
 fn the_repair_finds_what_the_quick_check_misses() {
     let synced = Synced::new();
