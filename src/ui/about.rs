@@ -335,9 +335,9 @@ pub fn build_update_result_dialog(
             .css_classes(["suggested-action"])
             .build();
         let releases_url = RELEASES_URL.to_string();
-        download.connect_clicked(move |_| {
-            let _ =
-                gio::AppInfo::launch_default_for_uri(&releases_url, None::<&gio::AppLaunchContext>);
+        download.connect_clicked(move |button| {
+            let window = crate::ui::open::window_of(button);
+            crate::ui::open::open_url(window.as_ref(), &releases_url);
         });
         actions.append(&download);
     }
@@ -377,6 +377,46 @@ mod tests {
             ],
             released_at: "2026-08-09T01:51:24Z".to_string(),
         }
+    }
+
+    fn find_button(widget: &gtk4::Widget, label: &str) -> Option<gtk4::Button> {
+        if let Ok(button) = widget.clone().downcast::<gtk4::Button>() {
+            if button.label().as_deref() == Some(label) {
+                return Some(button);
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if let Some(button) = find_button(&widget, label) {
+                return Some(button);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
+    /// Issue #468.
+    #[test]
+    fn download_button_passes_the_window() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let window = libadwaita::Window::new();
+            let outcome = UpdateOutcome::Available(manifest("9.9.9"));
+            let dialog = build_update_result_dialog(&outcome, "0.0.1");
+            dialog.present(Some(&window));
+            let button = find_button(dialog.upcast_ref(), "Download New Version").unwrap();
+            crate::ui::open::recorded::take();
+
+            button.emit_clicked();
+
+            assert_eq!(
+                crate::ui::open::recorded::take(),
+                vec![(RELEASES_URL.to_string(), Some(window.clone().upcast()))]
+            );
+            dialog.force_close();
+            window.destroy();
+            reset_locale();
+        });
     }
 
     #[test]

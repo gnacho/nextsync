@@ -2117,11 +2117,15 @@ impl MainWindow {
             return;
         };
         let callbacks = AccountCallbacks {
-            on_open_folder: Some(Rc::new(|local_root| {
-                let _ = gio::AppInfo::launch_default_for_uri(
-                    &format!("file://{local_root}"),
-                    None::<&gio::AppLaunchContext>,
-                );
+            on_open_folder: Some(Rc::new({
+                let window = self.window.downgrade();
+                move |local_root| {
+                    let window = window.upgrade();
+                    crate::ui::open::open_path(
+                        window.as_ref().map(|window| window.upcast_ref()),
+                        &crate::storage::config::expanduser(local_root),
+                    );
+                }
             })),
             on_remove_folder: {
                 let weak = self.self_weak.clone();
@@ -3778,6 +3782,113 @@ mod tests {
     /// a view that does not retain its rows freezes every row at the state it
     /// had when the view was built: no spinner, no run bar, no live file
     /// progress, no queued state until the whole view is rebuilt.
+    type SharedWindow = std::rc::Rc<std::cell::RefCell<MainWindow>>;
+
+    /// A main window whose account syncs the two given local folders.
+    fn window_with_folders(
+        settings_dir: &std::path::Path,
+        roots: [&std::path::Path; 2],
+    ) -> (libadwaita::Application, SharedWindow) {
+        let mut account = window_account();
+        account.folders = roots
+            .iter()
+            .enumerate()
+            .map(|(index, root)| crate::storage::config::FolderConfig {
+                id: format!("f{}", index + 1),
+                local_root: root.to_string_lossy().into_owned(),
+                remote_path: format!("/remote{}", index + 1),
+                space_id: None,
+                size_confirmed: false,
+            })
+            .collect();
+        let config = Config {
+            accounts: vec![account],
+            ..Config::default()
+        };
+        let app = libadwaita::Application::builder()
+            .application_id("io.github.gnacho.nextsync")
+            .build();
+        let mut manager = AccountManager::new(std::rc::Rc::new(std::cell::RefCell::new(
+            crate::core::debounce::FakeTimeoutSource::default(),
+        )));
+        manager.start(&config);
+        let store = ConfigStore::with_path(settings_dir.join("settings.json"));
+        let main = std::rc::Rc::new_cyclic(|weak: &Weak<std::cell::RefCell<MainWindow>>| {
+            std::cell::RefCell::new(MainWindow::new(
+                &app,
+                config,
+                store,
+                manager,
+                crate::core::log::LogBuffer::new(),
+                None,
+                weak.clone(),
+            ))
+        });
+        (app, main)
+    }
+
+    /// Issues #408 and #468: the folder opens from the main window, and a
+    /// name with `#` or `%` is still that folder.
+    #[test]
+    fn open_folder_escapes_the_path_and_passes_the_window() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempfile::tempdir().unwrap();
+            let odd = dir.path().join("a#b 100%");
+            let (_app, main) = window_with_folders(dir.path(), [&odd, &dir.path().join("two")]);
+            crate::ui::open::recorded::take();
+
+            let row = main.borrow().account_view.as_ref().unwrap()._folder_rows[0]
+                .row
+                .clone();
+            row.activate_action("folder.open", None).unwrap();
+
+            let opened = crate::ui::open::recorded::take();
+            assert_eq!(opened.len(), 1);
+            assert!(opened[0].0.ends_with("/a%23b%20100%25"), "{}", opened[0].0);
+            assert_eq!(
+                opened[0].1.as_ref(),
+                Some(main.borrow().window().upcast_ref::<gtk4::Window>())
+            );
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn open_log_folder_passes_the_window() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let _env = crate::util::test_env::lock();
+            let dir = tempfile::tempdir().unwrap();
+            let previous = std::env::var_os("XDG_STATE_HOME");
+            std::env::set_var("XDG_STATE_HOME", dir.path());
+            let (_app, main) =
+                window_with_folders(dir.path(), [&dir.path().join("1"), &dir.path().join("2")]);
+            main.borrow_mut().show_preferences();
+            let row = {
+                let main = main.borrow();
+                let view = main.settings_view.as_ref().unwrap();
+                find_settings_action(view.widget().upcast_ref(), "Log folder")
+                    .expect("Preferences offers the log folder")
+            };
+            crate::ui::open::recorded::take();
+
+            row.emit_by_name::<()>("activated", &[]);
+
+            let opened = crate::ui::open::recorded::take();
+            match previous {
+                Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+                None => std::env::remove_var("XDG_STATE_HOME"),
+            }
+            assert_eq!(opened.len(), 1);
+            assert_eq!(
+                opened[0].1.as_ref(),
+                Some(main.borrow().window().upcast_ref::<gtk4::Window>())
+            );
+            reset_locale();
+        });
+    }
+
     #[test]
     fn folder_rows_follow_live_state_changes() {
         crate::ui::test_helpers::gtk_smoke(|| {
