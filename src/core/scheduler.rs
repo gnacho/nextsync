@@ -1553,6 +1553,28 @@ impl SchedulerInner {
             } else {
                 self.set_idle_state();
             }
+            // Issue #444: the request only queues while a run is in progress
+            // or a retry is waiting, and then nothing replaces "Offline".
+            if self.running {
+                self.show_running_state();
+            } else if self.state.snapshot().message == t("Waiting for a network connection") {
+                self.set_idle_state();
+            }
+        }
+    }
+
+    /// The state of a folder whose run is in progress. A pause or a review on
+    /// top of it stays visible: the run ends, but no other follows.
+    fn show_running_state(&mut self) {
+        if self.delete_alert.is_some() || self.user_paused {
+            self.set_idle_state();
+        } else if self.battery_paused {
+            self.state.set(
+                AppState::PausedBattery,
+                t("Will pause after the current synchronization"),
+            );
+        } else {
+            self.state.set(AppState::Syncing, t("Synchronizing files…"));
         }
     }
 
@@ -2691,6 +2713,87 @@ mod tests {
         scheduler.set_online(true);
         assert_eq!(scheduler.queue_len(), 2);
         assert!(source.borrow().pending() >= 1);
+    }
+
+    /// Issue #444.
+    #[test]
+    fn a_run_that_survives_a_network_drop_shows_as_syncing_again() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+
+        scheduler.set_online(false);
+        assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
+        scheduler.set_online(true);
+
+        assert_eq!(scheduler.state().snapshot().state, AppState::Syncing);
+        assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn a_pause_during_the_run_still_shows_after_a_network_drop() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+        scheduler.set_user_paused(true);
+
+        scheduler.set_online(false);
+        scheduler.set_online(true);
+        assert_eq!(scheduler.state().snapshot().state, AppState::PausedUser);
+
+        scheduler.set_user_paused(false);
+        scheduler.set_battery_paused(true);
+        scheduler.set_online(false);
+        scheduler.set_online(true);
+        assert_eq!(scheduler.state().snapshot().state, AppState::PausedBattery);
+    }
+
+    /// The network really went away and took the run with it: nothing may
+    /// stay "Syncing", and the folder has to recover by itself.
+    #[test]
+    fn a_run_that_dies_with_the_network_ends_offline_and_recovers() {
+        for outcome in [SyncOutcome::Failed, SyncOutcome::NetworkError] {
+            let (scheduler, source, runner) = make_scheduler(None);
+            scheduler.request(Trigger::Manual);
+            run_idle(&source);
+
+            scheduler.set_online(false);
+            finish(&runner, outcome);
+            drain(&source);
+            assert_eq!(
+                scheduler.state().snapshot().state,
+                AppState::Offline,
+                "{outcome:?}"
+            );
+
+            scheduler.set_online(true);
+            drain(&source);
+            assert_eq!(runner.0.borrow().start_calls, 2, "{outcome:?}");
+            finish(&runner, SyncOutcome::Success);
+            assert_eq!(
+                scheduler.state().snapshot().state,
+                AppState::IdleOk,
+                "{outcome:?}"
+            );
+        }
+    }
+
+    /// The network came back before the run gave up.
+    #[test]
+    fn a_run_that_fails_after_the_network_returns_shows_the_failure() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+        scheduler.set_online(false);
+        scheduler.set_online(true);
+        finish(&runner, SyncOutcome::Failed);
+        assert_eq!(scheduler.state().snapshot().state, AppState::Error);
+
+        // A second drop while it waits to retry does not leave "Offline".
+        drain(&source);
+        scheduler.set_online(false);
+        scheduler.set_online(true);
+        assert_eq!(scheduler.state().snapshot().state, AppState::Error);
     }
 
     #[test]
