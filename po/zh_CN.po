@@ -3134,3 +3134,23 @@ msgstr "无法检查远程文件夹。如果其中包含文件，它们将与本
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "现在要连接 {account} 并开始同步 {count} 个文件夹（{folders}）吗？"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "冲突副本：{count} 个。“保留本地版本”使用最新的一个。"
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} 字节"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "保留您的最新版本。服务器版本和较旧的副本将被移到回收站。"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "保留服务器版本。包含您更改的所有冲突副本将被移到回收站。"
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "这些文件已发生变化。请检查列表后重试。"

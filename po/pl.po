@@ -3052,3 +3052,23 @@ msgstr "Nie udało się sprawdzić folderu zdalnego. Jeśli zawiera pliki, zosta
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "Połączyć {account} i rozpocząć synchronizację {count} folderów ({folders})?"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "Kopie w konflikcie: {count}. „Zachowaj lokalną” używa najnowszej."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} bajtów"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "Zachowaj swoją najnowszą wersję. Wersja serwera i starsze kopie trafią do kosza."
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "Zachowaj wersję serwera. Wszystkie kopie w konflikcie z Twoimi zmianami trafią do kosza."
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "Te pliki uległy zmianie. Sprawdź listę i spróbuj ponownie."

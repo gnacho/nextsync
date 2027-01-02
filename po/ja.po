@@ -3204,3 +3204,23 @@ msgstr "リモートフォルダーを確認できませんでした。ファイ
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "{account} に接続し、今すぐ {count} 個のフォルダー（{folders}）の同期を開始しますか？"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "競合コピー: {count} 件。「ローカルを保持」は最新のものを使います。"
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} バイト"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "自分の最新バージョンを保持します。サーバーのバージョンと古いコピーはゴミ箱へ移動します。"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "サーバーのバージョンを保持します。自分の変更を含むすべての競合コピーはゴミ箱へ移動します。"
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "ファイルが変更されました。一覧を確認して、もう一度お試しください。"

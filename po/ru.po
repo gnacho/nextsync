@@ -3342,3 +3342,23 @@ msgstr "Не удалось проверить удалённую папку. Е
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "Подключить {account} и начать синхронизацию папок ({folders}, {count} шт.) сейчас?"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "Конфликтных копий: {count}. «Оставить локальный» использует самую новую."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} байт"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "Оставить вашу самую новую версию. Версия сервера и более старые копии будут перемещены в корзину."
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "Оставить версию сервера. Все конфликтные копии с вашими изменениями будут перемещены в корзину."
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "Эти файлы изменились. Проверьте список и повторите попытку."

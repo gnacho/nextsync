@@ -3052,3 +3052,23 @@ msgstr "De externe map kon niet worden gecontroleerd. Als deze bestanden bevat, 
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "Nu {account} verbinden en {count} map(pen) ({folders}) synchroniseren?"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "Conflicterende kopieën: {count}. ‘Lokale versie behouden’ gebruikt de nieuwste."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} bytes"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "Behoud je nieuwste versie. De serverversie en de oudere kopieën gaan naar de prullenbak."
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "Behoud de serverversie. Alle conflicterende kopieën, met je wijzigingen, gaan naar de prullenbak."
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "Deze bestanden zijn gewijzigd. Controleer de lijst en probeer het opnieuw."

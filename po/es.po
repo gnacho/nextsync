@@ -3215,3 +3215,23 @@ msgstr "No se ha podido comprobar la carpeta remota. Si contiene archivos, se co
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "¿Conectar {account} y empezar a sincronizar {count} carpeta(s) ({folders})?"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "Copias en conflicto: {count}. «Conservar la local» usa la más reciente."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} bytes"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "Conservar tu versión más reciente. La versión del servidor y las copias anteriores van a la papelera."
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "Conservar la versión del servidor. Todas las copias en conflicto, con tus cambios, van a la papelera."
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "Estos archivos han cambiado. Revisa la lista y vuelve a intentarlo."

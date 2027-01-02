@@ -3388,3 +3388,23 @@ msgstr "Le dossier distant n'a pas pu être vérifié. S'il contient des fichier
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "Connecter {account} et commencer à synchroniser {count} dossier(s) ({folders}) maintenant ?"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "Copies en conflit : {count}. « Conserver la version locale » utilise la plus récente."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} octets"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "Conserver votre version la plus récente. La version du serveur et les copies plus anciennes vont à la corbeille."
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "Conserver la version du serveur. Toutes les copies en conflit, avec vos modifications, vont à la corbeille."
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "Ces fichiers ont changé. Vérifiez la liste et réessayez."

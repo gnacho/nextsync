@@ -3052,3 +3052,23 @@ msgstr "Fjärrmappen kunde inte kontrolleras. Om den innehåller filer slås de 
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "Ansluta {account} och börja synkronisera {count} mapp(ar) ({folders}) nu?"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "Konfliktkopior: {count}. ”Behåll lokal” använder den nyaste."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} bytes"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "Behåll din nyaste version. Serverversionen och de äldre kopiorna flyttas till papperskorgen."
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "Behåll serverversionen. Alla konfliktkopior, med dina ändringar, flyttas till papperskorgen."
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "Filerna har ändrats. Kontrollera listan och försök igen."

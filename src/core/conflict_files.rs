@@ -33,7 +33,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -413,6 +413,28 @@ pub fn system_trash(path: &Path) -> io::Result<()> {
         })
 }
 
+/// The copies of each working file, newest first, in the order the files first
+/// appear in `conflicts`.
+pub fn group_by_file(conflicts: &[ConflictFile]) -> Vec<Vec<ConflictFile>> {
+    let mut files: Vec<Vec<ConflictFile>> = Vec::new();
+    let mut index: HashMap<&Path, usize> = HashMap::new();
+    for conflict in conflicts {
+        let at = *index.entry(&conflict.original_path).or_insert_with(|| {
+            files.push(Vec::new());
+            files.len() - 1
+        });
+        files[at].push(conflict.clone());
+    }
+    for copies in &mut files {
+        copies.sort_by(|a, b| {
+            b.modified
+                .total_cmp(&a.modified)
+                .then_with(|| b.conflict_date.cmp(&a.conflict_date))
+        });
+    }
+    files
+}
+
 /// Keep one side of every conflict in `conflicts`, returning how many working
 /// files were resolved and how many could not be.
 ///
@@ -423,23 +445,16 @@ pub fn keep(
     conflicts: &[ConflictFile],
     trash: &dyn Fn(&Path) -> io::Result<()>,
 ) -> (usize, usize) {
-    let mut files: BTreeMap<&Path, Vec<&ConflictFile>> = BTreeMap::new();
-    for conflict in conflicts {
-        files
-            .entry(&conflict.original_path)
-            .or_default()
-            .push(conflict);
-    }
     let (mut resolved, mut failed) = (0, 0);
-    for mut copies in files.into_values() {
-        copies.sort_by(|a, b| {
-            b.modified
-                .total_cmp(&a.modified)
-                .then_with(|| b.conflict_date.cmp(&a.conflict_date))
-        });
+    for copies in group_by_file(conflicts) {
         let done = match side {
-            // The older copies stay where they are unless the newest made it.
-            Side::Local => promote_copy(copies[0], trash) && discard_copies(&copies[1..], trash),
+            // The older copies go first: while any of them stays, the working
+            // file keeps the server version, as the buttons say (issue #480).
+            Side::Local => {
+                can_promote(&copies[0])
+                    && discard_copies(&copies[1..], trash)
+                    && promote_copy(&copies[0], trash)
+            }
             Side::Remote => discard_copies(&copies, trash),
         };
         if done {
@@ -451,7 +466,15 @@ pub fn keep(
     (resolved, failed)
 }
 
-fn discard_copies(copies: &[&ConflictFile], trash: &dyn Fn(&Path) -> io::Result<()>) -> bool {
+fn can_promote(conflict: &ConflictFile) -> bool {
+    fs::symlink_metadata(&conflict.path).is_ok()
+        && match fs::symlink_metadata(&conflict.original_path) {
+            Ok(current) => !current.is_dir(),
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        }
+}
+
+fn discard_copies(copies: &[ConflictFile], trash: &dyn Fn(&Path) -> io::Result<()>) -> bool {
     let mut done = true;
     for copy in copies {
         done &= discard_copy(copy, trash);
@@ -840,6 +863,21 @@ mod tests {
             fs::read_to_string(&conflict.original_path).unwrap(),
             "server-content"
         );
+    }
+
+    #[test]
+    fn older_copies_stay_when_the_newest_cannot_take_the_place() {
+        let dir = root();
+        for day in [11, 12] {
+            write(
+                dir.path(),
+                &format!("a (Nextcloud conflicted copy 2026-08-{day}).txt"),
+            );
+        }
+        fs::create_dir(dir.path().join("a.txt")).expect("mkdir");
+        let conflicts = find_conflicts(dir.path(), &empty_matcher());
+        assert_eq!(keep(Side::Local, &conflicts, &remove), (0, 1));
+        assert_eq!(find_conflicts(dir.path(), &empty_matcher()).len(), 2);
     }
 
     #[test]

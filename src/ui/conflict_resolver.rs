@@ -8,8 +8,8 @@
 //!   [`crate::ui::activity::parse_activity_line`] and rendered as a row with a
 //!   level icon, so an entry such as "Synchronized with conflicts" has context.
 //! - **Conflicts**: every `* (Nextcloud conflicted copy <date>).*` file found
-//!   in the synchronized folder, each with *Keep Local*, *Keep Remote* and
-//!   *Open in Files* actions.
+//!   in the synchronized folder, one row per file with *Keep Local* and
+//!   *Keep Remote* for all its copies, and *Open in Files* for each copy.
 //!
 //! The window never runs `nextcloudcmd`; it only scans the folder and performs
 //! local file operations via [`crate::core::conflict_files`].
@@ -50,7 +50,7 @@ use gio::prelude::*;
 use libadwaita::prelude::*;
 
 use crate::core::conflict_files::{
-    describe_modified, find_conflicts, keep, system_trash, ConflictFile, Side,
+    describe_modified, find_conflicts, group_by_file, keep, system_trash, ConflictFile, Side,
 };
 use crate::core::exclusions::ExclusionMatcher;
 use crate::ui::activity::{parse_activity_line, ActivityEntry};
@@ -238,6 +238,7 @@ impl ConflictResolverWindow {
             local_root: local_root.as_ref().to_path_buf(),
             matcher: matcher.clone(),
             toast_overlay: toast_overlay.clone(),
+            trash: Rc::new(system_trash),
         };
         wire_bulk_buttons(&bulk_bar, &target);
         let target_for_refresh = target.clone();
@@ -320,7 +321,11 @@ struct ReloadTarget {
     local_root: PathBuf,
     matcher: ExclusionMatcher,
     toast_overlay: libadwaita::ToastOverlay,
+    trash: Trash,
 }
+
+/// How a discarded version is thrown away. Tests make it fail.
+type Trash = Rc<dyn Fn(&Path) -> std::io::Result<()>>;
 
 impl ReloadTarget {
     /// Rescan the folder and rebuild the Conflicts list.
@@ -478,7 +483,7 @@ fn confirm_bulk_resolve(target: &ReloadTarget, side: Side) {
         }
         dialog.close();
         let conflicts = find_conflicts(&target_for_apply.local_root, &target_for_apply.matcher);
-        let (resolved, unresolved) = resolve(side, &conflicts, &system_trash);
+        let (resolved, unresolved) = resolve(side, &conflicts, &*target_for_apply.trash);
         target_for_apply.toast(done.replacen("{count}", &resolved.to_string(), 1));
         if let Some(message) = unresolved {
             target_for_apply.toast(message);
@@ -529,15 +534,18 @@ fn reload_conflicts(target: &ReloadTarget) {
     }
     empty_state.set_visible(false);
     bulk_bar.set_visible(true);
-    for conflict in conflicts {
-        list.append(&build_conflict_row(&conflict, target));
+    for copies in group_by_file(&conflicts) {
+        list.append(&build_conflict_row(&copies, target));
     }
 }
 
-/// One conflict row: warning icon, original/date/size caption and the three
-/// resolution buttons stacked under the text, so long file names wrap or
-/// ellipsize and the buttons stay on screen at any window width (issue #33).
-fn build_conflict_row(conflict: &ConflictFile, target: &ReloadTarget) -> gtk4::ListBoxRow {
+/// One row per conflicted file: warning icon, caption and the resolution
+/// buttons stacked under the text, so long file names wrap or ellipsize and the
+/// buttons stay on screen at any window width (issue #33). `copies` are all the
+/// copies of the file, newest first.
+fn build_conflict_row(copies: &[ConflictFile], target: &ReloadTarget) -> gtk4::ListBoxRow {
+    let newest = &copies[0];
+    let several = copies.len() > 1;
     let row = gtk4::ListBoxRow::new();
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -566,27 +574,50 @@ fn build_conflict_row(conflict: &ConflictFile, target: &ReloadTarget) -> gtk4::L
         .hexpand(true)
         .build();
     let title = gtk4::Label::builder()
-        .label(conflict.name())
+        .label(if several {
+            &newest.original_name
+        } else {
+            newest.name()
+        })
         .xalign(0.0)
         .wrap(true)
         .build();
     title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    let subtitle = gtk4::Label::builder()
-        .label(
-            t("Original: {name} · {modified} · {size} bytes")
-                .replace("{name}", &conflict.original_name)
-                .replace("{modified}", &describe_modified(conflict.modified))
-                .replace("{size}", &conflict.size.to_string()),
-        )
-        .xalign(0.0)
-        .css_classes(["dim-label"])
-        .wrap(true)
-        .build();
-    subtitle.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    let caption = if several {
+        t("{count} conflicted copies. Keep Local uses the newest one.")
+            .replace("{count}", &copies.len().to_string())
+    } else {
+        t("Original: {name} · {modified} · {size} bytes")
+            .replace("{name}", &newest.original_name)
+            .replace("{modified}", &describe_modified(newest.modified))
+            .replace("{size}", &newest.size.to_string())
+    };
+    let subtitle = dim_label(&caption);
     text.append(&title);
     text.append(&subtitle);
     header.append(&text);
     content.append(&header);
+
+    if several {
+        for copy in copies {
+            let line = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(6)
+                .build();
+            let label = dim_label(
+                &t("{name} · {modified} · {size} bytes")
+                    .replace("{name}", copy.name())
+                    .replace("{modified}", &describe_modified(copy.modified))
+                    .replace("{size}", &copy.size.to_string()),
+            );
+            label.set_hexpand(true);
+            label.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+            label.set_tooltip_text(Some(copy.name()));
+            line.append(&label);
+            line.append(&open_button(copy));
+            content.append(&line);
+        }
+    }
 
     let actions = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -594,63 +625,94 @@ fn build_conflict_row(conflict: &ConflictFile, target: &ReloadTarget) -> gtk4::L
         .halign(gtk4::Align::End)
         .build();
 
-    let conflict_local = conflict.clone();
-    let target_local = target.clone();
     let keep_local_button = gtk4::Button::builder().label(t("Keep Local")).build();
-    keep_local_button.set_tooltip_text(Some(t(
-        "Keep your version, from the conflicted copy. The server version goes to the trash.",
-    )));
-    keep_local_button.connect_clicked(move |_| {
-        let one = std::slice::from_ref(&conflict_local);
-        match resolve(Side::Local, one, &system_trash).1 {
-            None => {
-                target_local.toast(
-                    t("Kept local version of {name}")
-                        .replace("{name}", &conflict_local.original_name),
-                );
-                target_local.reload();
-            }
-            Some(message) => target_local.toast(message),
-        }
-    });
-    actions.append(&keep_local_button);
-
-    let conflict_remote = conflict.clone();
-    let target_remote = target.clone();
+    keep_local_button.set_tooltip_text(Some(if several {
+        t("Keep your newest version. The server version and the older copies go to the trash.")
+    } else {
+        t("Keep your version, from the conflicted copy. The server version goes to the trash.")
+    }));
     let keep_remote_button = gtk4::Button::builder()
         .label(t("Keep Remote"))
         .css_classes(["suggested-action"])
         .build();
-    keep_remote_button.set_tooltip_text(Some(t(
-        "Keep the server version. The conflicted copy, with your changes, goes to the trash.",
-    )));
-    keep_remote_button.connect_clicked(move |_| {
-        let one = std::slice::from_ref(&conflict_remote);
-        match resolve(Side::Remote, one, &system_trash).1 {
-            None => {
-                target_remote.toast(
-                    t("Kept remote version of {name}")
-                        .replace("{name}", &conflict_remote.original_name),
-                );
-                target_remote.reload();
-            }
-            Some(message) => target_remote.toast(message),
-        }
-    });
-    actions.append(&keep_remote_button);
-
-    let conflict_open = conflict.clone();
-    let open_button = gtk4::Button::builder().icon_name("folder-symbolic").build();
-    open_button.set_tooltip_text(Some(t("Open in Files")));
-    open_button.connect_clicked(move |button| {
-        let window = crate::ui::open::window_of(button);
-        crate::ui::open::open_path(window.as_ref(), &conflict_open.path);
-    });
-    actions.append(&open_button);
+    keep_remote_button.set_tooltip_text(Some(if several {
+        t("Keep the server version. All the conflicted copies, with your changes, go to the trash.")
+    } else {
+        t("Keep the server version. The conflicted copy, with your changes, goes to the trash.")
+    }));
+    for (side, button) in [
+        (Side::Local, keep_local_button),
+        (Side::Remote, keep_remote_button),
+    ] {
+        let shown = copies.to_vec();
+        let target = target.clone();
+        button.connect_clicked(move |_| resolve_file(side, &shown, &target));
+        actions.append(&button);
+    }
+    if !several {
+        actions.append(&open_button(newest));
+    }
 
     content.append(&actions);
     row.set_child(Some(&content));
     row
+}
+
+fn dim_label(text: &str) -> gtk4::Label {
+    let label = gtk4::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .css_classes(["dim-label"])
+        .wrap(true)
+        .build();
+    label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    label
+}
+
+fn open_button(copy: &ConflictFile) -> gtk4::Button {
+    let path = copy.path.clone();
+    let button = gtk4::Button::builder().icon_name("folder-symbolic").build();
+    button.set_tooltip_text(Some(t("Open in Files")));
+    button.connect_clicked(move |button| {
+        let window = crate::ui::open::window_of(button);
+        crate::ui::open::open_path(window.as_ref(), &path);
+    });
+    button
+}
+
+/// The copies of the file `shown` stands for, as they are on disk now. `None`
+/// when they are no longer the ones on screen.
+fn still_shown(shown: &[ConflictFile], target: &ReloadTarget) -> Option<Vec<ConflictFile>> {
+    let mut found = find_conflicts(&target.local_root, &target.matcher);
+    found.retain(|conflict| conflict.original_path == shown[0].original_path);
+    let now = group_by_file(&found).pop()?;
+    let paths = |copies: &[ConflictFile]| -> Vec<PathBuf> {
+        copies.iter().map(|copy| copy.path.clone()).collect()
+    };
+    (paths(&now) == paths(shown)).then_some(now)
+}
+
+/// A button of one row: resolve every copy of its file.
+fn resolve_file(side: Side, shown: &[ConflictFile], target: &ReloadTarget) {
+    let Some(copies) = still_shown(shown, target) else {
+        target.toast(t("These files changed. Check the list and try again."));
+        target.reload();
+        return;
+    };
+    let (_, failed) = resolve(side, &copies, &*target.trash);
+    target.reload();
+    match failed {
+        None => target.toast(kept_message(side, &copies[0].original_name)),
+        Some(message) => target.toast(message),
+    }
+}
+
+fn kept_message(side: Side, name: &str) -> String {
+    match side {
+        Side::Local => t("Kept local version of {name}"),
+        Side::Remote => t("Kept remote version of {name}"),
+    }
+    .replace("{name}", name)
 }
 
 /// Render the Recent list only when the underlying log content changed.
@@ -736,6 +798,166 @@ mod tests {
             Some("Some files could not be moved to the trash. Nothing was deleted.")
         );
         reset_locale();
+    }
+
+    const NEWEST_FIRST: [&str; 3] = ["newest", "middle", "oldest"];
+
+    /// `notes.txt`, holding the server version, and `copies` conflicted copies.
+    fn conflicted(copies: usize) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "server").unwrap();
+        for (age, content) in NEWEST_FIRST.iter().take(copies).enumerate() {
+            let path = dir.path().join(copy_name(age));
+            std::fs::write(&path, content).unwrap();
+            let modified = std::time::UNIX_EPOCH
+                + std::time::Duration::from_secs(1_700_000_000 - 1000 * age as u64);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+        dir
+    }
+
+    fn copy_name(age: usize) -> String {
+        format!("notes (Nextcloud conflicted copy 2026-08-1{}).txt", 9 - age)
+    }
+
+    /// Every file in `dir`, by content.
+    fn contents(dir: &Path) -> Vec<String> {
+        let mut found: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn sorted(names: &[&str]) -> Vec<String> {
+        let mut names: Vec<_> = names.iter().map(ToString::to_string).collect();
+        names.sort();
+        names
+    }
+
+    fn trash_into(bin: &Path) -> Trash {
+        let bin = bin.to_path_buf();
+        Rc::new(move |path: &Path| std::fs::rename(path, bin.join(path.file_name().unwrap())))
+    }
+
+    /// The Conflicts list of `root`, in a window of its own.
+    fn conflicts_window(root: &Path, trash: Trash) -> (libadwaita::Window, ReloadTarget) {
+        let window = libadwaita::Window::new();
+        let list = gtk4::ListBox::new();
+        let toast_overlay = libadwaita::ToastOverlay::new();
+        toast_overlay.set_child(Some(&list));
+        window.set_content(Some(&toast_overlay));
+        let target = ReloadTarget {
+            list,
+            empty_state: libadwaita::StatusPage::new(),
+            bulk_bar: gtk4::Box::new(gtk4::Orientation::Horizontal, 0),
+            parent: window.clone().upcast(),
+            local_root: root.to_path_buf(),
+            matcher: ExclusionMatcher::defaults(),
+            toast_overlay,
+            trash,
+        };
+        window.present();
+        target.reload();
+        (window, target)
+    }
+
+    fn row_count(target: &ReloadTarget) -> usize {
+        std::iter::successors(target.list.first_child(), |row| row.next_sibling()).count()
+    }
+
+    fn buttons(widget: &gtk4::Widget, out: &mut Vec<gtk4::Button>) {
+        if let Ok(button) = widget.clone().downcast::<gtk4::Button>() {
+            out.push(button);
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            buttons(&widget, out);
+            child = widget.next_sibling();
+        }
+    }
+
+    /// Press the button `label` of the first row.
+    fn press(target: &ReloadTarget, label: &str) {
+        let mut found = Vec::new();
+        buttons(
+            target.list.first_child().expect("a row").upcast_ref(),
+            &mut found,
+        );
+        found
+            .iter()
+            .find(|button| button.label().as_deref() == Some(label))
+            .expect(label)
+            .emit_clicked();
+    }
+
+    /// Issue #480.
+    #[test]
+    fn a_row_stands_for_every_copy_of_its_file() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            for copies in 1..=3 {
+                for (label, kept) in [("Keep Local", "newest"), ("Keep Remote", "server")] {
+                    let dir = conflicted(copies);
+                    let bin = tempfile::tempdir().unwrap();
+                    let (window, target) = conflicts_window(dir.path(), trash_into(bin.path()));
+                    assert_eq!(row_count(&target), 1, "{copies} copies");
+
+                    press(&target, label);
+
+                    assert_eq!(contents(dir.path()), [kept], "{copies} copies, {label}");
+                    // Everything else went to the trash, so nothing was lost.
+                    let mut all = contents(bin.path());
+                    all.push(kept.to_string());
+                    all.sort();
+                    let mut before = NEWEST_FIRST[..copies].to_vec();
+                    before.push("server");
+                    assert_eq!(all, sorted(&before), "{copies} copies, {label}");
+                    assert_eq!(row_count(&target), 0);
+                    window.close();
+                }
+            }
+            reset_locale();
+        });
+    }
+
+    /// Issue #480: the tooltips keep naming the server version, so a partial
+    /// result must not replace it.
+    #[test]
+    fn keep_local_leaves_the_server_version_when_an_older_copy_stays() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = conflicted(3);
+            let bin = tempfile::tempdir().unwrap();
+            let moved = trash_into(bin.path());
+            let stuck = dir.path().join(copy_name(2));
+            let trash: Trash = Rc::new(move |path: &Path| {
+                if path == stuck {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                moved(path)
+            });
+            let (window, target) = conflicts_window(dir.path(), trash);
+
+            press(&target, "Keep Local");
+
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+                "server"
+            );
+            assert_eq!(
+                contents(dir.path()),
+                sorted(&["server", "newest", "oldest"])
+            );
+            window.close();
+            reset_locale();
+        });
     }
 
     struct FakeLog(Vec<String>);
