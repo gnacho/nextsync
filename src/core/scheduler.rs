@@ -1314,10 +1314,14 @@ impl SchedulerInner {
             SyncOutcome::KeyringUnavailable => {
                 self.keyring_locked = true;
                 self.consecutive_failing_syncs += 1;
-                self.state.set(
-                    AppState::KeyringUnavailable,
-                    t("No password keyring service. Install or start one to synchronize."),
-                );
+                let message = match &result.error {
+                    Some(error) => {
+                        t("Could not read the password keyring: {error}").replace("{error}", error)
+                    }
+                    None => t("No password keyring service. Install or start one to synchronize.")
+                        .to_string(),
+                };
+                self.state.set(AppState::KeyringUnavailable, message);
                 (false, false)
             }
             SyncOutcome::AnotherUser => {
@@ -2497,6 +2501,29 @@ mod tests {
         finish(&runner, SyncOutcome::Success);
         assert!(!scheduler.keyring_locked());
         assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
+    }
+
+    /// Issue #494: an unexpected keyring error is not reported as a missing
+    /// service, and is retried like one.
+    #[test]
+    fn an_unknown_keyring_error_is_named_and_retried() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+        let on_finished = runner.0.borrow_mut().pending.take().unwrap();
+        on_finished(SyncResult {
+            outcome: SyncOutcome::KeyringUnavailable,
+            error: Some("bus <closed>".to_string()),
+            ..Default::default()
+        });
+        let snapshot = scheduler.state().snapshot();
+        assert_eq!(snapshot.state, AppState::KeyringUnavailable);
+        assert_eq!(
+            snapshot.message,
+            "Could not read the password keyring: bus <closed>"
+        );
+        assert!(scheduler.keyring_locked());
+        assert!(scheduler.queue_contains(Trigger::Retry));
     }
 
     /// Issue #397: a missing keyring service has its own state and message,

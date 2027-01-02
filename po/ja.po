@@ -2995,6 +2995,12 @@ msgstr "パスワードキーリングが利用できません"
 msgid "Password keyring is not available"
 msgstr "パスワードキーリングを利用できません"
 
+msgid "Could not read the password keyring: {error}"
+msgstr "パスワードキーリングを読み取れませんでした: {error}"
+
+msgid "it did not answer in time"
+msgstr "時間内に応答がありませんでした"
+
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is not available"
 msgstr "同期がブロックされました: パスワードキーリングが利用できません"

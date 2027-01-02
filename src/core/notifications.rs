@@ -91,8 +91,9 @@ impl CountingNotifier {
 }
 
 impl DesktopNotifier for CountingNotifier {
-    fn send(&self, _summary: &str, _body: &str) {
+    fn send(&self, _summary: &str, body: &str) {
         self.sent.set(self.sent.get() + 1);
+        self.last_body.set(Some(body.to_string()));
     }
 
     fn send_delete_review(
@@ -163,7 +164,23 @@ pub fn notify_for_result(
                 );
             }
         }
-        _ => notify_for_outcome(notifier, enabled, account_label, &result.outcome),
+        _ => match &result.error {
+            // Issue #494: not the advice to install a keyring service.
+            Some(error)
+                if result.outcome == crate::core::scheduler::SyncOutcome::KeyringUnavailable =>
+            {
+                if enabled {
+                    let body = crate::util::i18n::t("Could not read the password keyring: {error}")
+                        .replace("{error}", error);
+                    // The notification body is markup.
+                    notifier.send(
+                        crate::util::i18n::t("NextSync"),
+                        &glib::markup_escape_text(&format!("{account_label}: {body}")),
+                    );
+                }
+            }
+            _ => notify_for_outcome(notifier, enabled, account_label, &result.outcome),
+        },
     }
 }
 
@@ -236,5 +253,27 @@ mod tests {
             sent.last_body(),
             Some("Synchronization was paused before 12 files could be deleted.".to_string()),
         );
+    }
+
+    /// Issue #494: an unexpected keyring error is quoted, escaped, instead of
+    /// advising to install a service.
+    #[test]
+    fn an_unknown_keyring_error_is_quoted_and_escaped() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let counting = Rc::new(CountingNotifier::default());
+        let notifier: Rc<dyn DesktopNotifier> = counting.clone();
+        let result = crate::core::scheduler::SyncResult {
+            outcome: SyncOutcome::KeyringUnavailable,
+            error: Some("bus <closed>".into()),
+            ..Default::default()
+        };
+        notify_for_result(&notifier, true, "a&b", &result);
+        assert_eq!(
+            counting.last_body().as_deref(),
+            Some("a&amp;b: Could not read the password keyring: bus &lt;closed&gt;")
+        );
+        notify_for_result(&notifier, false, "a&b", &result);
+        assert_eq!(counting.sent.get(), 1);
+        crate::util::i18n::reset_locale();
     }
 }

@@ -3014,6 +3014,12 @@ msgstr "Chaveiro de senhas indisponível"
 msgid "Password keyring is not available"
 msgstr "O chaveiro de senhas não está disponível"
 
+msgid "Could not read the password keyring: {error}"
+msgstr "Não foi possível ler o chaveiro de senhas: {error}"
+
+msgid "it did not answer in time"
+msgstr "ele não respondeu a tempo"
+
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is not available"
 msgstr "Sincronização bloqueada: o chaveiro de senhas não está disponível"

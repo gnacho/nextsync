@@ -2925,6 +2925,12 @@ msgstr "密码密钥环不可用"
 msgid "Password keyring is not available"
 msgstr "无法使用密码密钥环"
 
+msgid "Could not read the password keyring: {error}"
+msgstr "无法读取密码密钥环：{error}"
+
+msgid "it did not answer in time"
+msgstr "它未及时响应"
+
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is not available"
 msgstr "同步受阻：密码密钥环不可用"
