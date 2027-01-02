@@ -941,6 +941,9 @@ mod tests {
         for body in [
             "<html><body>Maintenance</body></html>",
             "<d:multistatus xmlns:d=\"DAV:\"/>",
+            // Lists the trash itself, but is not a multistatus.
+            "<d:error xmlns:d=\"DAV:\"><d:response>\
+             <d:href>/remote.php/dav/trashbin/alice/trash/</d:href></d:response></d:error>",
             "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/dav/trash/a.d1</d:href>\
              </d:response></d:multistatus>",
         ] {
