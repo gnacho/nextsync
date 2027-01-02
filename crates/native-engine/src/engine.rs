@@ -2457,7 +2457,7 @@ impl Engine {
             let unchanged = local
                 .get(rel.as_str())
                 .is_some_and(|l| !l.is_dir && l.size == row.size && l.mtime == row.mtime);
-            if !self.cfg.dry_run {
+            if unchanged && !self.cfg.dry_run {
                 let why = "the server no longer has what was uploaded. \
                            It is not sent again until it changes here";
                 eprintln!("{rel}: {why}");
