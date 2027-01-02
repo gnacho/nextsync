@@ -922,6 +922,36 @@ fn a_change_that_finds_the_journal_damaged_repairs_it() {
     }
 }
 
+/// The same while an upload is noted down. What was sent is known by the note
+/// made before, so the edit that follows leaves no copy (#382).
+#[test]
+fn an_upload_that_finds_the_journal_damaged_is_recognized_later() {
+    let synced = Synced::new();
+    std::fs::write(synced.local(0), "edited here").unwrap();
+    let journal = synced.journal();
+    synced.server.on("PUT", &path_on_server(0), move || {
+        behind_the_index(&journal, "entries", |conn| {
+            conn.execute("UPDATE entries SET rowid = 9999 WHERE path = ?1", [name(0)])
+                .unwrap();
+        });
+    });
+
+    let error = synced.run().unwrap_err();
+    assert!(error.is_damaged_journal(), "{error}");
+    let sent = synced.server.read(&path_on_server(0));
+    assert_eq!(sent.as_deref(), Some("edited here"));
+    synced.assert_sound();
+
+    std::fs::write(synced.local(0), "edited here again").unwrap();
+    let summary = synced.sync();
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!((summary.uploaded, summary.conflicts), (1, 0));
+    assert_eq!(
+        synced.server.read(&path_on_server(0)).as_deref(),
+        Some("edited here again")
+    );
+}
+
 /// The rows below a folder that went away are removed later, after a folder
 /// next to it. Damage found there stops the run too, and the next one does not
 /// bring back or delete again what is already gone.
