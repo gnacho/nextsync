@@ -135,9 +135,10 @@ pub enum SyncOutcome {
 pub struct SyncResult {
     /// How the run ended.
     pub outcome: SyncOutcome,
-    /// Local deletions the run applied. A failed run returns no summary, so
-    /// this is the only signal the deletion guard can use (issue #276).
-    pub deleted_local: u64,
+    /// Deletions the run attempted, local and server ones, refused ones
+    /// included. A failed run returns no summary, so this is the only signal
+    /// the deletion guard can use (issue #276).
+    pub deletions_attempted: u64,
     /// Engine error text for a failed run; `None` for a clean end. Surfaced
     /// in the activity log so a failure names its cause (issue #373). A run
     /// that had to rebuild its journal says so here too (issue #467).
@@ -1245,7 +1246,7 @@ impl SchedulerInner {
             return;
         }
         let outcome = result.outcome;
-        let deleted_local = result.deleted_local;
+        let deletions_attempted = result.deletions_attempted;
         // `conflicted` marks a run that ended with conflicted copies: the row
         // carries the "review the log" message and the sync stays parked until
         // the user addresses the conflict (issue #165), instead of re-running
@@ -1403,14 +1404,15 @@ impl SchedulerInner {
         // `result.successful`, which covers conflicts too).
         // Issue #276: a run that mirrored server deletions and then failed
         // leaves a stale baseline, so the next run reports a mass local
-        // deletion that never happened. Those deletions are already applied,
-        // so the baseline may move even when the run failed.
+        // deletion that never happened. The baseline may move after a failed
+        // run that attempted any deletion: the guard keeps every missing file
+        // the journal still lists, so a refused one is still counted.
         let reconciled = matches!(outcome, SyncOutcome::Success | SyncOutcome::Conflict);
         if self.delete_alert.is_none() {
             if let Some(guard) = &mut self.guard {
                 if reconciled {
                     let _ = guard.record_current();
-                } else if deleted_local > 0 {
+                } else if deletions_attempted > 0 {
                     let _ = guard.record_deletions();
                 }
             }
@@ -2124,7 +2126,7 @@ mod tests {
         let callback = runner.0.borrow_mut().pending.take().unwrap();
         callback(SyncResult {
             outcome,
-            deleted_local: 0,
+            deletions_attempted: 0,
             error: None,
             server_failure: None,
         });
@@ -2171,11 +2173,11 @@ mod tests {
 
     /// Completes the pending run with a deletion count, covering a run that
     /// failed after applying local deletions (issue #276).
-    fn finish_after_deleting(runner: &FakeRunner, outcome: SyncOutcome, deleted_local: u64) {
+    fn finish_after_deleting(runner: &FakeRunner, outcome: SyncOutcome, deletions_attempted: u64) {
         let callback = runner.0.borrow_mut().pending.take().unwrap();
         callback(SyncResult {
             outcome,
-            deleted_local,
+            deletions_attempted,
             error: None,
             server_failure: None,
         });
@@ -2186,7 +2188,7 @@ mod tests {
         let callback = runner.0.borrow_mut().pending.take().unwrap();
         callback(SyncResult {
             outcome,
-            deleted_local: 0,
+            deletions_attempted: 0,
             error: Some(error.to_owned()),
             server_failure: None,
         });

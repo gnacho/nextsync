@@ -3820,7 +3820,7 @@ mod tests {
             let (_, on_finished) = engines.0.borrow_mut().alive.pop().expect("no engine");
             on_finished(crate::core::scheduler::SyncResult {
                 outcome: crate::core::scheduler::SyncOutcome::AuthFailed,
-                deleted_local: 0,
+                deletions_attempted: 0,
                 error: None,
                 server_failure: None,
             });

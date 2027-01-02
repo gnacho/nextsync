@@ -25,18 +25,19 @@ fn writes_locally(action: &str) -> bool {
     matches!(action, "download" | "delete" | "mkdir" | "conflict")
 }
 
-/// Counts the deletions the run applied locally. A failed run returns no
-/// summary, so this is the only signal the deletion guard can use to tell a
-/// local deletion caused by the server from a truncated local scan (#276).
+/// Counts the deletions a run attempted, here or on the server; those on the
+/// server are reported before the request, so refused ones count too. A failed
+/// run returns no summary, so this is what tells the deletion guard that its
+/// baseline may be stale (#276).
 struct CountingSink {
     inner: ChannelSink,
-    deleted_local: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    deletions_attempted: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ProgressSink for CountingSink {
     fn event(&self, p: Progress) {
         if p.action == "delete" {
-            self.deleted_local
+            self.deletions_attempted
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         self.inner.event(p);
@@ -217,7 +218,7 @@ impl SyncRunner for NativeEngineRunner {
             if let Some((outcome, error)) = refused {
                 let result = SyncResult {
                     outcome,
-                    deleted_local: 0,
+                    deletions_attempted: 0,
                     error,
                     server_failure: None,
                 };
@@ -229,7 +230,7 @@ impl SyncRunner for NativeEngineRunner {
             glib::spawn_future_local(async move {
                 on_finished(SyncResult {
                     outcome: SyncOutcome::Failed,
-                    deleted_local: 0,
+                    deletions_attempted: 0,
                     error: None,
                     server_failure: None,
                 })
@@ -242,7 +243,7 @@ impl SyncRunner for NativeEngineRunner {
                 glib::spawn_future_local(async move {
                     on_finished(SyncResult {
                         outcome: SyncOutcome::NoCredentials,
-                        deleted_local: 0,
+                        deletions_attempted: 0,
                         error: None,
                         server_failure: None,
                     })
@@ -257,7 +258,7 @@ impl SyncRunner for NativeEngineRunner {
                 glib::spawn_future_local(async move {
                     on_finished(SyncResult {
                         outcome: SyncOutcome::KeyringLocked,
-                        deleted_local: 0,
+                        deletions_attempted: 0,
                         error: None,
                         server_failure: None,
                     })
@@ -268,7 +269,7 @@ impl SyncRunner for NativeEngineRunner {
                 glib::spawn_future_local(async move {
                     on_finished(SyncResult {
                         outcome: SyncOutcome::KeyringUnavailable,
-                        deleted_local: 0,
+                        deletions_attempted: 0,
                         error: None,
                         server_failure: None,
                     })
@@ -277,14 +278,14 @@ impl SyncRunner for NativeEngineRunner {
             }
         };
         let engine = Engine::new(self.config(&password));
-        let deleted_local = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let deletions_attempted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let sink = CountingSink {
             inner: ChannelSink {
                 sender: self.progress.clone(),
                 local_root: std::path::PathBuf::from(&self.folder.local_root),
                 engine_writes: self.engine_writes.clone(),
             },
-            deleted_local: std::sync::Arc::clone(&deleted_local),
+            deletions_attempted: std::sync::Arc::clone(&deletions_attempted),
         };
         let cancel = self.cancel.clone();
         let account_id = self.account.id.clone();
@@ -350,7 +351,7 @@ impl SyncRunner for NativeEngineRunner {
             }
             on_finished(SyncResult {
                 outcome,
-                deleted_local: deleted_local.load(std::sync::atomic::Ordering::Relaxed),
+                deletions_attempted: deletions_attempted.load(std::sync::atomic::Ordering::Relaxed),
                 error,
                 server_failure,
             });
@@ -1112,6 +1113,18 @@ mod tests {
     }
 
     fn run_folder(account: &AccountConfig, folder: &FolderConfig) -> SyncResult {
+        run_with(account, folder, DeleteApproval::None)
+    }
+
+    fn run_approved(account: &AccountConfig, folder: &FolderConfig) -> SyncResult {
+        run_with(account, folder, DeleteApproval::All)
+    }
+
+    fn run_with(
+        account: &AccountConfig,
+        folder: &FolderConfig,
+        approval: DeleteApproval,
+    ) -> SyncResult {
         let context = glib::MainContext::new();
         context
             .with_thread_default(|| {
@@ -1124,6 +1137,7 @@ mod tests {
                 )
                 .with_credentials(Arc::new(Password));
                 runner.config_store = None;
+                runner.set_delete_approval(approval);
                 let done = Rc::new(std::cell::RefCell::new(None));
                 let slot = Rc::clone(&done);
                 runner.start(
@@ -1137,6 +1151,54 @@ mod tests {
                 result
             })
             .unwrap()
+    }
+
+    /// Issue #507: the count includes the server deletions the run only asked
+    /// for, and refreshing the guard baseline on it is still right: what the
+    /// server kept stays missing, what it removed is not asked about again.
+    #[test]
+    fn refused_deletions_stay_in_the_guard_baseline() {
+        use crate::core::delete_guard::{DeleteGuard, DeleteGuardManifest};
+        for (refused, still_asked) in [(11, Some(11)), (1, None)] {
+            let server = super::webdav::Server::start();
+            server.mkdir("Docs");
+            let names: Vec<String> = (0..60).map(|i| format!("f{i:02}.txt")).collect();
+            for name in &names {
+                server.write(&format!("Docs/{name}"), name);
+            }
+            let root = tempfile::tempdir().unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let mut account = account(crate::nextcloud::provider::Provider::Nextcloud, &server.url);
+            account.custom_proxy = None;
+            account.sync.max_sync_retries = 0;
+            let folder = folder(root.path().to_str().unwrap());
+            let guard = DeleteGuard::new(
+                "pair".into(),
+                root.path(),
+                Vec::new(),
+                false,
+                DeleteGuardConfig::default(),
+                DeleteGuardManifest::new(state.path().join("manifest.json")),
+            );
+            assert_eq!(run_folder(&account, &folder).outcome, SyncOutcome::Success);
+            assert!(guard.record_current());
+
+            for (i, name) in names.iter().take(12).enumerate() {
+                std::fs::remove_file(root.path().join(name)).unwrap();
+                if i < refused {
+                    server.fail("DELETE", &format!("Docs/{name}"), 500, 1);
+                }
+            }
+            // The user approved the review, so the engine runs the deletions.
+            let result = run_approved(&account, &folder);
+            assert_eq!(result.outcome, SyncOutcome::Failed);
+            assert_eq!(result.deletions_attempted, 12);
+            assert!(guard.record_deletions());
+            assert_eq!(
+                guard.check().map(|alert| alert.missing_paths.len()),
+                still_asked
+            );
+        }
     }
 
     /// Issue #478: one refused upload and a run cut short by the server both
