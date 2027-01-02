@@ -2,7 +2,7 @@
 
 use crate::db::{DbEntry, StateDb};
 use crate::http::{percent_encode_path, HttpClient, HttpOptions, RemoteEntry};
-use crate::local::{scan_local, LocalEntry};
+use crate::local::{scan_all, LocalEntry};
 use crate::reconcile::{
     deletes_of_locally_renamed_files, deletes_of_renamed_files, reconcile, same_mtime, sort_plan,
     Action,
@@ -521,10 +521,16 @@ pub struct SyncSummary {
     pub server_failure: Option<ServerFailure>,
     /// Server entries whose name cannot be used on this system.
     pub not_synced: Vec<String>,
-    /// Those of them that kept a deletion from being applied, on either side.
+    /// Those of them that kept a deletion from being applied, on either side,
+    /// and the local names that do, unless an earlier run reported it (#451).
     pub deletions_held_by: Vec<String>,
     /// Folders the server listing failed for, and why.
     pub unlisted: Vec<(String, String)>,
+    /// Local files and folders left out because their name cannot travel, in a
+    /// form that can be shown. Only those not reported by an earlier run (#451).
+    pub not_synced_local: Vec<String>,
+    /// Files and folders the server has no room for (507, #391).
+    pub over_quota: u32,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -570,6 +576,9 @@ struct Outcome<'a> {
     uploaded: &'a BTreeMap<String, Option<String>>,
 }
 
+/// `meta` key for the names the user was already told about (#451).
+const TOLD_UNSYNCED: &str = "unsynced_local";
+
 /// Stands for the ETag of a folder that the journal does not know. It matches
 /// none, and it is never stored.
 const UNKNOWN_ETAG: &str = "(unknown)";
@@ -592,6 +601,36 @@ fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
         }
         a.consume(n);
         b.consume(n);
+    }
+}
+
+/// The folders a file did not fit in during this run, with its size. There is
+/// no point in sending another new one of that size there, as in the official
+/// client (nc-desktop `src/libsync/propagateupload.cpp`, `_folderQuota`). A
+/// quota can belong to one folder only, when somebody else shares it.
+#[derive(Default)]
+struct FullFolders(Mutex<(BTreeMap<String, u64>, u32)>);
+
+impl FullFolders {
+    fn lock(&self) -> MutexGuard<'_, (BTreeMap<String, u64>, u32)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn has_no_room(&self, rel: &str, size: u64) -> bool {
+        let refused = self.lock().0.get(&parent_dir(rel)).copied();
+        refused.is_some_and(|refused| size >= refused)
+    }
+
+    fn note(&self, rel: &str, size: u64) {
+        let mut full = self.lock();
+        full.1 += 1;
+        let refused = full.0.entry(parent_dir(rel)).or_insert(size);
+        *refused = size.min(*refused);
+    }
+
+    /// How many files did not fit.
+    fn refused(&self) -> u32 {
+        self.lock().1
     }
 }
 
@@ -727,7 +766,8 @@ impl Engine {
             .into_iter()
             .filter(|entry| !crate::local::ignored(&entry.path, entry.is_dir, &self.cfg))
             .collect();
-        let local = scan_local(&self.cfg.local_root, &self.cfg)?;
+        let scan = scan_all(&self.cfg.local_root, &self.cfg)?;
+        let (local, unsynced) = (scan.entries, scan.unsynced);
         let plan = reconcile(&local, &remote, &db_entries, complete, conflict_policy);
         let loc: BTreeMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
         let rem: BTreeMap<&str, &RemoteEntry> =
@@ -739,6 +779,14 @@ impl Engine {
             forget_undone_moves(&plan, &db)?;
         }
         let plan = replace_failed_moves(plan, &rem, &db)?;
+        // What is here under a name that cannot travel was not deleted (#451).
+        let held_before = db.held_by_local_name()?;
+        let holds = held_before.update(
+            unsynced.iter().flat_map(|entry| &entry.traces),
+            &journal,
+            |path| !loc.contains_key(path),
+        );
+        let (plan, held_by_name) = crate::unsynced_local::hold_deletions(plan, &holds);
         let wanted = uploads_of(&plan);
         // Paths created again on the server although the journal still has them.
         let recreated: BTreeSet<String> = plan
@@ -798,7 +846,17 @@ impl Engine {
             .collect();
 
         let total_actions = plan.iter().filter(|a| a.is_write()).count();
-        self.guard_deletes(&plan, &local, &remote, &db_entries, &db)?;
+        let allowed_to_delete =
+            self.guard_deletes(&plan, &local, held_by_name.len(), &remote, &db_entries, &db);
+        // Before anything is done, however the run ends.
+        if !self.cfg.dry_run {
+            if allowed_to_delete.is_ok() {
+                db.hold_by_local_name(&holds)?;
+            } else {
+                db.hold_by_local_name(&holds.clone().keeping(&held_before))?;
+            }
+        }
+        allowed_to_delete?;
 
         let mut summary = SyncSummary {
             actions: plan.len(),
@@ -958,6 +1016,7 @@ impl Engine {
                 Err(e) => {
                     eprintln!("{} failed: {e}", action.rel());
                     summary.errors += 1;
+                    summary.over_quota += u32::from(e.is_over_quota());
                     summary.note_server_failure(e.server_failure(matches!(
                         action,
                         Action::MkdirRemote { .. } | Action::MoveRemote { .. }
@@ -1086,6 +1145,7 @@ impl Engine {
             let done = std::sync::atomic::AtomicU32::new(0);
             let failures = std::sync::Mutex::new(Vec::<String>::new());
             let dirs = std::sync::Mutex::new(BTreeSet::<String>::new());
+            let full = FullFolders::default();
             let ok_paths = std::sync::Mutex::new(Vec::<(String, Option<String>)>::new());
             let failed_paths = std::sync::Mutex::new(Vec::new());
             std::thread::scope(|scope| {
@@ -1098,7 +1158,18 @@ impl Engine {
                         let Some(action) = upload_jobs.get(index) else {
                             break;
                         };
-                        match self.run_upload(&http, &endpoints, action, &loc, &rem, sink, cancel) {
+                        let size = loc.get(action.rel()).map_or(0, |l| l.size);
+                        let is_new = !rem.contains_key(action.rel());
+                        let sent = if is_new && full.has_no_room(action.rel(), size) {
+                            Err(Error::Http {
+                                status: 507,
+                                url: self.url(&endpoints, action.rel()),
+                                body: "not sent, its folder is full".into(),
+                            })
+                        } else {
+                            self.run_upload(&http, &endpoints, action, &loc, &rem, sink, cancel)
+                        };
+                        match sent {
                             Ok((dir, etag)) => {
                                 done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                 if let Ok(mut paths) = ok_paths.lock() {
@@ -1117,6 +1188,9 @@ impl Engine {
                             Err(Error::Cancelled) => break,
                             Err(e) => {
                                 eprintln!("{} failed: {e}", action.rel());
+                                if e.is_over_quota() {
+                                    full.note(action.rel(), size);
+                                }
                                 if let Ok(mut paths) = failed_paths.lock() {
                                     paths.push((
                                         action.rel().to_string(),
@@ -1134,6 +1208,7 @@ impl Engine {
                 }
             });
             summary.uploaded += done.load(std::sync::atomic::Ordering::SeqCst);
+            summary.over_quota += full.refused();
             if let Ok(paths) = ok_paths.into_inner() {
                 for (path, etag) in paths {
                     let _ = db.clear_failure(&path);
@@ -1316,6 +1391,29 @@ impl Engine {
         } else {
             ExitState::Success
         };
+        let told = db.get_meta(TOLD_UNSYNCED)?.unwrap_or_default();
+        let news = crate::unsynced_local::news(&unsynced, &holds, &held_by_name, &told);
+        for name in &news.names {
+            eprintln!("{name}: not synchronized, its name cannot be used on the server");
+        }
+        for name in &news.holding {
+            eprintln!("{name}: a deletion waits on the server until it is renamed or gone");
+        }
+        // Without a complete listing no deletion is planned, so none is held, and
+        // what was told about them still stands.
+        let fresh = !news.names.is_empty() || !news.holding.is_empty();
+        if complete || fresh {
+            let now_told = if complete {
+                news.told
+            } else {
+                format!("{told} {}", news.told)
+            };
+            if now_told != told {
+                db.set_meta(TOLD_UNSYNCED, &now_told)?;
+            }
+        }
+        summary.not_synced_local = news.names;
+        summary.deletions_held_by.extend(news.holding);
         db.set_meta("last_sync", &crate::http::now_epoch().to_string())?;
         // Without the mark only a warning is lost.
         if let Err(e) = StateDb::mark_synced(&self.cfg.db_path(), &identity) {
@@ -1336,6 +1434,7 @@ impl Engine {
         &self,
         plan: &[Action],
         local: &[LocalEntry],
+        held_by_name: usize,
         remote: &[RemoteEntry],
         db_entries: &[DbEntry],
         db: &StateDb,
@@ -1360,7 +1459,10 @@ impl Engine {
             })
             .cloned()
             .collect();
-        check_delete_guard(&self.cfg.delete_guard, &counted, local.len(), db.count()?)
+        // What is still here under another name is part of the tree. Other files
+        // that are left out are not, or they would make a loss look smaller.
+        let tracked = local.len() + held_by_name;
+        check_delete_guard(&self.cfg.delete_guard, &counted, tracked, db.count()?)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1976,6 +2078,13 @@ impl Engine {
         if is_dir && db.etag(rel)?.as_deref() != Some(etag.as_str()) {
             etag.clear();
         }
+        // A folder created by this run was not there for the scan. Its inode is
+        // what tells later that it only changed its name (#451).
+        let inode = l.map(|e| e.inode).or_else(|| {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::symlink_metadata(self.local_path(rel)).ok()?;
+            (is_dir && meta.is_dir()).then(|| meta.ino())
+        });
         let entry = DbEntry {
             path: rel.to_string(),
             is_dir,
@@ -1983,7 +2092,7 @@ impl Engine {
             mtime: l.map(|e| e.mtime).or(r.and_then(|e| e.mtime)).unwrap_or(0),
             etag,
             fileid: r.and_then(|e| e.fileid.clone()),
-            inode: l.map(|e| e.inode).unwrap_or(0),
+            inode: inode.unwrap_or(0),
         };
         db.upsert(&entry)
     }
