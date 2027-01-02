@@ -1994,12 +1994,6 @@ msgstr "Sincronización fallida: credenciales rechazadas"
 msgid "Synchronization failed — view the log"
 msgstr "Error de sincronización — consulta el registro"
 
-#~ msgid "The local synchronization folder is missing or unavailable."
-#~ msgstr "La carpeta de sincronización local no existe o no está disponible."
-
-#~ msgid "A previously populated synchronization folder is now empty."
-#~ msgstr "Una carpeta de sincronización antes con contenido está ahora vacía."
-
 #~ msgid "Checking the local folder…"
 #~ msgstr "Comprobando la carpeta local…"
 
@@ -2742,29 +2736,29 @@ msgstr "Carpeta remota: {folder}"
 msgid "Waiting to synchronize"
 msgstr "A la espera"
 
-msgid "checking the server · {count} folder"
-msgstr "analizando el servidor · {count} carpeta"
+msgid "Checking the server · {count} folder"
+msgstr "Analizando el servidor · {count} carpeta"
 
-msgid "checking the server · {count} folders"
-msgstr "analizando el servidor · {count} carpetas"
+msgid "Checking the server · {count} folders"
+msgstr "Analizando el servidor · {count} carpetas"
 
-msgid "checking {file}"
-msgstr "comprobando {file}"
+msgid "Checking {file}"
+msgstr "Comprobando {file}"
 
-msgid "conflict on {file}"
-msgstr "conflicto en {file}"
+msgid "Conflict on {file}"
+msgstr "Conflicto en {file}"
 
-msgid "deleting {file}"
-msgstr "eliminando {file}"
+msgid "Deleting {file}"
+msgstr "Eliminando {file}"
 
-msgid "downloading {file}"
-msgstr "descargando {file}"
+msgid "Downloading {file}"
+msgstr "Descargando {file}"
 
-msgid "processing {file}"
-msgstr "procesando {file}"
+msgid "Processing {file}"
+msgstr "Procesando {file}"
 
-msgid "uploading {file}"
-msgstr "subiendo {file}"
+msgid "Uploading {file}"
+msgstr "Subiendo {file}"
 
 msgid "{action} · {count}"
 msgstr "{action} · {count}"
@@ -3069,6 +3063,150 @@ msgstr "El servidor ha informado de un error interno (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "El servidor no está disponible en este momento (HTTP {status})"
+
+#: src/core/server_notifications.rs
+msgid "New notifications from the server: {count}"
+msgstr "Notificaciones nuevas del servidor: {count}"
+
+#: src/storage/config.rs
+msgid "Account not found."
+msgstr "No se ha encontrado la cuenta."
+
+#: src/storage/config.rs
+msgid "Enter a complete HTTP or HTTPS Nextcloud URL."
+msgstr "Introduzca una URL de Nextcloud completa, HTTP o HTTPS."
+
+#: src/storage/config.rs
+msgid "Credentials must not be included in the server URL."
+msgstr "La URL del servidor no debe incluir credenciales."
+
+#: src/storage/config.rs
+msgid "The remote folder may not contain backslashes or null bytes."
+msgstr "La carpeta remota no puede contener barras invertidas ni bytes nulos."
+
+#: src/storage/config.rs
+msgid "The remote folder must be a path, not a full URL."
+msgstr "La carpeta remota debe ser una ruta, no una URL completa."
+
+#: src/storage/config.rs
+msgid "The remote folder may not include query parameters or fragments."
+msgstr "La carpeta remota no puede incluir parámetros de consulta ni fragmentos."
+
+#: src/storage/config.rs
+msgid "The remote folder may not contain parent directory references."
+msgstr "La carpeta remota no puede contener referencias al directorio superior."
+
+#: src/storage/config.rs
+msgid "Pattern cannot be empty."
+msgstr "El patrón no puede estar vacío."
+
+#: src/storage/config.rs
+msgid "Folder and path patterns are not supported."
+msgstr "No se admiten patrones de carpetas ni de rutas."
+
+#: src/storage/config.rs
+msgid "This pattern is too broad and could hide user files."
+msgstr "Este patrón es demasiado amplio y podría ocultar archivos del usuario."
+
+#: src/storage/config.rs
+msgid "Pattern is invalid or too long."
+msgstr "El patrón no es válido o es demasiado largo."
+
+#: src/storage/config.rs
+msgid "Configuration root must be an object."
+msgstr "La raíz de la configuración debe ser un objeto."
+
+#: src/storage/config.rs
+msgid "Configuration schema_version is not a valid integer."
+msgstr "El schema_version de la configuración no es un entero válido."
+
+#: src/storage/config.rs
+msgid "Configuration path has no parent directory."
+msgstr "La ruta de la configuración no tiene directorio superior."
+
+#: src/storage/config.rs
+msgid "Account configuration is invalid."
+msgstr "La configuración de la cuenta no es válida."
+
+#: src/storage/config.rs
+msgid "Account username is missing."
+msgstr "Falta el nombre de usuario de la cuenta."
+
+#: src/storage/config.rs
+msgid "Folder configuration is invalid."
+msgstr "La configuración de la carpeta no es válida."
+
+#: src/storage/config.rs
+msgid "The local synchronization folder must be absolute."
+msgstr "La carpeta local de sincronización debe ser una ruta absoluta."
+
+#: src/storage/config.rs
+msgid "The custom proxy must be an HTTP(S) URL without embedded credentials."
+msgstr "El proxy personalizado debe ser una URL HTTP(S) sin credenciales."
+
+#: src/storage/config.rs
+msgid "Could not load {path}: {error}"
+msgstr "No se pudo cargar {path}: {error}"
+
+#: src/storage/config.rs
+msgid "Could not save {path}: {error}"
+msgstr "No se pudo guardar {path}: {error}"
+
+#: src/storage/config.rs
+msgid "Could not create directory for {path}: {error}"
+msgstr "No se pudo crear el directorio de {path}: {error}"
+
+#: src/nextcloud/api.rs
+msgid "The server rejected these credentials."
+msgstr "El servidor ha rechazado estas credenciales."
+
+#: src/nextcloud/api.rs
+msgid "Invalid server response."
+msgstr "Respuesta del servidor no válida."
+
+#: src/nextcloud/api.rs
+msgid "The server listing is larger than {size} MiB."
+msgstr "El listado del servidor supera los {size} MiB."
+
+#: src/core/delete_guard.rs
+msgid "An unusual number of local files disappeared and could be deleted from Nextcloud."
+msgstr "Han desaparecido muchos archivos locales y podrían eliminarse de Nextcloud."
+
+#: src/ui/settings.rs
+msgid "Could not update the autostart entry: {error}"
+msgstr "No se pudo actualizar la entrada de inicio automático: {error}"
+
+#: src/ui/settings.rs
+msgid "Could not export the configuration: {error}"
+msgstr "No se pudo exportar la configuración: {error}"
+
+#: src/ui/settings.rs
+msgid "Could not remove the account"
+msgstr "No se pudo quitar la cuenta"
+
+#: src/core/delete_guard.rs
+msgid "The local synchronization folder is missing or unavailable."
+msgstr "La carpeta local de sincronización no existe o no está disponible."
+
+#: src/core/delete_guard.rs
+msgid "A previously populated synchronization folder is now empty."
+msgstr "Una carpeta de sincronización que tenía archivos ahora está vacía."
+
+#: src/ui/server_trash.rs
+msgid "The restore could not be confirmed."
+msgstr "No se ha podido confirmar la restauración."
+
+#: src/ui/server_trash.rs
+msgid "The server trash could not be checked: {error}"
+msgstr "No se ha podido comprobar la papelera del servidor: {error}"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} item."
+msgstr "El servidor no ha restaurado {count} elemento."
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} items."
+msgstr "El servidor no ha restaurado {count} elementos."
 
 #: src/nextcloud/api.rs
 msgid "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so."

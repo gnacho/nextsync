@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use gio::prelude::*;
 
-use crate::storage::config::ConfigStore;
+use crate::storage::config::{ConfigError, ConfigStore};
 use crate::util::paths;
 
 /// Application ID, used for the autostart file name and the desktop icon.
@@ -132,14 +132,15 @@ async fn call_background_portal(enabled: bool) -> Result<Option<bool>, glib::Err
 }
 
 /// Store the autostart preference.
-pub fn store_autostart(store: &ConfigStore, enabled: bool) {
+pub fn store_autostart(store: &ConfigStore, enabled: bool) -> Result<(), ConfigError> {
     let saved = store.load().and_then(|mut config| {
         config.general.autostart = enabled;
         store.save(&config)
     });
-    if let Err(error) = saved {
+    if let Err(error) = &saved {
         eprintln!("nextsync: could not save the autostart preference: {error}");
     }
+    saved
 }
 
 /// Owns the autostart `.desktop` entry for the current user.

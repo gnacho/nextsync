@@ -738,12 +738,10 @@ impl ConfigStore {
         if !self.path.exists() {
             return validate_config(Value::Object(Map::new()));
         }
-        let text = fs::read_to_string(&self.path).map_err(|error| {
-            ConfigError::new(format!("Could not load {}: {}", self.path.display(), error))
-        })?;
-        let value: Value = serde_json::from_str(&text).map_err(|error| {
-            ConfigError::new(format!("Could not load {}: {}", self.path.display(), error))
-        })?;
+        let text = fs::read_to_string(&self.path)
+            .map_err(|error| file_error("Could not load {path}: {error}", &self.path, error))?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|error| file_error("Could not load {path}: {error}", &self.path, error))?;
         validate_config(value)
     }
 
@@ -770,11 +768,11 @@ impl ConfigStore {
         match fs::read(&self.path) {
             Ok(content) => write_private(&self.backup_path(), &content),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(ConfigError::new(format!(
-                "Could not load {}: {}",
-                self.path.display(),
-                error
-            ))),
+            Err(error) => Err(file_error(
+                "Could not load {path}: {error}",
+                &self.path,
+                error,
+            )),
         }
     }
 
@@ -1141,17 +1139,28 @@ fn set_aside_journal(local_root: &str) {
     }
 }
 
+/// A failure on the settings file, translatable.
+fn file_error(message: &str, path: &Path, error: impl fmt::Display) -> ConfigError {
+    ConfigError::with_values(
+        message,
+        vec![
+            ("{path}", path.display().to_string()),
+            ("{error}", error.to_string()),
+        ],
+    )
+}
+
 /// Write a file atomically (tmp file + rename), readable only by the user.
 fn write_private(path: &Path, content: &[u8]) -> Result<(), ConfigError> {
     let parent = path
         .parent()
         .ok_or_else(|| ConfigError::new("Configuration path has no parent directory."))?;
     ensure_private_directory(parent).map_err(|error| {
-        ConfigError::new(format!(
-            "Could not create directory for {}: {}",
-            path.display(),
-            error
-        ))
+        file_error(
+            "Could not create directory for {path}: {error}",
+            path,
+            error,
+        )
     })?;
 
     let temporary = temporary_path(path);
@@ -1173,11 +1182,7 @@ fn write_private(path: &Path, content: &[u8]) -> Result<(), ConfigError> {
     })();
     if let Err(error) = write_result {
         let _ = fs::remove_file(&temporary);
-        return Err(ConfigError::new(format!(
-            "Could not save {}: {}",
-            path.display(),
-            error
-        )));
+        return Err(file_error("Could not save {path}: {error}", path, error));
     }
     Ok(())
 }
@@ -2317,6 +2322,25 @@ mod tests {
 
     // ---- file IO --------------------------------------------------------------
 
+    /// The new settings take the old file's place: writing over it would
+    /// leave half a file if interrupted.
+    #[test]
+    fn a_save_replaces_the_file_instead_of_writing_over_it() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let store = ConfigStore::with_path(path.clone());
+        let mut config = Config::default();
+        store.save(&config).unwrap();
+        let old = dir.path().join("old.json");
+        fs::hard_link(&path, &old).unwrap();
+        let before = fs::read(&old).unwrap();
+        config.general.show_notifications = !config.general.show_notifications;
+        store.save(&config).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), before);
+        assert_ne!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
     #[test]
     fn save_load_roundtrip_with_0600_permissions() {
         let dir = tempdir().unwrap();
@@ -3291,17 +3315,28 @@ mod tests {
             .add_account(&account_fixture("https://cloud.example.com", "alice"))
             .unwrap();
         let (one, two) = (dir.path().join("one"), dir.path().join("two"));
-        for (root, remote) in [(&one, "/A"), (&two, "/B")] {
-            let mut folder = folder_fixture(root.to_str().unwrap(), remote);
+        let space = dir.path().join("space");
+        let in_space = |id: &str| {
+            let mut folder = folder_fixture(space.to_str().unwrap(), "/C");
+            folder.space_id = Some(id.to_string());
+            folder
+        };
+        for mut folder in [
+            folder_fixture(one.to_str().unwrap(), "/A"),
+            folder_fixture(two.to_str().unwrap(), "/B"),
+            in_space("first"),
+        ] {
             folder.size_confirmed = true;
             store.add_folder(&alice, &folder).unwrap();
         }
         let (identified, unidentified) = (journal_in(&one, Some("x")), journal_in(&two, None));
+        let moved_space = journal_in(&space, Some("x"));
         let before = store.load().unwrap();
         let mut exported = before.clone();
         exported.accounts[0].folders = vec![
             folder_fixture(&format!("{}/", one.display()), "/Other"),
             folder_fixture(two.to_str().unwrap(), "/Another"),
+            in_space("second"),
         ];
         let imported = parse_export(&serde_json::to_vec(&exported).unwrap()).unwrap();
 
@@ -3310,10 +3345,12 @@ mod tests {
         let saved = store.load().unwrap().accounts.remove(0).folders;
         assert_eq!(saved, imported.accounts[0].folders);
         for (new, old) in saved.iter().zip(&before.accounts[0].folders) {
-            assert_ne!(new.id, old.id);
             assert!(!new.size_confirmed);
+            // The id does not cover the space: the same folder and remote in
+            // another OpenCloud space keeps it, and is a new pair all the same.
+            assert_eq!(new.id == old.id, new.space_id.is_some());
         }
-        for journal in [identified, unidentified] {
+        for journal in [identified, unidentified, moved_space] {
             assert!(!journal.exists() && previous(&journal).is_file());
         }
     }

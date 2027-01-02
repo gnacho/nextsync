@@ -331,7 +331,7 @@ impl ReloadTarget {
     /// Show a toast on the window's overlay.
     fn toast(&self, message: impl AsRef<str>) {
         self.toast_overlay
-            .add_toast(libadwaita::Toast::new(message.as_ref()));
+            .add_toast(crate::ui::plain_toast(message.as_ref()));
     }
 }
 
@@ -420,11 +420,7 @@ fn reload_deletions(target: &DeletionTarget) {
     };
     target.empty_state.set_visible(false);
     for path in &alert.missing_paths {
-        let row = libadwaita::ActionRow::builder()
-            .title(path)
-            .activatable(false)
-            .selectable(false)
-            .build();
+        let row = crate::ui::path_row(path);
         target.list.append(&row);
     }
     target.list_clamp.set_visible(true);
