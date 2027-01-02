@@ -2443,6 +2443,40 @@ mod tests {
     }
 
     #[test]
+    fn refused_listing_is_said_in_the_wizard_dialog() {
+        use crate::ui::test_helpers::{dav_server, label_texts, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            // A folder named "<" leaves the server's XML broken.
+            let server = dav_server(&["<"]);
+            seed_cache_for_tests(&account_id(&server, "alice"), "secret");
+            let parent = libadwaita::Window::new();
+            let dir = tempdir().unwrap();
+            let window = SetupWindow::new(
+                parent.upcast_ref::<gtk4::Widget>(),
+                ConfigStore::with_path(dir.path().join("settings.json")),
+                SetupCallbacks::default(),
+                None,
+            );
+            {
+                let mut state = window.context.state.borrow_mut();
+                state.server = server;
+                state.username = "alice".to_string();
+            }
+            present_add_folder_dialog(&window.context, None, None);
+            let root = parent.clone().upcast::<gtk4::Widget>();
+            let said = || label_texts(&root).contains(&"Could not list the remote folders.".into());
+            pump_until(said);
+            assert!(said(), "{:?}", label_texts(&root));
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
     fn setup_window_construction_smoke() {
         crate::ui::test_helpers::gtk_smoke(|| {
             // The ambient environment is Spanish (LANG=es_ES.UTF-8); pin the

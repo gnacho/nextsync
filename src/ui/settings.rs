@@ -1994,8 +1994,10 @@ enum RemoteFolderLookup {
     NoCredentials,
     /// The server rejected the stored credentials.
     AuthFailed,
-    /// The folder list could not be retrieved (network, HTTP or protocol).
+    /// The folder list could not be retrieved (network or HTTP).
     Network,
+    /// The server answered, but the listing was refused: broken or too large.
+    Unreadable,
 }
 
 /// Map the resolved keyring credential and the remote-folder fetch into a
@@ -2014,6 +2016,7 @@ fn classify_remote_lookup(
         Some((_password, folders)) => match folders {
             Ok(list) => RemoteFolderLookup::Ok(list),
             Err(ApiError::AuthRejected) => RemoteFolderLookup::AuthFailed,
+            Err(ApiError::InvalidResponse | ApiError::TooLarge) => RemoteFolderLookup::Unreadable,
             Err(_) => RemoteFolderLookup::Network,
         },
     }
@@ -2204,6 +2207,9 @@ fn populate_remote_picker(
             }
             RemoteFolderLookup::Network => {
                 picker.report(&status, t("Could not reach the server."));
+            }
+            RemoteFolderLookup::Unreadable => {
+                picker.report(&status, t("Could not list the remote folders."));
             }
         }
     });
@@ -3058,6 +3064,46 @@ mod tests {
     }
 
     #[test]
+    fn refused_listing_is_said_in_the_add_folder_dialog() {
+        use crate::ui::test_helpers::{dav_server, label_texts, pump_until};
+        assert_eq!(
+            classify_remote_lookup(Some(("pw".to_string(), Err(ApiError::TooLarge)))),
+            RemoteFolderLookup::Unreadable
+        );
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            // A folder named "<" leaves the server's XML broken.
+            let server = dav_server(&["<"]);
+            let dir = tempfile::tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let mut account = sample_account();
+            account.server_url = server.clone();
+            account.id = crate::storage::config::account_id(&server, "alice");
+            let id = store.add_account(&account).unwrap();
+            crate::nextcloud::credentials::seed_cache_for_tests(&id, "secret");
+            let window = libadwaita::Window::new();
+            present_add_folder_dialog(
+                store,
+                id,
+                window.upcast_ref::<gtk4::Widget>(),
+                Rc::new(|| {}),
+                Rc::new(|_| {}),
+                None,
+                None,
+            );
+            let root = window.clone().upcast::<gtk4::Widget>();
+            let said = || label_texts(&root).contains(&"Could not list the remote folders.".into());
+            pump_until(said);
+            assert!(said(), "{:?}", label_texts(&root));
+            window.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
     fn typed_confirmation_requires_literal_remove() {
         assert!(typed_confirmation_matches("remove"));
         assert!(typed_confirmation_matches(" REMOVE "));
@@ -3122,7 +3168,7 @@ mod tests {
         );
         assert_eq!(
             classify_remote_lookup(Some(("pw".to_string(), Err(ApiError::InvalidResponse)))),
-            RemoteFolderLookup::Network
+            RemoteFolderLookup::Unreadable
         );
     }
 
