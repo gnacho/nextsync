@@ -334,6 +334,37 @@ fn a_file_refused_after_processing_is_kept_here() {
     assert_eq!(f.on_server("sub/new.txt"), f.read("sub/new.txt"));
 }
 
+/// The user deleted it too, so there is nothing to report or to hold back.
+#[test]
+fn a_refused_file_that_is_gone_here_can_be_sent_again() {
+    let f = Folder::new();
+    f.edit("new.txt", "mine", EDITED);
+    f.server.process_uploads();
+    f.clean_sync();
+    f.server.remove("new.txt");
+    std::fs::remove_file(f.dir.path().join("new.txt")).unwrap();
+    f.clean_sync();
+    f.edit("new.txt", "mine", EDITED);
+    assert_eq!(f.clean_sync().uploaded, 1);
+}
+
+/// Without the ETag of the answer, a file of the same size is not ours if its
+/// date is another one (#413).
+#[test]
+fn an_upload_without_an_etag_does_not_take_the_one_of_someone_else() {
+    let f = Folder::new();
+    f.server.hide_upload_etags();
+    f.edit("a.txt", "mine!!", EDITED);
+    let replace = |p: Progress| {
+        if p.action == "upload" && f.on_server("a.txt").as_deref() == Some("mine!!") {
+            f.server.write("a.txt", "theirs");
+            f.server.set_date("a.txt", EDITED + 60);
+        }
+    };
+    assert_eq!(f.run(&Watch(&replace)).unwrap().uploaded, 1);
+    f.assert_both_kept("theirs", "mine!!", "no ETag");
+}
+
 /// OpenCloud puts the version before the refused one back, older or newer than
 /// what was sent.
 #[test]
