@@ -65,8 +65,10 @@ use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
+use crate::nextcloud::provider::Provider;
 use data_encoding::BASE64;
-use roxmltree::{Document, Node};
+use native_engine::http::{parse_xml, read_listing, MAX_LISTING_BYTES};
+use roxmltree::Node;
 
 /// PROPFIND body requesting `resourcetype` and `getcontentlength` (no file
 /// bodies are ever downloaded).
@@ -102,6 +104,8 @@ pub enum ApiError {
     InvalidResponse,
     /// Transport-level failure (connection, DNS, TLS, timeout).
     Transport,
+    /// A listing over [`MAX_LISTING_BYTES`].
+    TooLarge,
 }
 
 impl fmt::Display for ApiError {
@@ -111,6 +115,11 @@ impl fmt::Display for ApiError {
             Self::Http { status } => write!(f, "Nextcloud returned HTTP {status}."),
             Self::InvalidResponse => f.write_str("Invalid Nextcloud response."),
             Self::Transport => f.write_str("Network error."),
+            Self::TooLarge => write!(
+                f,
+                "The server listing is larger than {} MiB.",
+                MAX_LISTING_BYTES >> 20
+            ),
         }
     }
 }
@@ -332,6 +341,42 @@ impl NextcloudApi {
             .and_then(|name| name.as_str())
             .map(str::to_owned);
         Ok(display_name)
+    }
+
+    /// Check the password typed in "Sign in again", the way each provider's
+    /// setup does. `Ok(false)` means the server now gives this user name to
+    /// another user than the one it did before, so nothing must be saved.
+    pub fn check_sign_in(
+        &self,
+        provider: Provider,
+        server: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<bool, ApiError> {
+        if provider == Provider::OpenCloud {
+            self.validate_opencloud_credentials(server, username, password)?;
+            return Ok(true);
+        }
+        let url = format!(
+            "{}{}",
+            server.trim_end_matches('/'),
+            native_engine::user_id::ENDPOINT
+        );
+        let authorization = basic_authorization(username, password);
+        let headers = [
+            ("Accept", "application/json"),
+            ("OCS-APIREQUEST", "true"),
+            ("Authorization", authorization.as_str()),
+        ];
+        let response = self.http.request("GET", &url, &headers, None)?;
+        map_status(response.status)?;
+        serde_json::from_slice::<serde_json::Value>(&response.body)
+            .map_err(|_| ApiError::InvalidResponse)?;
+        Ok(native_engine::user_id::confirm(
+            server,
+            username,
+            &response.body,
+        ))
     }
 
     /// Server health probe (issue #179): a short GET to the server root.
@@ -718,7 +763,7 @@ impl NextcloudApi {
             .iter()
             .filter(|entry| !entry.is_collection)
             .filter_map(|entry| entry.content_length)
-            .sum();
+            .fold(0, u64::saturating_add);
         Ok(Some(total))
     }
 
@@ -1086,7 +1131,7 @@ impl NextcloudApi {
         map_status(response.status)?;
         let trash_path = href_path_of(&url).to_owned();
         let text = std::str::from_utf8(&response.body).map_err(|_| ApiError::InvalidResponse)?;
-        let doc = Document::parse(text).map_err(|_| ApiError::InvalidResponse)?;
+        let doc = parse_xml(text).map_err(|_| ApiError::InvalidResponse)?;
         let mut items = Vec::new();
         for response in doc
             .descendants()
@@ -1298,23 +1343,7 @@ fn percent_encode_path(value: &str) -> String {
 /// the engine re-encodes when it builds URLs, keeping a single encoding
 /// end-to-end.
 fn percent_decode_path(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            // Two hex digits must follow the percent sign; anything else is
-            // kept literally.
-            if let Ok(byte) = u8::from_str_radix(&value[i + 1..i + 3], 16) {
-                decoded.push(byte);
-                i += 3;
-                continue;
-            }
-        }
-        decoded.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&decoded).into_owned()
+    native_engine::http::percent_decode(value)
 }
 
 /// An href reduced to a form that can be compared with another href.
@@ -1420,7 +1449,7 @@ fn href_path_of(value: &str) -> &str {
 /// An absent or empty value yields `None` (the folder reports no ETag).
 fn parse_root_etag(body: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(body).ok()?;
-    let doc = Document::parse(text).ok()?;
+    let doc = parse_xml(text).ok()?;
     doc.descendants()
         .find(|node| node.has_tag_name((DAV_NS, "getetag")))
         .and_then(|node| node.text())
@@ -1431,7 +1460,7 @@ fn parse_root_etag(body: &[u8]) -> Option<String> {
 /// Parse a PROPFIND multistatus body into normalized entries.
 fn parse_multistatus(body: &[u8]) -> Result<Vec<PropfindEntry>, ApiError> {
     let text = std::str::from_utf8(body).map_err(|_| ApiError::InvalidResponse)?;
-    let doc = Document::parse(text).map_err(|_| ApiError::InvalidResponse)?;
+    let doc = parse_xml(text).map_err(|_| ApiError::InvalidResponse)?;
     let mut entries = Vec::new();
     for response in doc
         .descendants()
@@ -1537,6 +1566,7 @@ impl HttpClient for UreqHttpClient {
     ) -> Result<HttpResponse, ApiError> {
         let method =
             ureq::http::Method::from_bytes(method.as_bytes()).map_err(|_| ApiError::Transport)?;
+        let listing = method.as_str() == "PROPFIND";
         let mut builder = ureq::http::Request::builder().method(method).uri(url);
         for (key, value) in headers {
             builder = builder.header(*key, *value);
@@ -1555,10 +1585,16 @@ impl HttpClient for UreqHttpClient {
         }
         .map_err(|_| ApiError::Transport)?;
         let status = response.status().as_u16();
-        let body = response
-            .body_mut()
-            .read_to_vec()
-            .map_err(|_| ApiError::Transport)?;
+        let body = if listing {
+            read_listing(response.body_mut())
+                .map_err(|_| ApiError::Transport)?
+                .ok_or(ApiError::TooLarge)?
+        } else {
+            response
+                .body_mut()
+                .read_to_vec()
+                .map_err(|_| ApiError::Transport)?
+        };
         Ok(HttpResponse { status, body })
     }
 }
@@ -2547,6 +2583,26 @@ mod tests {
     }
 
     #[test]
+    fn broken_server_listings_are_errors_and_not_crashes() {
+        let nested = format!("{}{}", "<a>".repeat(50_000), "</a>".repeat(50_000));
+        assert!(matches!(
+            parse_multistatus(nested.as_bytes()),
+            Err(ApiError::InvalidResponse)
+        ));
+        assert_eq!(parse_root_etag(nested.as_bytes()), None);
+        assert_eq!(percent_decode_path("/x/%a\u{e9}"), "/x/%a\u{e9}");
+    }
+
+    #[test]
+    fn absurd_file_sizes_do_not_overflow_the_total() {
+        let file = "<d:response><d:href>/f</d:href><d:propstat><d:prop><d:getcontentlength>18446744073709551615</d:getcontentlength></d:prop></d:propstat></d:response>";
+        let body = format!("<d:multistatus xmlns:d=\"DAV:\">{file}{file}</d:multistatus>");
+        let api = NextcloudApi::with_http(Box::new(FakeHttp::new(207, body.as_bytes())));
+        let size = api.remote_size("https://cloud.example.com", "alice", "secret", "");
+        assert_eq!(size, Ok(Some(u64::MAX)));
+    }
+
+    #[test]
     fn list_ignores_hidden_and_trash_collections() {
         let http = FakeHttp::new(207, SPECIAL_COLLECTIONS_PROPFIND);
         let api = NextcloudApi::with_http(Box::new(http));
@@ -3399,5 +3455,62 @@ mod tests {
             .unwrap_err(),
             ApiError::Http { status: 500 }
         );
+    }
+
+    /// A server that answers as OpenCloud: LibreGraph is there, the OCS user
+    /// endpoint is not.
+    struct OpenCloudHttp(u16);
+
+    impl HttpClient for OpenCloudHttp {
+        fn request(
+            &self,
+            _method: &str,
+            url: &str,
+            _headers: &[(&str, &str)],
+            _body: Option<&[u8]>,
+        ) -> Result<HttpResponse, ApiError> {
+            let graph = url.ends_with("/graph/v1.0/me");
+            Ok(HttpResponse {
+                status: if graph { self.0 } else { 404 },
+                body: if graph {
+                    OPENCLOUD_ME_JSON.to_vec()
+                } else {
+                    Vec::new()
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn sign_in_again_works_against_opencloud() {
+        let check = |status| {
+            NextcloudApi::with_http(Box::new(OpenCloudHttp(status))).check_sign_in(
+                Provider::OpenCloud,
+                "https://cloud.example.com",
+                "alice",
+                "token",
+            )
+        };
+        assert_eq!(check(200), Ok(true));
+        assert_eq!(check(401), Err(ApiError::AuthRejected));
+    }
+
+    /// Issue #396: the same user name, now answered for another user.
+    #[test]
+    fn sign_in_again_refuses_another_user() {
+        // The ids already seen last for the process: a server of its own.
+        let check = |id: &str| {
+            let body = format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#);
+            NextcloudApi::with_http(Box::new(FakeHttp::new(200, body.as_bytes()))).check_sign_in(
+                Provider::Nextcloud,
+                "https://sign-in-identity.example.com",
+                "ana@example.com",
+                "secret",
+            )
+        };
+        assert_eq!(check("ana"), Ok(true));
+        assert_eq!(check("eve"), Ok(false));
+        // The refused user is not remembered in place of the first.
+        assert_eq!(check("ana"), Ok(true));
     }
 }

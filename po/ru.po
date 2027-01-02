@@ -2061,10 +2061,6 @@ msgid "Could not save credentials."
 msgstr "Не удалось сохранить учётные данные."
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "Не удалось обновить учётную запись."
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Вход выполнен."
 
@@ -2233,10 +2229,6 @@ msgstr "Уведомления"
 #: src/core/notifications.rs
 msgid "The server rejected the account credentials."
 msgstr "Сервер отклонил учётные данные учётной записи."
-
-#: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "Связка ключей заблокирована."
 
 #: src/core/notifications.rs
 msgid "A synchronization failed."
@@ -3052,3 +3044,43 @@ msgstr "Не удалось загрузить конфигурацию"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Синхронизация не выполняется. Файл не изменён: исправьте или переместите его и снова откройте NextSync."
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "не синхронизировано: такое имя нельзя использовать в этой системе"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Некоторые удаления не применяются, пока существуют эти имена:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "не удалось получить список:"
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "Связка ключей заблокирована. Разблокируйте её для синхронизации."
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "Нет службы связки ключей. Установите или запустите её для синхронизации."
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "Связка ключей недоступна"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "Связка паролей недоступна"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "Синхронизация заблокирована: связка ключей недоступна"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "Чтобы использовать другое имя пользователя, добавьте его как новую учётную запись."
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "Это имя пользователя теперь принадлежит другому человеку. Ничего не сохранено. Удалите учётную запись и добавьте её снова."

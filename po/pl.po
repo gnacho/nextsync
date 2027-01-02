@@ -1810,10 +1810,6 @@ msgid "Could not save credentials."
 msgstr "Nie można zapisać danych logowania."
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "Nie można zaktualizować konta."
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Zalogowano."
 
@@ -1982,10 +1978,6 @@ msgstr "Powiadomienia"
 #: src/core/notifications.rs
 msgid "The server rejected the account credentials."
 msgstr "Serwer odrzucił dane logowania konta."
-
-#: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "Pęk kluczy haseł jest zablokowany."
 
 #: src/core/notifications.rs
 msgid "A synchronization failed."
@@ -2759,3 +2751,43 @@ msgstr "Nie udało się wczytać konfiguracji"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nic nie jest synchronizowane. Plik nie został zmieniony: popraw go lub przenieś, a potem ponownie otwórz NextSync."
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "niezsynchronizowane, tej nazwy nie można użyć w tym systemie"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Niektóre usunięcia nie są stosowane, dopóki istnieją te nazwy:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "nie udało się wyświetlić zawartości:"
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "Pęk kluczy haseł jest zablokowany. Odblokuj go, aby synchronizować."
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "Brak usługi pęku kluczy. Zainstaluj lub uruchom ją, aby synchronizować."
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "Pęk kluczy haseł niedostępny"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "Pęk kluczy haseł jest niedostępny"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "Synchronizacja zablokowana: pęk kluczy haseł jest niedostępny"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "Aby użyć innej nazwy użytkownika, dodaj ją jako nowe konto."
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "Ta nazwa użytkownika należy teraz do innej osoby. Niczego nie zapisano. Usuń konto i dodaj je ponownie."
