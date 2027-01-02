@@ -65,6 +65,10 @@ pub fn folder_status_presentation(state: AppState) -> (&'static str, &'static st
             "io.github.gnacho.nextsync.row-error",
             t("Password Keyring Unavailable"),
         ),
+        AppState::AnotherUser => (
+            "io.github.gnacho.nextsync.row-error",
+            t("User name belongs to another user"),
+        ),
         AppState::DeleteReview => ("io.github.gnacho.nextsync.row-error", t("Review Deletions")),
     }
 }
@@ -78,6 +82,7 @@ pub fn folder_status_color(state: AppState) -> Option<&'static str> {
         | AppState::AuthRequired
         | AppState::KeyringLocked
         | AppState::KeyringUnavailable
+        | AppState::AnotherUser
         | AppState::DeleteReview => Some("error"),
         _ => None,
     }
@@ -646,6 +651,7 @@ fn render(
         AppState::AuthRequired
             | AppState::KeyringLocked
             | AppState::KeyringUnavailable
+            | AppState::AnotherUser
             | AppState::Error
     ) && !snapshot.message.is_empty()
     {
@@ -693,6 +699,7 @@ mod tests {
             AppState::AuthRequired,
             AppState::KeyringLocked,
             AppState::KeyringUnavailable,
+            AppState::AnotherUser,
             AppState::DeleteReview,
         ] {
             let (icon, label) = folder_status_presentation(state);
@@ -735,6 +742,7 @@ mod tests {
             AppState::AuthRequired,
             AppState::KeyringLocked,
             AppState::KeyringUnavailable,
+            AppState::AnotherUser,
             AppState::DeleteReview,
         ] {
             assert_eq!(

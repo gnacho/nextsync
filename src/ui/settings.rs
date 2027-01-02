@@ -2727,7 +2727,7 @@ fn finish_sign_in(
 ) -> Result<(), String> {
     match result {
         Ok(true) => save().map_err(|err| format!("{} {err}", t("Could not save credentials."))),
-        Ok(false) => Err(t("This user name now belongs to another person. Nothing was saved. Remove the account and add it again.").to_string()),
+        Ok(false) => Err(t("This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person.").to_string()),
         Err(ApiError::AuthRejected) => {
             Err(t("Could not authenticate with the server.").to_string())
         }
@@ -2782,9 +2782,7 @@ fn present_sign_in_again_dialog(
     dialog.set_can_close(false);
 
     let account_id = account_id.to_string();
-    let server = account.server_url.clone();
-    let provider = account.provider;
-    let user = account.login_name.clone();
+    let account_w = account.clone();
     let password_w = password.clone();
     let status_w = status.clone();
     let parent_w = host.clone();
@@ -2804,12 +2802,10 @@ fn present_sign_in_again_dialog(
         }
         status_w.set_text(t("Checking credentials…"));
 
-        let server_c = server.clone();
-        let user_c = user.clone();
+        let account_c = account_w.clone();
         let pass_c = pass.clone();
-        let handle = gio::spawn_blocking(move || {
-            NextcloudApi::new().check_sign_in(provider, &server_c, &user_c, &pass_c)
-        });
+        let handle =
+            gio::spawn_blocking(move || NextcloudApi::new().sign_in_again(&account_c, &pass_c));
 
         let account_id = account_id.clone();
         let pass_save = pass.clone();

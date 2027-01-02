@@ -2846,8 +2846,20 @@ msgid "To use another user name, add it as a new account."
 msgstr "Lägg till ett annat användarnamn som ett nytt konto."
 
 #: src/ui/settings.rs
-msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
-msgstr "Det här användarnamnet tillhör nu någon annan. Inget sparades. Ta bort kontot och lägg till det igen."
+msgid "This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person."
+msgstr "Det här användarnamnet tillhör nu en annan användare på servern. Inget sparades. Logga in igen som den tidigare användaren, eller ta bort kontot och lägg till det igen, med en annan lokal mapp om det är en annan person."
+
+#: src/core/scheduler.rs
+msgid "This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."
+msgstr "Det här användarnamnet tillhör nu en annan användare på servern. Inget synkroniserades. Logga in igen som den tidigare användaren, eller ta bort kontot och lägg till det igen, med en annan lokal mapp om det är en annan person."
+
+#: src/ui/folder_status.rs
+msgid "User name belongs to another user"
+msgstr "Användarnamnet tillhör en annan användare"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: the user name belongs to another user"
+msgstr "Synkroniseringen blockerad: användarnamnet tillhör en annan användare"
 
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "Standardmappen på servern skulle överlappa en mapp som du redan synkroniserar. Välj en fjärrmapp."
