@@ -2896,29 +2896,29 @@ msgstr "Dossier distant : {folder}"
 msgid "Waiting to synchronize"
 msgstr "En attente de synchronisation"
 
-msgid "checking the server · {count} folder"
-msgstr "vérification du serveur · {count} dossier"
+msgid "Checking the server · {count} folder"
+msgstr "Vérification du serveur · {count} dossier"
 
-msgid "checking the server · {count} folders"
-msgstr "vérification du serveur · {count} dossiers"
+msgid "Checking the server · {count} folders"
+msgstr "Vérification du serveur · {count} dossiers"
 
-msgid "checking {file}"
-msgstr "vérification de {file}"
+msgid "Checking {file}"
+msgstr "Vérification de {file}"
 
-msgid "conflict on {file}"
-msgstr "conflit sur {file}"
+msgid "Conflict on {file}"
+msgstr "Conflit sur {file}"
 
-msgid "deleting {file}"
-msgstr "suppression de {file}"
+msgid "Deleting {file}"
+msgstr "Suppression de {file}"
 
-msgid "downloading {file}"
-msgstr "téléchargement de {file}"
+msgid "Downloading {file}"
+msgstr "Téléchargement de {file}"
 
-msgid "processing {file}"
-msgstr "traitement de {file}"
+msgid "Processing {file}"
+msgstr "Traitement de {file}"
 
-msgid "uploading {file}"
-msgstr "envoi de {file}"
+msgid "Uploading {file}"
+msgstr "Envoi de {file}"
 
 msgid "{action} · {count}"
 msgstr "{action} · {count}"

@@ -2839,28 +2839,28 @@ msgstr "Remote-Ordner: {folder}"
 msgid "Waiting to synchronize"
 msgstr "Warten auf Synchronisierung"
 
-msgid "checking the server · {count} folder"
+msgid "Checking the server · {count} folder"
 msgstr "Server wird geprüft · {count} Ordner"
 
-msgid "checking the server · {count} folders"
+msgid "Checking the server · {count} folders"
 msgstr "Server wird geprüft · {count} Ordner"
 
-msgid "checking {file}"
+msgid "Checking {file}"
 msgstr "Prüfe {file}"
 
-msgid "conflict on {file}"
+msgid "Conflict on {file}"
 msgstr "Konflikt bei {file}"
 
-msgid "deleting {file}"
+msgid "Deleting {file}"
 msgstr "Lösche {file}"
 
-msgid "downloading {file}"
+msgid "Downloading {file}"
 msgstr "Lade {file} herunter"
 
-msgid "processing {file}"
+msgid "Processing {file}"
 msgstr "Verarbeite {file}"
 
-msgid "uploading {file}"
+msgid "Uploading {file}"
 msgstr "Lade {file} hoch"
 
 msgid "{action} · {count}"

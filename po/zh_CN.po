@@ -2651,28 +2651,28 @@ msgstr "远程文件夹：{folder}"
 msgid "Waiting to synchronize"
 msgstr "等待同步"
 
-msgid "checking the server · {count} folder"
+msgid "Checking the server · {count} folder"
 msgstr "正在检查服务器 · {count} 个文件夹"
 
-msgid "checking the server · {count} folders"
+msgid "Checking the server · {count} folders"
 msgstr "正在检查服务器 · {count} 个文件夹"
 
-msgid "checking {file}"
+msgid "Checking {file}"
 msgstr "正在检查 {file}"
 
-msgid "conflict on {file}"
+msgid "Conflict on {file}"
 msgstr "{file} 存在冲突"
 
-msgid "deleting {file}"
+msgid "Deleting {file}"
 msgstr "正在删除 {file}"
 
-msgid "downloading {file}"
+msgid "Downloading {file}"
 msgstr "正在下载 {file}"
 
-msgid "processing {file}"
+msgid "Processing {file}"
 msgstr "正在处理 {file}"
 
-msgid "uploading {file}"
+msgid "Uploading {file}"
 msgstr "正在上传 {file}"
 
 msgid "{action} · {count}"

@@ -2740,29 +2740,29 @@ msgstr "Pasta remota: {folder}"
 msgid "Waiting to synchronize"
 msgstr "Aguardando sincronização"
 
-msgid "checking the server · {count} folder"
-msgstr "verificando o servidor · {count} pasta"
+msgid "Checking the server · {count} folder"
+msgstr "Verificando o servidor · {count} pasta"
 
-msgid "checking the server · {count} folders"
-msgstr "verificando o servidor · {count} pastas"
+msgid "Checking the server · {count} folders"
+msgstr "Verificando o servidor · {count} pastas"
 
-msgid "checking {file}"
-msgstr "verificando {file}"
+msgid "Checking {file}"
+msgstr "Verificando {file}"
 
-msgid "conflict on {file}"
-msgstr "conflito em {file}"
+msgid "Conflict on {file}"
+msgstr "Conflito em {file}"
 
-msgid "deleting {file}"
-msgstr "excluindo {file}"
+msgid "Deleting {file}"
+msgstr "Excluindo {file}"
 
-msgid "downloading {file}"
-msgstr "baixando {file}"
+msgid "Downloading {file}"
+msgstr "Baixando {file}"
 
-msgid "processing {file}"
-msgstr "processando {file}"
+msgid "Processing {file}"
+msgstr "Processando {file}"
 
-msgid "uploading {file}"
-msgstr "enviando {file}"
+msgid "Uploading {file}"
+msgstr "Enviando {file}"
 
 msgid "{action} · {count}"
 msgstr "{action} · {count}"

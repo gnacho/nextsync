@@ -2569,29 +2569,29 @@ msgstr "Folder zdalny: {folder}"
 msgid "Waiting to synchronize"
 msgstr "Oczekiwanie na synchronizację"
 
-msgid "checking the server · {count} folder"
-msgstr "sprawdzanie serwera · {count} folder"
+msgid "Checking the server · {count} folder"
+msgstr "Sprawdzanie serwera · {count} folder"
 
-msgid "checking the server · {count} folders"
-msgstr "sprawdzanie serwera · {count} folderów"
+msgid "Checking the server · {count} folders"
+msgstr "Sprawdzanie serwera · {count} folderów"
 
-msgid "checking {file}"
-msgstr "sprawdzanie {file}"
+msgid "Checking {file}"
+msgstr "Sprawdzanie {file}"
 
-msgid "conflict on {file}"
-msgstr "konflikt w {file}"
+msgid "Conflict on {file}"
+msgstr "Konflikt w {file}"
 
-msgid "deleting {file}"
-msgstr "usuwanie {file}"
+msgid "Deleting {file}"
+msgstr "Usuwanie {file}"
 
-msgid "downloading {file}"
-msgstr "pobieranie {file}"
+msgid "Downloading {file}"
+msgstr "Pobieranie {file}"
 
-msgid "processing {file}"
-msgstr "przetwarzanie {file}"
+msgid "Processing {file}"
+msgstr "Przetwarzanie {file}"
 
-msgid "uploading {file}"
-msgstr "wysyłanie {file}"
+msgid "Uploading {file}"
+msgstr "Wysyłanie {file}"
 
 msgid "{action} · {count}"
 msgstr "{action} · {count}"

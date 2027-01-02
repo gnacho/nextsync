@@ -2721,28 +2721,28 @@ msgstr "リモートフォルダー: {folder}"
 msgid "Waiting to synchronize"
 msgstr "同期を待機中"
 
-msgid "checking the server · {count} folder"
+msgid "Checking the server · {count} folder"
 msgstr "サーバーを確認中 · {count} 個のフォルダー"
 
-msgid "checking the server · {count} folders"
+msgid "Checking the server · {count} folders"
 msgstr "サーバーを確認中 · {count} 個のフォルダー"
 
-msgid "checking {file}"
+msgid "Checking {file}"
 msgstr "{file} を確認中"
 
-msgid "conflict on {file}"
+msgid "Conflict on {file}"
 msgstr "{file} で競合"
 
-msgid "deleting {file}"
+msgid "Deleting {file}"
 msgstr "{file} を削除中"
 
-msgid "downloading {file}"
+msgid "Downloading {file}"
 msgstr "{file} をダウンロード中"
 
-msgid "processing {file}"
+msgid "Processing {file}"
 msgstr "{file} を処理中"
 
-msgid "uploading {file}"
+msgid "Uploading {file}"
 msgstr "{file} をアップロード中"
 
 msgid "{action} · {count}"

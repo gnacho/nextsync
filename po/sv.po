@@ -2569,29 +2569,29 @@ msgstr "Fjärrmapp: {folder}"
 msgid "Waiting to synchronize"
 msgstr "Väntar på synkronisering"
 
-msgid "checking the server · {count} folder"
-msgstr "kontrollerar servern · {count} mapp"
+msgid "Checking the server · {count} folder"
+msgstr "Kontrollerar servern · {count} mapp"
 
-msgid "checking the server · {count} folders"
-msgstr "kontrollerar servern · {count} mappar"
+msgid "Checking the server · {count} folders"
+msgstr "Kontrollerar servern · {count} mappar"
 
-msgid "checking {file}"
-msgstr "kontrollerar {file}"
+msgid "Checking {file}"
+msgstr "Kontrollerar {file}"
 
-msgid "conflict on {file}"
-msgstr "konflikt i {file}"
+msgid "Conflict on {file}"
+msgstr "Konflikt i {file}"
 
-msgid "deleting {file}"
-msgstr "raderar {file}"
+msgid "Deleting {file}"
+msgstr "Raderar {file}"
 
-msgid "downloading {file}"
-msgstr "laddar ner {file}"
+msgid "Downloading {file}"
+msgstr "Laddar ner {file}"
 
-msgid "processing {file}"
-msgstr "bearbetar {file}"
+msgid "Processing {file}"
+msgstr "Bearbetar {file}"
 
-msgid "uploading {file}"
-msgstr "laddar upp {file}"
+msgid "Uploading {file}"
+msgstr "Laddar upp {file}"
 
 msgid "{action} · {count}"
 msgstr "{action} · {count}"

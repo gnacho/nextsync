@@ -2732,29 +2732,29 @@ msgstr "Carpeta remota: {folder}"
 msgid "Waiting to synchronize"
 msgstr "A la espera"
 
-msgid "checking the server · {count} folder"
-msgstr "analizando el servidor · {count} carpeta"
+msgid "Checking the server · {count} folder"
+msgstr "Analizando el servidor · {count} carpeta"
 
-msgid "checking the server · {count} folders"
-msgstr "analizando el servidor · {count} carpetas"
+msgid "Checking the server · {count} folders"
+msgstr "Analizando el servidor · {count} carpetas"
 
-msgid "checking {file}"
-msgstr "comprobando {file}"
+msgid "Checking {file}"
+msgstr "Comprobando {file}"
 
-msgid "conflict on {file}"
-msgstr "conflicto en {file}"
+msgid "Conflict on {file}"
+msgstr "Conflicto en {file}"
 
-msgid "deleting {file}"
-msgstr "eliminando {file}"
+msgid "Deleting {file}"
+msgstr "Eliminando {file}"
 
-msgid "downloading {file}"
-msgstr "descargando {file}"
+msgid "Downloading {file}"
+msgstr "Descargando {file}"
 
-msgid "processing {file}"
-msgstr "procesando {file}"
+msgid "Processing {file}"
+msgstr "Procesando {file}"
 
-msgid "uploading {file}"
-msgstr "subiendo {file}"
+msgid "Uploading {file}"
+msgstr "Subiendo {file}"
 
 msgid "{action} · {count}"
 msgstr "{action} · {count}"

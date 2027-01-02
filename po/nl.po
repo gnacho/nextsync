@@ -2569,28 +2569,28 @@ msgstr "Externe map: {folder}"
 msgid "Waiting to synchronize"
 msgstr "Wachten om te synchroniseren"
 
-msgid "checking the server · {count} folder"
-msgstr "server controleren · {count} map"
+msgid "Checking the server · {count} folder"
+msgstr "Server controleren · {count} map"
 
-msgid "checking the server · {count} folders"
-msgstr "server controleren · {count} mappen"
+msgid "Checking the server · {count} folders"
+msgstr "Server controleren · {count} mappen"
 
-msgid "checking {file}"
+msgid "Checking {file}"
 msgstr "{file} controleren"
 
-msgid "conflict on {file}"
-msgstr "conflict bij {file}"
+msgid "Conflict on {file}"
+msgstr "Conflict bij {file}"
 
-msgid "deleting {file}"
+msgid "Deleting {file}"
 msgstr "{file} verwijderen"
 
-msgid "downloading {file}"
+msgid "Downloading {file}"
 msgstr "{file} downloaden"
 
-msgid "processing {file}"
+msgid "Processing {file}"
 msgstr "{file} verwerken"
 
-msgid "uploading {file}"
+msgid "Uploading {file}"
 msgstr "{file} uploaden"
 
 msgid "{action} · {count}"

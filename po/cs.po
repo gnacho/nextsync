@@ -2569,29 +2569,29 @@ msgstr "Vzdálená složka: {folder}"
 msgid "Waiting to synchronize"
 msgstr "Čeká na synchronizaci"
 
-msgid "checking the server · {count} folder"
-msgstr "kontrola serveru · {count} složka"
+msgid "Checking the server · {count} folder"
+msgstr "Kontrola serveru · {count} složka"
 
-msgid "checking the server · {count} folders"
-msgstr "kontrola serveru · {count} složek"
+msgid "Checking the server · {count} folders"
+msgstr "Kontrola serveru · {count} složek"
 
-msgid "checking {file}"
-msgstr "kontrola {file}"
+msgid "Checking {file}"
+msgstr "Kontrola {file}"
 
-msgid "conflict on {file}"
-msgstr "konflikt u {file}"
+msgid "Conflict on {file}"
+msgstr "Konflikt u {file}"
 
-msgid "deleting {file}"
-msgstr "mazání {file}"
+msgid "Deleting {file}"
+msgstr "Mazání {file}"
 
-msgid "downloading {file}"
-msgstr "stahování {file}"
+msgid "Downloading {file}"
+msgstr "Stahování {file}"
 
-msgid "processing {file}"
-msgstr "zpracování {file}"
+msgid "Processing {file}"
+msgstr "Zpracování {file}"
 
-msgid "uploading {file}"
-msgstr "nahrávání {file}"
+msgid "Uploading {file}"
+msgstr "Nahrávání {file}"
 
 msgid "{action} · {count}"
 msgstr "{action} · {count}"

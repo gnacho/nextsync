@@ -2803,29 +2803,29 @@ msgstr "Cartella remota: {folder}"
 msgid "Waiting to synchronize"
 msgstr "In attesa di sincronizzazione"
 
-msgid "checking the server · {count} folder"
-msgstr "verifica del server · {count} cartella"
+msgid "Checking the server · {count} folder"
+msgstr "Verifica del server · {count} cartella"
 
-msgid "checking the server · {count} folders"
-msgstr "verifica del server · {count} cartelle"
+msgid "Checking the server · {count} folders"
+msgstr "Verifica del server · {count} cartelle"
 
-msgid "checking {file}"
-msgstr "verifica di {file}"
+msgid "Checking {file}"
+msgstr "Verifica di {file}"
 
-msgid "conflict on {file}"
-msgstr "conflitto su {file}"
+msgid "Conflict on {file}"
+msgstr "Conflitto su {file}"
 
-msgid "deleting {file}"
-msgstr "eliminazione di {file}"
+msgid "Deleting {file}"
+msgstr "Eliminazione di {file}"
 
-msgid "downloading {file}"
-msgstr "download di {file}"
+msgid "Downloading {file}"
+msgstr "Download di {file}"
 
-msgid "processing {file}"
-msgstr "elaborazione di {file}"
+msgid "Processing {file}"
+msgstr "Elaborazione di {file}"
 
-msgid "uploading {file}"
-msgstr "caricamento di {file}"
+msgid "Uploading {file}"
+msgstr "Caricamento di {file}"
 
 msgid "{action} · {count}"
 msgstr "{action} · {count}"

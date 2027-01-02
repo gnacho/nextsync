@@ -2852,29 +2852,29 @@ msgstr "Удалённая папка: {folder}"
 msgid "Waiting to synchronize"
 msgstr "Ожидание синхронизации"
 
-msgid "checking the server · {count} folder"
-msgstr "проверка сервера · {count} папка"
+msgid "Checking the server · {count} folder"
+msgstr "Проверка сервера · {count} папка"
 
-msgid "checking the server · {count} folders"
-msgstr "проверка сервера · {count} папок"
+msgid "Checking the server · {count} folders"
+msgstr "Проверка сервера · {count} папок"
 
-msgid "checking {file}"
-msgstr "проверка {file}"
+msgid "Checking {file}"
+msgstr "Проверка {file}"
 
-msgid "conflict on {file}"
-msgstr "конфликт в {file}"
+msgid "Conflict on {file}"
+msgstr "Конфликт в {file}"
 
-msgid "deleting {file}"
-msgstr "удаление {file}"
+msgid "Deleting {file}"
+msgstr "Удаление {file}"
 
-msgid "downloading {file}"
-msgstr "скачивание {file}"
+msgid "Downloading {file}"
+msgstr "Скачивание {file}"
 
-msgid "processing {file}"
-msgstr "обработка {file}"
+msgid "Processing {file}"
+msgstr "Обработка {file}"
 
-msgid "uploading {file}"
-msgstr "загрузка {file}"
+msgid "Uploading {file}"
+msgstr "Загрузка {file}"
 
 msgid "{action} · {count}"
 msgstr "{action} · {count}"
