@@ -77,6 +77,38 @@ fn version(root: &Path, part: &str) -> Option<String> {
         .flatten()
 }
 
+/// Whether `versions`, as noted, include the one a part was started from.
+fn started(versions: &str, found: &str) -> bool {
+    versions.split('\n').any(|version| version == found)
+}
+
+fn remove_part(root: &Path, part: &str) {
+    for suffix in SUFFIXES {
+        let file = format!("{part}{suffix}");
+        if is_file(root, &file) {
+            if let Err(e) = std::fs::remove_file(root.join(&file)) {
+                log::warn!("{file}: {e}");
+            }
+        }
+    }
+}
+
+/// Remove the engine's partial downloads in `dir`, a folder the server
+/// deleted, with the same proof as [`retire`]. Anything else stays, and so
+/// does the folder then (#432).
+pub(crate) fn discard_in(db: &StateDb, root: &Path, dir: &str) -> Result<()> {
+    for (rel, versions) in db.parts()? {
+        if split(&rel).0 != dir {
+            continue;
+        }
+        let part = temp_rel(&rel);
+        if version(root, &part).is_some_and(|found| started(&versions, &found)) {
+            remove_part(root, &part);
+        }
+    }
+    Ok(())
+}
+
 /// Note the downloads of `plan` before any of them writes a byte.
 pub(crate) fn note(
     db: &StateDb,
@@ -96,11 +128,7 @@ pub(crate) fn note(
         // The download may be cancelled before it replaces what an earlier
         // one left here, which is still ours then.
         if let Some(kept) = version(root, &temp_rel(rel)) {
-            if kept != entry.etag
-                && noted
-                    .get(rel)
-                    .is_some_and(|old| old.split('\n').any(|v| v == kept))
-            {
+            if kept != entry.etag && noted.get(rel).is_some_and(|old| started(old, &kept)) {
                 versions = format!("{versions}\n{kept}");
             }
         }
@@ -184,18 +212,11 @@ pub(crate) fn retire(
             found
                 .as_deref()
                 .zip(noted.get(*rel))
-                .is_some_and(|(found, versions)| versions.split('\n').any(|v| v == found))
+                .is_some_and(|(found, versions)| started(versions, found))
         });
         if let Some(rel) = owner {
             if server.gone(rel, cfg) {
-                for suffix in SUFFIXES {
-                    let file = format!("{part}{suffix}");
-                    if is_file(root, &file) {
-                        if let Err(e) = std::fs::remove_file(root.join(&file)) {
-                            log::warn!("{file}: {e}");
-                        }
-                    }
-                }
+                remove_part(root, part);
             }
             continue;
         }

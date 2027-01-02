@@ -1429,10 +1429,6 @@ impl Engine {
                 db.set_meta(TOLD_UNSYNCED, &now_told)?;
             }
         }
-        // A folder deleted by this run takes what was in it along.
-        summary
-            .leftovers
-            .retain(|name| self.local_path(name).exists());
         summary.not_synced_local = news.names;
         summary.deletions_held_by.extend(news.holding);
         db.set_meta("last_sync", &crate::http::now_epoch().to_string())?;
@@ -1983,7 +1979,8 @@ impl Engine {
         let removed = if known.is_dir && meta.is_dir() {
             // Never recursive: what is inside was either deleted before this
             // or has to stay. Unfinished downloads are of no use any more.
-            crate::transfer::discard_leftovers(&path).and_then(|()| std::fs::remove_dir(&path))
+            crate::leftovers::discard_in(db, &self.cfg.local_root, rel)?;
+            std::fs::remove_dir(&path)
         } else if !known.is_dir
             && meta.is_file()
             && meta.len() == known.size

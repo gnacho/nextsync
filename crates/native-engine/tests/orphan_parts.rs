@@ -330,21 +330,6 @@ fn the_partial_download_of_an_older_version_is_named_not_removed() {
     assert_eq!(temps(root).len(), 4);
 }
 
-/// The warning names what stayed, so not what left with its folder.
-#[test]
-fn nothing_is_said_about_what_left_with_a_deleted_folder() {
-    let (server, root) = cut_in_docs(false);
-    leave(&root.path().join("docs/old.mp4.part"), "\"e1\"");
-    for gone in ["docs/video.mp4", "docs/keep.txt", "docs"] {
-        server.remove(gone);
-    }
-
-    let summary = sync(&server, root.path());
-
-    assert!(!root.path().join("docs").exists());
-    assert!(summary.leftovers.is_empty(), "{:?}", summary.leftovers);
-}
-
 /// A folder that became a link leads out of the synchronized folder.
 #[test]
 fn nothing_is_removed_through_a_link() {
@@ -394,6 +379,47 @@ fn a_link_in_place_of_the_part_stays() {
 
     assert!(part.symlink_metadata().is_ok());
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+}
+
+/// A version marker alone does not make a file the engine's (#432).
+#[test]
+fn a_folder_deleted_on_the_server_keeps_part_files_of_others() {
+    let (server, root) = cut_in_docs(false);
+    let root = root.path();
+    let old = root.join("docs/old.part");
+    leave(&old, "whatever");
+    // The engine's name, but no download of this journal.
+    let named = temp_path(&root.join("docs/setup.iso"));
+    leave(&named, "whatever");
+    for gone in ["docs/video.mp4", "docs/keep.txt", "docs"] {
+        server.remove(gone);
+    }
+
+    for _ in 0..3 {
+        let summary = sync(&server, root);
+        assert_eq!(summary.errors, 0);
+    }
+
+    for part in [&old, &named] {
+        assert_eq!(std::fs::read_to_string(part).unwrap(), "theirs");
+    }
+    assert!(!temp_path(&root.join("docs/video.mp4")).exists());
+    assert!(!root.join("docs/keep.txt").exists());
+    assert!(!server.exists("docs"), "the folder went up again");
+}
+
+/// The server cannot be asked about the file, but it did delete the folder.
+#[test]
+fn a_deleted_folder_takes_its_own_part_when_the_file_cannot_be_asked_about() {
+    let (server, root) = cut_in_docs(false);
+    for gone in ["docs/video.mp4", "docs/keep.txt", "docs"] {
+        server.remove(gone);
+    }
+    server.fail("PROPFIND", "docs/video.mp4", 503, 10);
+
+    sync(&server, root.path());
+
+    assert!(!root.path().join("docs").exists());
 }
 
 #[test]
