@@ -150,13 +150,11 @@ pub(crate) fn retire(
 ) -> Result<Vec<String>> {
     let root = cfg.local_root.as_path();
     let noted = db.parts()?;
-    // Where each noted download keeps its part, and under what name.
-    let mut places: BTreeMap<String, &str> = BTreeMap::new();
-    let mut names: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for rel in noted.keys() {
-        places.insert(temp_rel(rel), rel);
-        names.entry(temp_name(split(rel).1)).or_default().push(rel);
-    }
+    // Where each noted download keeps its part.
+    let places: BTreeMap<String, &str> = noted
+        .keys()
+        .map(|rel| (temp_rel(rel), rel.as_str()))
+        .collect();
     let parts: BTreeSet<String> = places
         .keys()
         .cloned()
@@ -178,25 +176,18 @@ pub(crate) fn retire(
         }
         let (dir, name) = split(part);
         let found = version(root, part);
-        let started = |rel: &str| {
-            found
-                .as_deref()
-                .zip(noted.get(rel))
-                .is_some_and(|(found, versions)| versions.split('\n').any(|v| v == found))
-        };
         let here = places.get(part).copied();
         needed.extend(here);
-        // Where it was started, or moved from there along with its folder.
-        let owner = here.filter(|rel| started(rel)).or_else(|| {
-            names
-                .get(name)?
-                .iter()
-                .copied()
-                .find(|rel| started(rel) && !present(root, &temp_rel(rel)))
+        // Only at the very path noted: anywhere else, a part with the same
+        // name and version may be a copy the user made.
+        let owner = here.filter(|rel| {
+            found
+                .as_deref()
+                .zip(noted.get(*rel))
+                .is_some_and(|(found, versions)| versions.split('\n').any(|v| v == found))
         });
-        needed.extend(owner);
         if let Some(rel) = owner {
-            if server.gone(&join(dir, split(rel).1), cfg) {
+            if server.gone(rel, cfg) {
                 for suffix in SUFFIXES {
                     let file = format!("{part}{suffix}");
                     if is_file(root, &file) {

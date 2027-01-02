@@ -170,23 +170,6 @@ fn a_folder_deleted_on_the_server_goes_with_its_partial_download() {
     assert!(!server.exists("docs"));
 }
 
-#[test]
-fn a_renamed_local_folder_does_not_keep_the_partial_download() {
-    let (server, root) = cut_in_docs(false);
-    let root = root.path();
-    std::fs::rename(root.join("docs"), root.join("papers")).unwrap();
-
-    for _ in 0..3 {
-        sync(&server, root);
-    }
-
-    assert_eq!(
-        files(root),
-        ["docs/video.mp4", "papers/keep.txt"],
-        "the file stayed on the server under its old name"
-    );
-}
-
 /// Both sides renamed the folder: the download goes on under the new name.
 #[test]
 fn a_partial_download_that_moved_with_its_folder_is_resumed() {
@@ -202,27 +185,6 @@ fn a_partial_download_that_moved_with_its_folder_is_resumed() {
     sync(&server, root);
 
     assert_eq!(files(root), ["papers/keep.txt", "papers/video.mp4"]);
-}
-
-/// The folder was renamed here while a new version was on its way: what goes
-/// up under the new name is the old one, so nothing will use the part.
-#[test]
-fn a_renamed_local_folder_does_not_keep_a_partial_update() {
-    let server = Server::start();
-    server.mkdir("docs");
-    server.write("docs/video.mp4", "old");
-    let root = tempfile::tempdir().unwrap();
-    let root = root.path();
-    sync(&server, root);
-    server.write("docs/video.mp4", NEW);
-    cut_download(&server, root, "docs/video.mp4", false);
-    std::fs::rename(root.join("docs"), root.join("papers")).unwrap();
-
-    for _ in 0..3 {
-        sync(&server, root);
-    }
-
-    assert_eq!(files(root), ["docs/video.mp4", "papers/video.mp4"]);
 }
 
 #[test]
@@ -298,28 +260,40 @@ fn files_that_look_like_partial_downloads_of_others_stay() {
     assert!(sync(&server, root).leftovers.is_empty());
 }
 
-/// A copy of the engine's own partial download, made while the original is
-/// still there, belongs to whoever made it.
+/// A copy of the engine's own partial download belongs to whoever made it,
+/// whatever becomes of the original and wherever its folder sorts.
 #[test]
 fn a_copy_of_a_partial_download_stays() {
-    let (server, root) = cut_in_docs(false);
-    let root = root.path();
-    let part = temp_path(&root.join("docs/video.mp4"));
-    let copy = root.join("backup").join(part.file_name().unwrap());
-    std::fs::create_dir(root.join("backup")).unwrap();
-    for suffix in ["", ".etag"] {
-        std::fs::copy(
-            format!("{}{suffix}", part.display()),
-            format!("{}{suffix}", copy.display()),
-        )
-        .unwrap();
+    for folder in ["backup", "zbackup"] {
+        for then in ["deleted on the server", "downloaded", "deleted here"] {
+            let (server, root) = cut_in_docs(false);
+            let root = root.path();
+            let part = temp_path(&root.join("docs/video.mp4"));
+            let copy = root.join(folder).join(part.file_name().unwrap());
+            std::fs::create_dir(root.join(folder)).unwrap();
+            for suffix in ["", ".etag"] {
+                std::fs::copy(
+                    format!("{}{suffix}", part.display()),
+                    format!("{}{suffix}", copy.display()),
+                )
+                .unwrap();
+            }
+            match then {
+                "deleted on the server" => server.remove("docs/video.mp4"),
+                "deleted here" => std::fs::remove_dir_all(root.join("docs")).unwrap(),
+                _ => {}
+            }
+
+            for pass in 1..=3 {
+                let _ =
+                    Engine::new(config(&server, root, false)).run(&NullSink, &CancelToken::new());
+                assert!(copy.exists(), "{folder}, {then}: gone in pass {pass}");
+            }
+            if then != "deleted here" {
+                assert!(!part.exists(), "{folder}, {then}: the original stayed");
+            }
+        }
     }
-    server.remove("docs/video.mp4");
-
-    sync(&server, root);
-
-    assert!(!part.exists());
-    assert!(copy.exists());
 }
 
 #[test]
@@ -384,6 +358,42 @@ fn nothing_is_removed_through_a_link() {
     let _ = Engine::new(config(&server, root.path(), false)).run(&NullSink, &CancelToken::new());
 
     assert!(temp_path(&moved.join("video.mp4")).exists());
+}
+
+/// Only the path noted in the journal proves ownership: a part that travelled
+/// with a renamed folder cannot be told from a copy. It stays and is named.
+#[test]
+fn a_part_moved_with_a_local_folder_stays_and_is_named_once() {
+    let (server, root) = cut_in_docs(false);
+    let root = root.path();
+    std::fs::rename(root.join("docs"), root.join("papers")).unwrap();
+    let moved = temp_path(&root.join("papers/video.mp4"));
+
+    let said: usize = (0..3).map(|_| sync(&server, root).leftovers.len()).sum();
+
+    assert!(moved.exists());
+    assert_eq!(said, 1);
+    assert!(
+        root.join("docs/video.mp4").exists(),
+        "the file stayed on the server under its old name"
+    );
+}
+
+#[test]
+fn a_link_in_place_of_the_part_stays() {
+    let (server, root) = cut_in_docs(false);
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("mine");
+    std::fs::write(&target, "mine").unwrap();
+    let part = temp_path(&root.path().join("docs/video.mp4"));
+    std::fs::remove_file(&part).unwrap();
+    std::os::unix::fs::symlink(&target, &part).unwrap();
+    server.remove("docs/video.mp4");
+
+    sync(&server, root.path());
+
+    assert!(part.symlink_metadata().is_ok());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
 }
 
 #[test]
