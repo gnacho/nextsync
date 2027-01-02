@@ -3469,4 +3469,21 @@ mod tests {
             reset_locale();
         });
     }
+
+    /// The address to poll comes from the server, and may be another one.
+    #[test]
+    fn a_certificate_rejected_while_waiting_for_the_browser_is_said() {
+        use crate::ui::test_helpers::{http_server, self_signed_server};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let untrusted = self_signed_server();
+            let (server, _requests) = http_server(move |_| {
+                let flow = format!(
+                    r#"{{"poll":{{"token":"t","endpoint":"{untrusted}/poll"}},"login":"{untrusted}/login"}}"#
+                );
+                (200, flow)
+            });
+            assert_eq!(sign_in_error(&server, true), CERTIFICATE_MESSAGE);
+            reset_locale();
+        });
+    }
 }

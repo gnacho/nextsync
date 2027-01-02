@@ -186,7 +186,10 @@ impl LoginFlowV2 {
                 &headers,
                 Some(body.as_bytes()),
             )
-            .map_err(|_| LoginFlowError::Transport)?;
+            .map_err(|error| match error {
+                ApiError::Certificate => LoginFlowError::Certificate,
+                _ => LoginFlowError::Transport,
+            })?;
         if response.status == 404 {
             return Ok(PollOutcome::Pending);
         }
@@ -591,6 +594,8 @@ mod tests {
             login_url: "https://cloud.example.com/flow".to_string(),
         };
         assert_eq!(flow.poll(&start), Err(LoginFlowError::Transport));
+        let (flow, _) = flow_with(vec![Err(ApiError::Certificate)]);
+        assert_eq!(flow.poll(&start), Err(LoginFlowError::Certificate));
     }
 
     // ---- error messages ------------------------------------------------------

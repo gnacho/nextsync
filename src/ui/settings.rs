@@ -51,7 +51,7 @@ use crate::core::sync_safety::{
 };
 use crate::core::triggers::TriggerSettings;
 use crate::nextcloud::api::{
-    default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace,
+    default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace, CERTIFICATE_MESSAGE,
 };
 use crate::nextcloud::credentials::{CredentialError, CredentialsStore};
 use crate::nextcloud::provider::Provider;
@@ -2556,6 +2556,7 @@ fn finish_sign_in(
         Err(ApiError::AuthRejected) => {
             Err(t("Could not authenticate with the server.").to_string())
         }
+        Err(ApiError::Certificate) => Err(t(CERTIFICATE_MESSAGE).to_string()),
         Err(other) => Err(other.to_string()),
     }
 }
@@ -3961,6 +3962,14 @@ mod tests {
         assert_eq!(saves.get(), 0);
         assert!(finish(Ok(true)).is_ok());
         assert_eq!(saves.get(), 1);
+    }
+
+    #[test]
+    fn sign_in_again_says_a_rejected_certificate_in_the_users_language() {
+        set_locale(Locale::Spanish);
+        let said = finish_sign_in(Err(ApiError::Certificate), || Ok(())).unwrap_err();
+        assert!(said.starts_with("El certificado del servidor"), "{said}");
+        reset_locale();
     }
 
     /// Issue #396: the user name identifies the account.

@@ -94,7 +94,7 @@ pub fn present_server_trash(account: &AccountConfig, parent: &gtk4::Widget) {
                 &account_for_probe.login_name,
                 &password,
             )
-            .map_err(|error| error.to_string())
+            .map_err(|error| list_failure_cause(&error))
     });
     let parent = parent.clone();
     let account_for_list = account.clone();
@@ -265,6 +265,14 @@ fn restore_items(
     RestoreRun {
         failures,
         not_tried: 0,
+    }
+}
+
+/// Why the trash could not be listed.
+fn list_failure_cause(error: &ApiError) -> String {
+    match error {
+        ApiError::Certificate => t(CERTIFICATE_MESSAGE).to_string(),
+        _ => error.to_string(),
     }
 }
 
@@ -541,7 +549,7 @@ mod tests {
     }
 
     /// Answers the user endpoint, then one status per `MOVE` (0: the network
-    /// fails). A `MOVE` past the last status panics.
+    /// fails, 1: the certificate is refused). A `MOVE` past the last status panics.
     struct Statuses(std::cell::RefCell<Vec<u16>>);
 
     impl crate::nextcloud::api::HttpClient for Statuses {
@@ -555,6 +563,7 @@ mod tests {
             let (status, body) = if method == "MOVE" {
                 match self.0.borrow_mut().remove(0) {
                     0 => return Err(ApiError::Transport),
+                    1 => return Err(ApiError::Certificate),
                     status => (status, ""),
                 }
             } else {
@@ -574,6 +583,18 @@ mod tests {
             .map(|n| item(&format!("f{n}.d1"), None, None))
             .collect();
         restore_items(&api, "https://many.example.com", "alice", "pw", &items)
+    }
+
+    #[test]
+    fn a_rejected_certificate_is_said_in_the_users_language() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::Spanish);
+        for said in [
+            list_failure_cause(&ApiError::Certificate),
+            restore_failure_cause(&ApiError::Certificate),
+        ] {
+            assert!(said.starts_with("El certificado del servidor"), "{said}");
+        }
+        crate::util::i18n::reset_locale();
     }
 
     #[test]
@@ -599,6 +620,9 @@ mod tests {
         assert_eq!(done.not_tried, 0);
         let done = restore_against(&[201, 0, 0, 0], 10);
         assert_eq!(done.failures, vec![ApiError::Transport; 3]);
+        assert_eq!(done.not_tried, 6);
+        let done = restore_against(&[201, 1, 1, 1], 10);
+        assert_eq!(done.failures, vec![ApiError::Certificate; 3]);
         assert_eq!(done.not_tried, 6);
     }
 
