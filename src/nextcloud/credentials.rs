@@ -538,6 +538,10 @@ fn collection<'a>(
         .map_err(CredentialError::from)
 }
 
+/// How a sign-in saves its password; tests put their own in place of the
+/// keyring.
+pub(crate) type SavePassword = Arc<dyn Fn(&str, &str) -> Result<(), CredentialError> + Send + Sync>;
+
 /// Stores and retrieves account passwords in the Secret Service collection
 /// the desktop session unlocks (`login`, falling back to default).
 pub struct CredentialsStore;

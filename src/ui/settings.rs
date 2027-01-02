@@ -40,6 +40,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use libadwaita::prelude::*;
 
@@ -53,14 +54,14 @@ use crate::core::triggers::TriggerSettings;
 use crate::nextcloud::api::{
     default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace,
 };
-use crate::nextcloud::credentials::{CredentialError, CredentialsStore};
+use crate::nextcloud::credentials::{CredentialsStore, SavePassword, LOOKUP_LIMIT};
 use crate::nextcloud::provider::Provider;
 use crate::storage::config::{
     default_sync_root_for, expanduser, parse_export, remote_path_for, validate_pattern,
     AccountConfig, Config, ConfigError, ConfigStore, FolderConfig, GeneralConfig, LoggingConfig,
     DEFAULT_PATTERNS,
 };
-use crate::ui::remote_picker::{check_default_remote, RemotePicker};
+use crate::ui::remote_picker::{check_default_remote, listing_failure, RemotePicker};
 use crate::util::i18n::t;
 use crate::util::paths::{self, state_dir};
 
@@ -496,11 +497,16 @@ fn build_general_page(
                         1,
                     ),
                 );
-                let previous = !row.is_active();
-                // The switch and the file go back to what the entry says.
+                // The switch and the setting go back to what the entry says,
+                // read again then: more presses may have come in between.
+                let previous = autostart::AutostartManager::new(None).is_enabled();
                 let _ = persist_config(&store, |config| config.general.autostart = previous);
-                let row = row.clone();
-                put_back(move || row.set_active(previous));
+                let (row, store) = (row.clone(), store.clone());
+                put_back(move || {
+                    if let Ok(saved) = store.load() {
+                        row.set_active(saved.general.autostart);
+                    }
+                });
             }
         });
     }
@@ -2277,6 +2283,8 @@ enum RemoteFolderLookup {
     Network,
     /// The server answered, but the listing was refused: broken or too large.
     Unreadable,
+    /// The server certificate was refused.
+    Certificate,
 }
 
 /// Map the resolved keyring credential and the remote-folder fetch into a
@@ -2295,6 +2303,7 @@ fn classify_remote_lookup(
         Some((_password, folders)) => match folders {
             Ok(list) => RemoteFolderLookup::Ok(list),
             Err(ApiError::AuthRejected) => RemoteFolderLookup::AuthFailed,
+            Err(ApiError::Certificate) => RemoteFolderLookup::Certificate,
             Err(ApiError::InvalidResponse | ApiError::TooLarge) => RemoteFolderLookup::Unreadable,
             Err(_) => RemoteFolderLookup::Network,
         },
@@ -2325,17 +2334,18 @@ fn populate_opencloud_space_combo(
     let account_id_for_lookup = account_id.clone();
     let server_for_lookup = server.clone();
     let username_for_lookup = username.clone();
-    let handle = gio::spawn_blocking(move || -> Option<Vec<OpenCloudSpace>> {
+    let handle = gio::spawn_blocking(move || -> Result<Vec<OpenCloudSpace>, Option<ApiError>> {
         let password = CredentialsStore::get_for_account(
             &account_id_for_lookup,
             &server_for_lookup,
             &username_for_lookup,
         )
         .ok()
-        .flatten()?;
+        .flatten()
+        .ok_or(None)?;
         NextcloudApi::new()
             .list_opencloud_spaces(&server_for_lookup, &username_for_lookup, &password)
-            .ok()
+            .map_err(Some)
     });
     let controls = controls.clone();
     glib::spawn_future_local(async move {
@@ -2345,9 +2355,13 @@ fn populate_opencloud_space_combo(
             status,
             spaces: spaces_for_fill,
         } = controls.clone();
-        let Some(list) = handle.await.ok().flatten() else {
-            status.set_text(t("Could not list the spaces."));
-            return;
+        let list = match handle.await.unwrap_or(Err(None)) {
+            Ok(list) => list,
+            Err(error) => {
+                let generic = t("Could not list the spaces.");
+                status.set_text(&listing_failure(error.as_ref(), generic));
+                return;
+            }
         };
         let model = gtk4::StringList::new(&[]);
         for space in &list {
@@ -2407,24 +2421,26 @@ fn populate_opencloud_remote_picker(
     let picker = controls.picker.clone();
     let status = controls.status.clone();
     let space_for_marks = space_id.clone();
-    let handle = gio::spawn_blocking(move || -> Option<Vec<String>> {
-        let space = space_id?;
+    let handle = gio::spawn_blocking(move || -> Result<Vec<String>, Option<ApiError>> {
+        let space = space_id.ok_or(None)?;
         let password = CredentialsStore::get_for_account(&account_id, &server, &username)
             .ok()
-            .flatten()?;
+            .flatten()
+            .ok_or(None)?;
         NextcloudApi::new()
             .list_opencloud_space_folders(&server, &username, &password, &space)
-            .ok()
+            .map_err(Some)
     });
     glib::spawn_future_local(async move {
-        match handle.await {
-            Ok(Some(folders)) => {
+        match handle.await.unwrap_or(Err(None)) {
+            Ok(folders) => {
                 let message = picker.fill(&folders, space_for_marks.as_deref());
                 picker.report(&status, message);
             }
-            _ => {
+            Err(error) => {
                 picker.fill(&[], space_for_marks.as_deref());
-                picker.report(&status, t("Could not list the remote folders."));
+                let generic = t("Could not list the remote folders.");
+                picker.report(&status, &listing_failure(error.as_ref(), generic));
             }
         }
     });
@@ -2489,6 +2505,9 @@ fn populate_remote_picker(
             }
             RemoteFolderLookup::Unreadable => {
                 picker.report(&status, t("Could not list the remote folders."));
+            }
+            RemoteFolderLookup::Certificate => {
+                picker.report(&status, &ApiError::Certificate.message());
             }
         }
     });
@@ -2803,19 +2822,46 @@ fn sign_in_username_row(login_name: &str) -> libadwaita::EntryRow {
     row
 }
 
-/// What "Sign in again" does with the server's answer: only a confirmed
-/// sign-in reaches the keyring. The error is the message to show.
-fn finish_sign_in(
-    result: Result<bool, ApiError>,
-    save: impl FnOnce() -> Result<(), CredentialError>,
-) -> Result<(), String> {
+/// What "Sign in again" makes of the server's answer: only a confirmed
+/// sign-in goes on to the keyring. The error is the message to show.
+fn confirmed_sign_in(result: Result<bool, ApiError>) -> Result<(), String> {
     match result {
-        Ok(true) => save().map_err(|err| format!("{} {err}", t("Could not save credentials."))),
-        Ok(false) => Err(t("This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person.").to_string()),
+        Ok(true) => Ok(()),
+        Ok(false) => Err(t("This user name now belongs to another user of the server. Nothing was saved. Remove the account and add it again, with another local folder if it is another person.").to_string()),
         Err(ApiError::AuthRejected) => {
             Err(t("Could not authenticate with the server.").to_string())
         }
         Err(other) => Err(other.message()),
+    }
+}
+
+/// Save on a thread of its own, as a sync run reads the keyring: the call may
+/// wait on a prompt or never return (issue #517). A save that succeeds after
+/// `limit` still changed the keyring, so `late` runs then.
+async fn save_password(
+    save: SavePassword,
+    account_id: String,
+    password: String,
+    limit: Duration,
+    late: impl FnOnce() + 'static,
+) -> Result<(), String> {
+    let (sender, saved) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let result = save(&account_id, &password).map_err(|error| error.to_string());
+        let _ = sender.send_blocking(result);
+    });
+    let failed = |why: &str| format!("{} {why}", t("Could not save credentials."));
+    match glib::future_with_timeout(limit, saved.recv()).await {
+        Ok(Ok(result)) => result.map_err(|why| failed(&why)),
+        Ok(Err(_)) => Err(failed("the keyring call panicked")),
+        Err(_) => {
+            glib::spawn_future_local(async move {
+                if let Ok(Ok(())) = saved.recv().await {
+                    late();
+                }
+            });
+            Err(failed(t("The keyring did not answer in time.")))
+        }
     }
 }
 
@@ -2829,6 +2875,18 @@ fn present_sign_in_again_dialog(
     account: &AccountConfig,
     host: &SettingsHost,
     callbacks: &SettingsCallbacks,
+) {
+    let save = std::sync::Arc::new(CredentialsStore::set);
+    sign_in_again_dialog(account_id, account, host, callbacks, save, LOOKUP_LIMIT);
+}
+
+fn sign_in_again_dialog(
+    account_id: &str,
+    account: &AccountConfig,
+    host: &SettingsHost,
+    callbacks: &SettingsCallbacks,
+    save: SavePassword,
+    limit: Duration,
 ) {
     let dialog = libadwaita::AlertDialog::new(
         Some(t("Sign in again")),
@@ -2864,6 +2922,11 @@ fn present_sign_in_again_dialog(
     dialog.add_response("signin", t("Sign In"));
     dialog.set_response_appearance("signin", libadwaita::ResponseAppearance::Suggested);
     dialog.set_can_close(false);
+    let closed = Rc::new(Cell::new(false));
+    {
+        let closed = closed.clone();
+        dialog.connect_closed(move |_| closed.set(true));
+    }
 
     let account_id = account_id.to_string();
     let account_w = account.clone();
@@ -2873,10 +2936,11 @@ fn present_sign_in_again_dialog(
     let callbacks_w = callbacks.clone();
     dialog.connect_response(None, move |dialog, response| {
         if response == "cancel" {
+            closed.set(true);
             dialog.force_close();
             return;
         }
-        if response != "signin" {
+        if response != "signin" || !dialog.is_response_enabled("signin") {
             return;
         }
         let pass = password_w.text().to_string();
@@ -2885,6 +2949,8 @@ fn present_sign_in_again_dialog(
             return;
         }
         status_w.set_text(t("Checking credentials…"));
+        // One check and one save at a time.
+        dialog.set_response_enabled("signin", false);
 
         let account_c = account_w.clone();
         let pass_c = pass.clone();
@@ -2893,6 +2959,7 @@ fn present_sign_in_again_dialog(
 
         let account_id = account_id.clone();
         let pass_save = pass.clone();
+        let (save, closed) = (save.clone(), closed.clone());
         let status_w2 = status_w.clone();
         let parent_w2 = parent_w.clone();
         let dialog_w = dialog.clone();
@@ -2900,23 +2967,39 @@ fn present_sign_in_again_dialog(
         // callback out of the shared struct for each async run.
         let on_credentials_renewed = callbacks_w.on_credentials_renewed.clone();
         glib::spawn_future_local(async move {
-            let result = match handle.await {
-                Ok(r) => r,
-                Err(_) => {
-                    status_w2.set_text(t("Could not verify the credentials."));
-                    return;
-                }
-            };
-            match finish_sign_in(result, || CredentialsStore::set(&account_id, &pass_save)) {
-                Ok(()) => {
+            let answer = handle.await;
+            // Cancelled during the check: nothing was asked of the keyring.
+            if closed.get() {
+                return;
+            }
+            let signed_in = {
+                let (closed, dialog) = (closed.clone(), dialog_w.clone());
+                move || {
                     // Issue #72: the renewed credentials lift the
                     // credential-rejection gate and reconcile right away.
                     invoke(&on_credentials_renewed);
                     let toast = libadwaita::Toast::new(t("Signed in."));
                     parent_w2.add_toast(toast);
-                    dialog_w.force_close();
+                    if !closed.get() {
+                        dialog.force_close();
+                    }
                 }
-                Err(message) => status_w2.set_text(&message),
+            };
+            let saved = match answer.map(confirmed_sign_in) {
+                Ok(Ok(())) => {
+                    let late = signed_in.clone();
+                    save_password(save, account_id, pass_save, limit, late).await
+                }
+                Ok(Err(message)) => Err(message),
+                Err(_) => Err(t("Could not verify the credentials.").to_string()),
+            };
+            match saved {
+                Ok(()) => signed_in(),
+                Err(message) if closed.get() => eprintln!("Settings: {message}"),
+                Err(message) => {
+                    status_w2.set_text(&message);
+                    dialog_w.set_response_enabled("signin", true);
+                }
             }
         });
     });
@@ -3499,6 +3582,18 @@ mod tests {
             window.destroy();
             reset_locale();
         });
+    }
+
+    /// Issue #513.
+    #[test]
+    fn a_refused_certificate_is_named_in_the_add_folder_dialog() {
+        for provider in [Provider::Nextcloud, Provider::OpenCloud] {
+            add_folder_dialog_says(
+                crate::ui::test_helpers::self_signed_server(),
+                provider,
+                crate::nextcloud::api::CERTIFICATE_MESSAGE,
+            );
+        }
     }
 
     /// Press "Add" with an empty remote folder for `alice`, next to folders
@@ -4216,28 +4311,204 @@ mod tests {
 
     /// Issue #396: a refused or failed sign-in never reaches the keyring.
     #[test]
-    fn only_a_confirmed_sign_in_is_saved() {
-        let saves = std::cell::Cell::new(0);
-        let finish = |result| {
-            finish_sign_in(result, || {
-                saves.set(saves.get() + 1);
-                Ok(())
-            })
-        };
-        assert!(finish(Ok(false)).is_err());
-        assert!(finish(Err(ApiError::AuthRejected)).is_err());
-        assert!(finish(Err(ApiError::InvalidResponse)).is_err());
-        assert_eq!(saves.get(), 0);
-        assert!(finish(Ok(true)).is_ok());
-        assert_eq!(saves.get(), 1);
+    fn only_a_confirmed_sign_in_goes_on_to_the_keyring() {
+        assert!(confirmed_sign_in(Ok(false)).is_err());
+        assert!(confirmed_sign_in(Err(ApiError::AuthRejected)).is_err());
+        assert!(confirmed_sign_in(Err(ApiError::InvalidResponse)).is_err());
+        assert!(confirmed_sign_in(Ok(true)).is_ok());
     }
 
     #[test]
     fn sign_in_again_says_a_rejected_certificate_in_the_users_language() {
         set_locale(Locale::Spanish);
-        let said = finish_sign_in(Err(ApiError::Certificate), || Ok(())).unwrap_err();
+        let said = confirmed_sign_in(Err(ApiError::Certificate)).unwrap_err();
         assert!(said.starts_with("El certificado del servidor"), "{said}");
         reset_locale();
+    }
+
+    /// "Sign in again" against a server that takes any password, saving with
+    /// `save`. Returns the window, the dialog, its status line and how many
+    /// times the credentials were reported renewed.
+    fn signing_in(
+        save: SavePassword,
+        limit: Duration,
+    ) -> (
+        libadwaita::Window,
+        libadwaita::AlertDialog,
+        gtk4::Label,
+        Rc<Cell<u32>>,
+    ) {
+        use crate::ui::test_helpers::{descendants, http_server};
+        libadwaita::init().unwrap();
+        set_locale(Locale::English);
+        let (server, _requests) = http_server(|_| (200, r#"{"id":"alice"}"#.to_string()));
+        let window = libadwaita::Window::new();
+        let host = SettingsHost::new(&window, &libadwaita::ToastOverlay::new());
+        let mut account = sample_account();
+        account.provider = Provider::OpenCloud;
+        account.server_url = server;
+        account.folders.clear();
+        let renewed = Rc::new(Cell::new(0));
+        let callbacks = SettingsCallbacks {
+            on_credentials_renewed: Some({
+                let renewed = renewed.clone();
+                Rc::new(move || renewed.set(renewed.get() + 1))
+            }),
+            ..SettingsCallbacks::default()
+        };
+        sign_in_again_dialog("id", &account, &host, &callbacks, save, limit);
+        let dialog = descendants(window.upcast_ref())
+            .into_iter()
+            .find_map(|widget| widget.downcast::<libadwaita::AlertDialog>().ok())
+            .expect("no dialog");
+        let inside = descendants(&dialog.extra_child().unwrap());
+        inside
+            .iter()
+            .find_map(|widget| {
+                widget
+                    .clone()
+                    .downcast::<libadwaita::PasswordEntryRow>()
+                    .ok()
+            })
+            .unwrap()
+            .set_text("pw");
+        let status = inside
+            .iter()
+            .filter_map(|widget| widget.clone().downcast::<gtk4::Label>().ok())
+            .rfind(|label| label.parent() == dialog.extra_child())
+            .unwrap();
+        (window, dialog, status, renewed)
+    }
+
+    fn sign_in(dialog: &libadwaita::AlertDialog) {
+        dialog.emit_by_name::<()>("response", &[&"signin"]);
+    }
+
+    /// A keyring that counts the saves and ends each when the test says so,
+    /// failing for `false`.
+    fn held_save() -> (
+        SavePassword,
+        std::sync::mpsc::Sender<bool>,
+        std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) {
+        let (release, held) = std::sync::mpsc::channel();
+        let held = std::sync::Mutex::new(held);
+        let saves = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let count = saves.clone();
+        let save: SavePassword = std::sync::Arc::new(move |_: &str, _: &str| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match held.lock().unwrap().recv_timeout(Duration::from_secs(5)) {
+                Ok(false) => Err(crate::nextcloud::credentials::CredentialError::Utf8),
+                _ => Ok(()),
+            }
+        });
+        (save, release, saves)
+    }
+
+    fn pump_for(milliseconds: u64) {
+        let started = std::time::Instant::now();
+        crate::ui::test_helpers::pump_until(|| {
+            started.elapsed() > Duration::from_millis(milliseconds)
+        });
+    }
+
+    /// Issue #517.
+    #[test]
+    fn sign_in_again_waits_for_the_keyring_off_the_ui_thread() {
+        use std::sync::atomic::Ordering::SeqCst;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (save, release, saves) = held_save();
+            let (window, dialog, status, renewed) = signing_in(save, Duration::from_secs(60));
+            let started = std::time::Instant::now();
+            sign_in(&dialog);
+            crate::ui::test_helpers::pump_until(|| saves.load(SeqCst) == 1);
+            pump_for(200);
+            assert!(started.elapsed() < Duration::from_secs(4), "the UI froze");
+            assert!(window.visible_dialog().is_some(), "closed before the save");
+            assert_eq!(renewed.get(), 0);
+            assert!(!dialog.is_response_enabled("signin"));
+            sign_in(&dialog);
+
+            release.send(false).unwrap();
+            crate::ui::test_helpers::pump_until(|| dialog.is_response_enabled("signin"));
+            assert!(
+                status.text().starts_with("Could not save credentials."),
+                "{}",
+                status.text()
+            );
+            assert!(window.visible_dialog().is_some());
+            assert_eq!((renewed.get(), saves.load(SeqCst)), (0, 1));
+
+            sign_in(&dialog);
+            release.send(true).unwrap();
+            crate::ui::test_helpers::pump_until(|| renewed.get() == 1);
+            assert_eq!((renewed.get(), saves.load(SeqCst)), (1, 2));
+            crate::ui::test_helpers::pump_until(|| window.visible_dialog().is_none());
+            assert!(window.visible_dialog().is_none());
+            window.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn sign_in_again_stops_waiting_for_a_silent_keyring() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (save, release, _saves) = held_save();
+            let (window, dialog, status, renewed) = signing_in(save, Duration::from_millis(100));
+            sign_in(&dialog);
+            crate::ui::test_helpers::pump_until(|| dialog.is_response_enabled("signin"));
+            assert_eq!(
+                status.text(),
+                "Could not save credentials. The keyring did not answer in time."
+            );
+            assert_eq!(renewed.get(), 0);
+            assert!(window.visible_dialog().is_some());
+            drop(release);
+            window.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn a_save_that_ends_after_the_limit_still_signs_in() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (save, release, _saves) = held_save();
+            let (window, dialog, _status, renewed) = signing_in(save, Duration::from_millis(100));
+            sign_in(&dialog);
+            crate::ui::test_helpers::pump_until(|| dialog.is_response_enabled("signin"));
+            assert_eq!(renewed.get(), 0);
+            release.send(true).unwrap();
+            crate::ui::test_helpers::pump_until(|| renewed.get() == 1);
+            assert_eq!(renewed.get(), 1);
+            pump_for(200);
+            assert!(window.visible_dialog().is_none());
+            window.destroy();
+            reset_locale();
+        });
+    }
+
+    /// A save already asked for still counts; one not asked for never starts.
+    #[test]
+    fn cancelling_sign_in_again_midway() {
+        use std::sync::atomic::Ordering::SeqCst;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            for saving in [false, true] {
+                let (save, release, saves) = held_save();
+                let (window, dialog, _status, renewed) = signing_in(save, Duration::from_secs(60));
+                sign_in(&dialog);
+                if saving {
+                    crate::ui::test_helpers::pump_until(|| saves.load(SeqCst) == 1);
+                }
+                dialog.emit_by_name::<()>("response", &[&"cancel"]);
+                release.send(true).unwrap();
+                pump_for(500);
+                assert!(window.visible_dialog().is_none());
+                assert_eq!(saves.load(SeqCst), u32::from(saving));
+                assert_eq!(renewed.get(), u32::from(saving));
+                window.destroy();
+            }
+            reset_locale();
+        });
     }
 
     /// Issue #396: the user name identifies the account.
@@ -4403,6 +4674,75 @@ mod tests {
                     turn_autostart_without_permission(start),
                     (start, start, start, 1, 2),
                     "from {start}"
+                );
+            }
+            reset_locale();
+        });
+    }
+
+    /// Turn the switch once per item of `writable`, before the main loop can
+    /// run, and return (switch, saved setting, entry there).
+    fn press_autostart(start: bool, writable: &[bool]) -> (bool, bool, bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let _guard = crate::util::test_env::lock();
+        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", dir.path().join("config"));
+        let directory = paths::autostart_dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        let entry = directory.join(format!("{}.desktop", autostart::APP_ID));
+        if start {
+            std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
+        }
+        let mode = |mode| {
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let general = GeneralConfig {
+            autostart: start,
+            ..GeneralConfig::default()
+        };
+        let config = Config {
+            general: general.clone(),
+            ..Config::default()
+        };
+        store.save(&config).unwrap();
+        let page = build_general_page(&store, &general, &SettingsCallbacks::default());
+        let switch = find_switch(page.upcast_ref(), "Start NextSync when I sign in").unwrap();
+        for writable in writable {
+            mode(if *writable { 0o700 } else { 0o500 });
+            switch.set_active(!switch.is_active());
+        }
+        run_pending();
+        let result = (
+            switch.is_active(),
+            store.load().unwrap().general.autostart,
+            entry.exists(),
+        );
+        mode(0o700);
+        match previous {
+            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        result
+    }
+
+    #[test]
+    fn quick_presses_of_the_autostart_switch_end_on_what_was_saved() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            for (start, writable) in [
+                (true, &[false, false][..]),
+                (true, &[false, true, true]),
+                (false, &[false, true, true]),
+                (false, &[false, false]),
+            ] {
+                let (switch, saved, entry) = press_autostart(start, writable);
+                assert_eq!(
+                    (switch, saved),
+                    (entry, entry),
+                    "from {start} with {writable:?}"
                 );
             }
             reset_locale();

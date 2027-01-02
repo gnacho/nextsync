@@ -1961,6 +1961,10 @@ msgid "Could not save credentials."
 msgstr "認証情報を保存できませんでした。"
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "キーリングが時間内に応答しませんでした。"
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "ログインしました。"
 
@@ -3012,12 +3016,12 @@ msgid "To use another user name, add it as a new account."
 msgstr "別のユーザー名を使うには、新しいアカウントとして追加してください。"
 
 #: src/ui/settings.rs
-msgid "This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person."
-msgstr "このユーザー名は現在、サーバーの別のユーザーのものです。何も保存していません。以前のユーザーでログインし直すか、アカウントを削除して追加し直してください。別の人の場合は、別のローカルフォルダーを使用してください。"
+msgid "This user name now belongs to another user of the server. Nothing was saved. Remove the account and add it again, with another local folder if it is another person."
+msgstr "このユーザー名は現在、サーバーの別のユーザーのものです。何も保存していません。アカウントを削除して追加し直してください。別の人の場合は、別のローカルフォルダーを使用してください。"
 
 #: src/core/scheduler.rs
-msgid "This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."
-msgstr "このユーザー名は現在、サーバーの別のユーザーのものです。何も同期していません。以前のユーザーでログインし直すか、アカウントを削除して追加し直してください。別の人の場合は、別のローカルフォルダーを使用してください。"
+msgid "This user name now belongs to another user of the server. Nothing was synchronized. Remove the account and add it again, with another local folder if it is another person."
+msgstr "このユーザー名は現在、サーバーの別のユーザーのものです。何も同期していません。アカウントを削除して追加し直してください。別の人の場合は、別のローカルフォルダーを使用してください。"
 
 #: src/ui/folder_status.rs
 msgid "User name belongs to another user"
