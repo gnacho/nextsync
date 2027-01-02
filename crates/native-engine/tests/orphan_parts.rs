@@ -422,6 +422,43 @@ fn a_deleted_folder_takes_its_own_part_when_the_file_cannot_be_asked_about() {
     assert!(!root.path().join("docs").exists());
 }
 
+/// A run that ends in an error shows no summary, so it has told nothing.
+#[test]
+fn a_leftover_is_named_again_after_a_run_that_failed() {
+    let server = Server::start();
+    server.write("keep.txt", "keep");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+    leave(&root.path().join("gone.mp4.part"), "e1");
+    server.write("new.txt", "new");
+    server.fail("GET", "new.txt", 401, 1);
+
+    let first =
+        Engine::new(config(&server, root.path(), false)).run(&NullSink, &CancelToken::new());
+
+    assert!(first.is_err());
+    assert_eq!(sync(&server, root.path()).leftovers, ["gone.mp4.part"]);
+    assert!(sync(&server, root.path()).leftovers.is_empty());
+}
+
+/// The same when it is cancelled half way.
+#[test]
+fn a_leftover_is_named_again_after_a_cancelled_run() {
+    let server = Server::start();
+    server.write("keep.txt", "keep");
+    let root = tempfile::tempdir().unwrap();
+    sync(&server, root.path());
+    leave(&root.path().join("gone.mp4.part"), "e1");
+    server.write("new.txt", "new");
+    let cancel = CancelToken::new();
+    let stop = cancel.clone();
+    server.on("GET", "new.txt", move || stop.cancel());
+
+    let _ = Engine::new(config(&server, root.path(), false)).run(&NullSink, &cancel);
+
+    assert_eq!(sync(&server, root.path()).leftovers, ["gone.mp4.part"]);
+}
+
 #[test]
 fn a_dry_run_removes_nothing() {
     let (server, root) = cut_in_docs(false);

@@ -948,16 +948,19 @@ impl Engine {
         }
 
         // Only a complete listing says that a file is gone (#452).
+        let mut notice = None;
         if complete {
             let server = crate::leftovers::Server {
                 http: &http,
                 url: &|rel| self.url(&endpoints, rel),
                 listed: &rem,
             };
-            summary.leftovers = crate::leftovers::retire(&db, &self.cfg, &markers, &server)?;
-            for name in &summary.leftovers {
+            let found = crate::leftovers::retire(&db, &self.cfg, &markers, &server)?;
+            for name in &found.names {
                 eprintln!("{name}: partial download left behind, not deleted");
             }
+            summary.leftovers = found.names.clone();
+            notice = Some(found);
         }
         crate::leftovers::note(&db, &self.cfg.local_root, &plan, &rem)?;
 
@@ -1428,6 +1431,9 @@ impl Engine {
             if now_told != told {
                 db.set_meta(TOLD_UNSYNCED, &now_told)?;
             }
+        }
+        if let Some(notice) = notice.filter(|_| !cancel.is_cancelled()) {
+            notice.remember(&db)?;
         }
         summary.not_synced_local = news.names;
         summary.deletions_held_by.extend(news.holding);

@@ -137,6 +137,25 @@ pub(crate) fn note(
     Ok(())
 }
 
+/// What looks abandoned and cannot be proven to be ours.
+#[derive(Default)]
+pub(crate) struct Notice {
+    /// The ones not told about before.
+    pub names: Vec<String>,
+    told: String,
+}
+
+impl Notice {
+    /// Only once a run has ended well enough to show `names`: one that fails
+    /// shows nothing, and they would never be named again.
+    pub fn remember(&self, db: &StateDb) -> Result<()> {
+        if db.get_meta(TOLD)?.unwrap_or_default() != self.told {
+            db.set_meta(TOLD, &self.told)?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Server<'a> {
     pub http: &'a HttpClient,
     pub url: &'a dyn Fn(&str) -> String,
@@ -168,14 +187,13 @@ impl Server<'_> {
 }
 
 /// Remove the partial downloads of this engine whose file is gone from the
-/// server. `markers` are the version markers the local scan saw. Returns the ones that
-/// look abandoned but cannot be proven to be ours, each of them once.
+/// server. `markers` are the version markers the local scan saw.
 pub(crate) fn retire(
     db: &StateDb,
     cfg: &EngineConfig,
     markers: &[String],
     server: &Server<'_>,
-) -> Result<Vec<String>> {
+) -> Result<Notice> {
     let root = cfg.local_root.as_path();
     let noted = db.parts()?;
     // Where each noted download keeps its part.
@@ -243,11 +261,10 @@ pub(crate) fn retire(
     for rel in noted.keys().filter(|rel| !needed.contains(rel.as_str())) {
         db.forget_part(rel)?;
     }
-    let now_told = still_told.join(" ");
-    if now_told != told {
-        db.set_meta(TOLD, &now_told)?;
-    }
-    Ok(news)
+    Ok(Notice {
+        names: news,
+        told: still_told.join(" "),
+    })
 }
 
 #[cfg(test)]
