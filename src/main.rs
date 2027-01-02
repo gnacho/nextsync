@@ -459,6 +459,7 @@ mod tests {
 
     fn running_instance() {
         if gtk4::init().is_err() {
+            // The parent fails for lack of `CHECKED` when one is required.
             println!("skipped: no display available");
             return;
         }
@@ -529,6 +530,10 @@ mod tests {
                 if std::env::var_os("DISPLAY").is_none()
                     && std::env::var_os("WAYLAND_DISPLAY").is_none()
                 {
+                    assert!(
+                        std::env::var_os("NEXTSYNC_TEST_REQUIRE_DISPLAY").is_none(),
+                        "no display available, and NEXTSYNC_TEST_REQUIRE_DISPLAY is set"
+                    );
                     eprintln!("skipped: no display available");
                     return;
                 }
