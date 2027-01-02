@@ -1118,6 +1118,22 @@ mod tests {
         crate::util::i18n::reset_locale();
     }
 
+    /// Issue #494: the limit a run really gets. The other tests shorten it.
+    #[test]
+    fn a_run_waits_thirty_seconds_for_the_keyring() {
+        let (tx, _rx) = async_channel::bounded(4);
+        let runner = NativeEngineRunner::new(
+            account(
+                crate::nextcloud::provider::Provider::Nextcloud,
+                "http://127.0.0.1:1",
+            ),
+            folder("/nonexistent"),
+            NetworkConfig::default(),
+            tx,
+        );
+        assert_eq!(runner.keyring_limit, Duration::from_secs(30));
+    }
+
     /// Issue #494: a folder removed while the keyring is read does not sync.
     #[test]
     fn a_run_cancelled_during_the_lookup_does_not_start_the_engine() {

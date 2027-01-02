@@ -1145,6 +1145,160 @@ mod tests {
         assert_eq!(keyring.calls(), 2);
     }
 
+    /// Answers with the account it was asked about, once the gate closes.
+    struct PerAccount(Mutex<std::sync::mpsc::Receiver<()>>);
+
+    impl CredentialSource for PerAccount {
+        fn lookup(&self, account: &crate::storage::config::AccountConfig) -> CredentialLookup {
+            let _ = self.0.lock().unwrap().recv();
+            CredentialLookup::Found(format!("password of {}", account.id))
+        }
+    }
+
+    /// Issue #494: a read under way is shared by one account only, or its
+    /// password would be sent to another account's server.
+    #[test]
+    fn two_accounts_reading_at_once_get_their_own_password() {
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let source: Arc<dyn CredentialSource> = Arc::new(PerAccount(Mutex::new(gate)));
+        let account = held_account();
+        let mut other = held_account();
+        other.id = "other".into();
+        let answers = on_a_main_loop(async {
+            let [first, second] = [account, other].map(|account| {
+                let source = source.clone();
+                glib::spawn_future_local(
+                    async move { lookup_off_thread(&source, &account, LONG).await },
+                )
+            });
+            // Both are waiting by now: neither lookup can answer yet.
+            glib::timeout_future(SHORT).await;
+            drop(release);
+            (first.await.unwrap(), second.await.unwrap())
+        });
+        assert_eq!(
+            answers,
+            (
+                Some(CredentialLookup::Found("password of held".into())),
+                Some(CredentialLookup::Found("password of other".into())),
+            )
+        );
+    }
+
+    /// Issue #494: every folder has its own source, and all of them read the
+    /// one keyring, so they share the read of their account.
+    #[test]
+    fn every_keyring_source_shares_one_store() {
+        let sources: [Arc<dyn CredentialSource>; 2] = [
+            Arc::new(KeyringCredentialSource),
+            Arc::new(KeyringCredentialSource),
+        ];
+        assert_eq!(sources[0].store_key(), sources[1].store_key());
+    }
+
+    /// A keyring service that only stores, noting the revision of the account
+    /// while the write is under way.
+    struct FakeService;
+
+    struct FakeCollection(Arc<Mutex<Option<u64>>>);
+
+    const WRITTEN: &str = "written-account";
+
+    #[zbus::interface(name = "org.freedesktop.Secret.Service")]
+    impl FakeService {
+        fn open_session(
+            &self,
+            _algorithm: &str,
+            _input: zbus::zvariant::Value<'_>,
+        ) -> (
+            zbus::zvariant::Value<'static>,
+            zbus::zvariant::OwnedObjectPath,
+        ) {
+            ("".into(), object_path("/org/freedesktop/secrets/session/s"))
+        }
+
+        fn read_alias(&self, _name: &str) -> zbus::zvariant::OwnedObjectPath {
+            object_path("/org/freedesktop/secrets/collection/login")
+        }
+    }
+
+    #[zbus::interface(name = "org.freedesktop.Secret.Collection")]
+    impl FakeCollection {
+        fn create_item(
+            &self,
+            _properties: HashMap<String, zbus::zvariant::OwnedValue>,
+            _secret: (zbus::zvariant::OwnedObjectPath, Vec<u8>, Vec<u8>, String),
+            _replace: bool,
+        ) -> (
+            zbus::zvariant::OwnedObjectPath,
+            zbus::zvariant::OwnedObjectPath,
+        ) {
+            *self.0.lock().unwrap() = Some(revision_of(WRITTEN));
+            (
+                object_path("/org/freedesktop/secrets/collection/login/1"),
+                object_path("/"),
+            )
+        }
+    }
+
+    fn object_path(path: &str) -> zbus::zvariant::OwnedObjectPath {
+        zbus::zvariant::ObjectPath::try_from(path).unwrap().into()
+    }
+
+    const FAKE_KEYRING_CHILD: &str = "NEXTSYNC_TEST_FAKE_KEYRING_CHILD";
+
+    /// Issue #494: a read that starts while a password is being saved may
+    /// still find the old one, so it is stale once the save ends.
+    #[test]
+    fn a_read_started_during_a_save_is_stale() {
+        // The session is process-wide: the fake one lives in a child process.
+        if std::env::var_os(FAKE_KEYRING_CHILD).is_none() {
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg(format!("{module}::a_read_started_during_a_save_is_stale"))
+                .arg("--exact")
+                .env(FAKE_KEYRING_CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let bus = EmptyBus::start();
+        let during = Arc::new(Mutex::new(None));
+        let connect = || {
+            zbus::blocking::connection::Builder::address(bus.address.as_str())
+                .unwrap()
+                .method_timeout(Duration::from_secs(10))
+        };
+        let _server = connect()
+            .name("org.freedesktop.secrets")
+            .unwrap()
+            .serve_at("/org/freedesktop/secrets", FakeService)
+            .unwrap()
+            .serve_at(
+                "/org/freedesktop/secrets/collection/login",
+                FakeCollection(during.clone()),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let service =
+            SecretService::connect_with_existing(EncryptionType::Plain, connect().build().unwrap())
+                .unwrap();
+        *service_lock() = Some(Box::leak(Box::new(service)));
+
+        CredentialsStore::set(WRITTEN, "new").unwrap();
+
+        let during = during.lock().unwrap().expect("the password was written");
+        assert_ne!(revision_of(WRITTEN), during);
+        assert_eq!(cached_for_tests(WRITTEN).as_deref(), Some("new"));
+    }
+
     /// Issue #494: forgetting a password makes a read under way stale, and what
     /// it found stays out of the cache.
     #[test]
