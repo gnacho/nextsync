@@ -798,6 +798,29 @@ fn a_change_that_finds_the_journal_damaged_repairs_it() {
     }
 }
 
+/// The same for what is deleted here, which another loop does.
+#[test]
+fn a_local_deletion_that_finds_the_journal_damaged_stops_the_run() {
+    let synced = Synced::new();
+    synced.server.remove(&path_on_server(0));
+    synced.server.remove(&path_on_server(1));
+    std::fs::create_dir(synced.root.path().join("new")).unwrap();
+    // The last one goes first.
+    let journal = synced.journal();
+    let new = path_on_server(0).replace(&name(0), "new");
+    synced.server.on("MKCOL", &new, move || {
+        behind_the_index(&journal, "entries", |conn| {
+            conn.execute("UPDATE entries SET rowid = 9999 WHERE path = ?1", [name(1)])
+                .unwrap();
+        });
+    });
+
+    let error = synced.run().unwrap_err();
+    assert!(error.is_damaged_journal(), "{error}");
+    assert!(synced.local(0).is_file() && synced.local(1).is_file());
+    synced.assert_sound();
+}
+
 #[test]
 fn the_repair_finds_what_the_quick_check_misses() {
     let synced = Synced::new();

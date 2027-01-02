@@ -1120,7 +1120,10 @@ impl Engine {
                             left_remote = true;
                         }
                     }
-                    Err(e @ (Error::Auth(_) | Error::Cancelled)) => {
+                    Err(e)
+                        if matches!(e, Error::Auth(_) | Error::Cancelled)
+                            || e.is_damaged_journal() =>
+                    {
                         // As above: the uploads are not journaled yet (#415).
                         for (path, etag) in &uploaded {
                             let _ = self.journal_upload(&db, path, etag.as_deref(), &loc, &rem);
