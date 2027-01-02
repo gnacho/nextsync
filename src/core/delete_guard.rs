@@ -1222,6 +1222,7 @@ mod tests {
     fn files_on_a_disk_that_was_removed_are_not_missing() {
         let dir = root();
         let (guard, _manifest_dir, bad) = renamed_to_a_bad_name(dir.path());
+        assert!(guard.record_current());
         fs::remove_dir_all(&bad).expect("remove");
         assert_eq!(guard.check().expect("alert").missing_paths.len(), 10);
 
@@ -1233,7 +1234,8 @@ mod tests {
         for instead in [false, true] {
             if instead {
                 fs::create_dir(dir.path().join(&folder)).expect("mkdir");
-                fs::write(dir.path().join(&folder).join("stranger"), "x").expect("write");
+                fs::write(dir.path().join(&folder).join("stranger"), "another file")
+                    .expect("write");
             }
             assert!(guard.check().is_none());
             assert!(guard.record_current());
@@ -1246,6 +1248,14 @@ mod tests {
         db.set_meta("mounts", r#"{"folders":[],"told":[]}"#)
             .expect("mounts");
         assert_eq!(guard.check().expect("alert").missing_paths.len(), 10);
+    }
+
+    /// Issue #506: the real question to the system, which tests cannot mount on.
+    #[test]
+    fn the_scan_sees_mount_points() {
+        let mounts = scan_tree(Path::new("/dev"), &ExclusionMatcher::new([""; 0], true)).mounts;
+        let mounted = is_mount_point(Path::new("/dev/pts")).unwrap_or(false);
+        assert_eq!(mounts.contains("pts"), mounted);
     }
 
     /// Issue #451: nothing in the folder is the file it was, and the engine

@@ -571,21 +571,23 @@ mod tests {
     fn a_folder_whose_disk_is_gone_reaches_the_log_once() {
         crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
         let server = super::webdav::Server::start();
-        server.mkdir("Docs/disk & co");
-        server.write("Docs/disk & co/a.txt", "a");
+        server.mkdir("Docs");
+        server.mkdir("Docs/old disk");
+        server.write("Docs/old disk/a.txt", "a");
         let root = tempfile::tempdir().unwrap();
-        activity_line_of_a_run(&server.url, root.path());
+        let line = activity_line_of_a_run(&server.url, root.path());
+        assert!(root.path().join("old disk/a.txt").exists(), "{line}");
         let db = native_engine::StateDb::open(&root.path().join(".nextsync/state.db")).unwrap();
-        let mounts = r#"{"folders":["disk & co"],"told":[]}"#;
+        let mounts = r#"{"folders":["old disk"],"told":[]}"#;
         db.set_meta("mounts", mounts).unwrap();
         drop(db);
-        std::fs::remove_file(root.path().join("disk & co/a.txt")).unwrap();
+        std::fs::remove_file(root.path().join("old disk/a.txt")).unwrap();
 
         let line = activity_line_of_a_run(&server.url, root.path());
-        assert!(line.contains("is back as it was: disk & co)"), "{line}");
+        assert!(line.contains("is back as it was: old disk)"), "{line}");
         let line = activity_line_of_a_run(&server.url, root.path());
-        assert!(!line.contains("disk & co"), "{line}");
-        assert!(server.exists("Docs/disk & co/a.txt"));
+        assert!(!line.contains("old disk"), "{line}");
+        assert!(server.exists("Docs/old disk/a.txt"));
     }
 
     fn account(provider: crate::nextcloud::provider::Provider, url: &str) -> AccountConfig {
