@@ -52,7 +52,7 @@ use crate::core::triggers::TriggerSettings;
 use crate::nextcloud::api::{
     default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace,
 };
-use crate::nextcloud::credentials::CredentialsStore;
+use crate::nextcloud::credentials::{CredentialError, CredentialsStore};
 use crate::nextcloud::provider::Provider;
 use crate::storage::config::{
     default_sync_root_for, expanduser, parse_export, remote_path_for, validate_pattern,
@@ -2524,6 +2524,22 @@ fn sign_in_username_row(login_name: &str) -> libadwaita::EntryRow {
     row
 }
 
+/// What "Sign in again" does with the server's answer: only a confirmed
+/// sign-in reaches the keyring. The error is the message to show.
+fn finish_sign_in(
+    result: Result<bool, ApiError>,
+    save: impl FnOnce() -> Result<(), CredentialError>,
+) -> Result<(), String> {
+    match result {
+        Ok(true) => save().map_err(|err| format!("{} {err}", t("Could not save credentials."))),
+        Ok(false) => Err(t("This user name now belongs to another person. Nothing was saved. Remove the account and add it again.").to_string()),
+        Err(ApiError::AuthRejected) => {
+            Err(t("Could not authenticate with the server.").to_string())
+        }
+        Err(other) => Err(other.to_string()),
+    }
+}
+
 /// Re-enter the credentials for an account without removing it. The dialog
 /// validates against the server, then stores the new password in the keyring.
 /// The user name stays: the account is identified by it (issue #396). Stays
@@ -2618,15 +2634,8 @@ fn present_sign_in_again_dialog(
                     return;
                 }
             };
-            match result {
-                Ok(false) => {
-                    status_w2.set_text(t("This user name now belongs to another person. Nothing was saved. Remove the account and add it again."));
-                }
-                Ok(true) => {
-                    if let Err(err) = CredentialsStore::set(&account_id, &pass_save) {
-                        status_w2.set_text(&format!("{} {err}", t("Could not save credentials.")));
-                        return;
-                    }
+            match finish_sign_in(result, || CredentialsStore::set(&account_id, &pass_save)) {
+                Ok(()) => {
                     // Issue #72: the renewed credentials lift the
                     // credential-rejection gate and reconcile right away.
                     invoke(&on_credentials_renewed);
@@ -2634,12 +2643,7 @@ fn present_sign_in_again_dialog(
                     parent_w2.add_toast(toast);
                     dialog_w.force_close();
                 }
-                Err(ApiError::AuthRejected) => {
-                    status_w2.set_text(t("Could not authenticate with the server."));
-                }
-                Err(other) => {
-                    status_w2.set_text(&format!("{other}"));
-                }
+                Err(message) => status_w2.set_text(&message),
             }
         });
     });
@@ -3436,6 +3440,24 @@ mod tests {
             );
             reset_locale();
         });
+    }
+
+    /// Issue #396: a refused or failed sign-in never reaches the keyring.
+    #[test]
+    fn only_a_confirmed_sign_in_is_saved() {
+        let saves = std::cell::Cell::new(0);
+        let finish = |result| {
+            finish_sign_in(result, || {
+                saves.set(saves.get() + 1);
+                Ok(())
+            })
+        };
+        assert!(finish(Ok(false)).is_err());
+        assert!(finish(Err(ApiError::AuthRejected)).is_err());
+        assert!(finish(Err(ApiError::InvalidResponse)).is_err());
+        assert_eq!(saves.get(), 0);
+        assert!(finish(Ok(true)).is_ok());
+        assert_eq!(saves.get(), 1);
     }
 
     /// Issue #396: the user name identifies the account.

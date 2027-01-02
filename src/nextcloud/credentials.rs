@@ -223,20 +223,63 @@ pub trait CredentialSource: Send + Sync + 'static {
 
     /// Issue #214: ask for the locked keyring to be unlocked. Returns at
     /// once: the unlock prompt stays open on its own and a later lookup finds
-    /// the password. Sources without an unlock facility do nothing.
-    fn request_unlock(&self, _account: &crate::storage::config::AccountConfig) {}
+    /// the password. `manual` marks a run the user asked for. Sources without
+    /// an unlock facility do nothing.
+    fn request_unlock(&self, _account: &crate::storage::config::AccountConfig, _manual: bool) {}
 
     /// Forget a password the server rejected, so that the next lookup reads
     /// the keyring again.
     fn invalidate(&self, _account_id: &str) {}
 }
 
-/// Run `ask` the first time only: a keyring prompt steals the focus, so the
-/// app raises one per process and then just waits.
-fn ask_once(asked: &AtomicBool, ask: impl FnOnce()) {
-    if !asked.swap(true, Ordering::SeqCst) {
-        ask();
+/// When to raise the unlock prompt. It steals the focus: one comes on its own
+/// per process, later ones only on request, and never two at once.
+#[derive(Default)]
+struct UnlockGate {
+    asked: AtomicBool,
+    open: AtomicBool,
+}
+
+impl UnlockGate {
+    fn begin(&self, manual: bool) -> bool {
+        if self.open.load(Ordering::SeqCst) {
+            return false;
+        }
+        let first = !self.asked.swap(true, Ordering::SeqCst);
+        (first || manual) && !self.open.swap(true, Ordering::SeqCst)
     }
+
+    /// The prompt was answered or dismissed.
+    fn end(&self) {
+        self.open.store(false, Ordering::SeqCst);
+    }
+}
+
+static UNLOCK: UnlockGate = UnlockGate {
+    asked: AtomicBool::new(false),
+    open: AtomicBool::new(false),
+};
+
+#[cfg(not(test))]
+fn raise_unlock_prompt(account: &crate::storage::config::AccountConfig) {
+    let account = account.clone();
+    std::thread::spawn(move || {
+        if let Err(error) =
+            CredentialsStore::unlock_for(&account.id, &account.server_url, &account.login_name)
+        {
+            eprintln!("keyring: could not unlock: {error}");
+        }
+        UNLOCK.end();
+    });
+}
+
+/// Tests count the prompts instead of reaching a real keyring.
+#[cfg(test)]
+static PROMPTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+fn raise_unlock_prompt(_account: &crate::storage::config::AccountConfig) {
+    PROMPTS.fetch_add(1, Ordering::SeqCst);
 }
 
 /// [`CredentialSource`] backed by the desktop Secret Service.
@@ -251,20 +294,10 @@ impl CredentialSource for KeyringCredentialSource {
         ))
     }
 
-    fn request_unlock(&self, account: &crate::storage::config::AccountConfig) {
-        static ASKED: AtomicBool = AtomicBool::new(false);
-        ask_once(&ASKED, || {
-            let account = account.clone();
-            std::thread::spawn(move || {
-                if let Err(error) = CredentialsStore::unlock_for(
-                    &account.id,
-                    &account.server_url,
-                    &account.login_name,
-                ) {
-                    eprintln!("keyring: could not unlock: {error}");
-                }
-            });
-        });
+    fn request_unlock(&self, account: &crate::storage::config::AccountConfig, manual: bool) {
+        if UNLOCK.begin(manual) {
+            raise_unlock_prompt(account);
+        }
     }
 
     fn invalidate(&self, account_id: &str) {
@@ -300,19 +333,33 @@ fn nothing_readable(
     }
 }
 
-/// Removing is only done when no locked copy of the password is left behind.
-fn removal_result(locked_items: usize) -> Result<(), CredentialError> {
-    if locked_items == 0 {
+/// Remove what can be removed. A locked copy stays, and the caller is told.
+fn remove_found<T>(
+    unlocked: Vec<T>,
+    locked: Vec<T>,
+    remove: impl FnMut(T) -> Result<(), CredentialError>,
+) -> Result<(), CredentialError> {
+    unlocked.into_iter().try_for_each(remove)?;
+    if locked.is_empty() {
         Ok(())
     } else {
         Err(CredentialError::Service(secret_service::Error::Locked))
     }
 }
 
+/// An unreadable state counts as unlocked: nothing says a password is there.
+fn locked_state<C>(
+    collection: Result<C, CredentialError>,
+    is_locked: impl FnOnce(C) -> Result<bool, CredentialError>,
+) -> bool {
+    collection.and_then(is_locked).unwrap_or(false)
+}
+
 fn collection_is_locked(service: &SecretService<'_>) -> bool {
-    collection(service)
-        .and_then(|collection| collection.is_locked().map_err(CredentialError::from))
-        .unwrap_or(false)
+    locked_state(
+        collection(service),
+        |collection| Ok(collection.is_locked()?),
+    )
 }
 
 /// Prefer the `login` collection (unlocked automatically by the desktop
@@ -419,7 +466,10 @@ impl CredentialsStore {
         let Some(password) = legacy else {
             return own;
         };
-        let _ = Self::set(account_id, &password);
+        // Not into a locked collection: that would wait on a prompt here.
+        if own.is_ok() {
+            let _ = Self::set(account_id, &password);
+        }
         cache_lock().insert(account_id.to_string(), password.clone());
         Ok(Some(password))
     }
@@ -460,12 +510,7 @@ impl CredentialsStore {
         cache_lock().remove(account_id);
         with_service(|service| {
             let result = service.search_items(HashMap::from([(ATTR_ACCOUNT_ID, account_id)]))?;
-            // Only the unlocked items are reachable: a locked one stays, and
-            // the caller is told.
-            for item in result.unlocked {
-                item.delete()?;
-            }
-            removal_result(result.locked.len())
+            remove_found(result.unlocked, result.locked, |item| Ok(item.delete()?))
         })
     }
 }
@@ -668,25 +713,54 @@ mod tests {
         assert!(matches!(nothing_readable(false, || false), Ok(None)));
     }
 
-    /// Issue #396: a password left behind in a locked keyring is an error.
+    /// Issue #396: a password left behind in a locked keyring is an error,
+    /// and the reachable copies are removed all the same.
     #[test]
     fn removal_reports_a_password_left_in_a_locked_keyring() {
-        assert!(removal_result(0).is_ok());
+        let mut removed = Vec::new();
+        let mut remove = |unlocked, locked| {
+            remove_found(unlocked, locked, |item| {
+                removed.push(item);
+                Ok(())
+            })
+        };
+        assert!(remove(vec![1], vec![]).is_ok());
         assert!(matches!(
-            removal_result(1),
+            remove(vec![2, 3], vec![4]),
             Err(CredentialError::Service(secret_service::Error::Locked))
         ));
+        assert_eq!(removed, [1, 2, 3]);
     }
 
-    /// Issue #397: one unlock prompt, however often the lookup is repeated.
     #[test]
-    fn the_unlock_is_asked_only_once() {
-        let asked = AtomicBool::new(false);
-        let mut prompts = 0;
-        for _ in 0..3 {
-            ask_once(&asked, || prompts += 1);
-        }
-        assert_eq!(prompts, 1);
+    fn the_collection_state_is_read() {
+        assert!(locked_state(Ok(true), Ok));
+        assert!(!locked_state(Ok(false), Ok));
+        assert!(!locked_state(Err::<bool, _>(CredentialError::Utf8), Ok));
+    }
+
+    /// Issue #397: one prompt on its own, another only when the user asks and
+    /// the previous one is gone.
+    #[test]
+    fn the_unlock_is_asked_again_only_on_request() {
+        let account: crate::storage::config::AccountConfig =
+            serde_json::from_value(serde_json::json!({
+                "id": "unlock",
+                "server_url": "https://unlock.example.com",
+                "login_name": "ana",
+            }))
+            .unwrap();
+        let ask = |manual| {
+            KeyringCredentialSource.request_unlock(&account, manual);
+            PROMPTS.load(Ordering::SeqCst)
+        };
+        assert_eq!(ask(false), 1);
+        assert_eq!(ask(true), 1, "the first prompt is still open");
+        UNLOCK.end();
+        assert_eq!(ask(false), 1);
+        assert_eq!(ask(true), 2);
+        assert_eq!(ask(true), 2);
+        UNLOCK.end();
     }
 
     #[test]

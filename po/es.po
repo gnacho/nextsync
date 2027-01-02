@@ -2482,7 +2482,7 @@ msgstr "Contraseña"
 
 #: src/core/scheduler.rs
 msgid "Password keyring is locked"
-msgstr "El almacén de contraseñas está bloqueado"
+msgstr "El llavero de contraseñas está bloqueado"
 
 #: src/ui/setup.rs
 msgid "Provider"
@@ -2518,7 +2518,7 @@ msgstr "Proveedor de sincronización"
 
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is locked"
-msgstr "Sincronización bloqueada: el almacén de contraseñas está bloqueado"
+msgstr "Sincronización bloqueada: el llavero de contraseñas está bloqueado"
 
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: the server is unreachable"
