@@ -2,6 +2,7 @@
 
 use crate::unsynced_local::{can_travel, key, shown, Trace, Unsynced};
 use crate::{EngineConfig, Error, Result};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -20,6 +21,8 @@ pub(crate) struct Scan {
     pub entries: Vec<LocalEntry>,
     /// What is there too, under a name that cannot travel (#451).
     pub unsynced: Vec<Unsynced>,
+    /// The folders in `entries` that are mount points (#506).
+    pub mounts: BTreeSet<String>,
     /// The version markers of partial downloads, which `entries` leaves out.
     pub markers: Vec<String>,
 }
@@ -47,6 +50,7 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
     let db_path = cfg.db_path();
     let mut out = Vec::new();
     let mut unsynced: Vec<Unsynced> = Vec::new();
+    let mut mounts = BTreeSet::new();
     let mut markers = Vec::new();
     let top = match std::fs::metadata(root) {
         Ok(meta) => identity(&meta),
@@ -54,6 +58,7 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
             return Ok(Scan {
                 entries: out,
                 unsynced,
+                mounts,
                 markers,
             })
         }
@@ -127,6 +132,9 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
         }
         seen(&rel);
         if is_dir {
+            if !left_out && is_mount_point(&path, &rel)? {
+                mounts.insert(rel.clone());
+            }
             let names = names_in(std::fs::read_dir(&path)?)?;
             // Another folder may have taken the name since it was noted.
             if identity(&std::fs::symlink_metadata(&path)?) != identity(&meta) {
@@ -144,8 +152,24 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
     Ok(Scan {
         entries: out,
         unsynced,
+        mounts,
         markers,
     })
+}
+
+fn is_mount_point(path: &Path, _rel: &str) -> std::io::Result<bool> {
+    #[cfg(test)]
+    if let Some(mounted) = MOUNTED.with_borrow(|all| all.as_ref().map(|all| all.contains(_rel))) {
+        return Ok(mounted);
+    }
+    crate::mounts::is_mount_point(path)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The mount points the scans of this thread find, instead of the real ones.
+    pub(crate) static MOUNTED: std::cell::RefCell<Option<BTreeSet<String>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// What tells a folder from another one that takes its name.
