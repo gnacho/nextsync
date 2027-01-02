@@ -816,7 +816,8 @@ mod tests {
     /// leave the trash; `video` leaves with `photo`, as a Live Photo does.
     struct Vetoing {
         trash: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
-        listing_fails: bool,
+        /// Answered to the listing instead of what is left.
+        listing: Option<(u16, &'static str)>,
     }
 
     impl crate::nextcloud::api::HttpClient for Vetoing {
@@ -838,7 +839,10 @@ mod tests {
                     }
                     (201, String::new())
                 }
-                "PROPFIND" if self.listing_fails => (503, String::new()),
+                "PROPFIND" if self.listing.is_some() => {
+                    let (status, body) = self.listing.unwrap();
+                    (status, body.to_string())
+                }
                 "PROPFIND" => {
                     let entries: String = std::iter::once(String::new())
                         .chain(trash.iter().cloned())
@@ -865,12 +869,16 @@ mod tests {
 
     /// Restore `names` from a server that answers 201 to all of them.
     fn restore_vetoed(names: &[&str], listing_fails: bool) -> RestoreRun {
+        restore_checked(names, listing_fails.then_some((503, "")))
+    }
+
+    fn restore_checked(names: &[&str], listing: Option<(u16, &'static str)>) -> RestoreRun {
         let items: Vec<TrashItem> = names.iter().map(|name| item(name, None, None)).collect();
         let api = NextcloudApi::with_http(Box::new(Vetoing {
             trash: std::rc::Rc::new(std::cell::RefCell::new(
                 names.iter().map(|name| name.to_string()).collect(),
             )),
-            listing_fails,
+            listing,
         }));
         restore_and_verify(&api, "https://veto.example.com", "alice", "pw", &items)
     }
@@ -907,6 +915,28 @@ mod tests {
                 "The server trash could not be checked: The server returned HTTP 503.".to_string()
             )
         );
+        crate::util::i18n::reset_locale();
+    }
+
+    /// A check that gets a page that is not the trash listing proves nothing.
+    #[test]
+    fn a_listing_that_is_not_the_trash_confirms_no_restore() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        for body in [
+            "<html><body>Maintenance</body></html>",
+            "<d:multistatus xmlns:d=\"DAV:\"/>",
+            "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/dav/trash/a.d1</d:href>\
+             </d:response></d:multistatus>",
+        ] {
+            for status in [200, 207] {
+                let done = restore_checked(&["stays.d1", "a.d1"], Some((status, body)));
+                assert_eq!(
+                    restore_report(2, &done).0,
+                    "The restore could not be confirmed.",
+                    "{status} {body}"
+                );
+            }
+        }
         crate::util::i18n::reset_locale();
     }
 

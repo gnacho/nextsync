@@ -1166,7 +1166,11 @@ impl NextcloudApi {
         let trash_path = comparable_href(href_path_of(&url));
         let text = std::str::from_utf8(&response.body).map_err(|_| ApiError::InvalidResponse)?;
         let doc = parse_xml(text).map_err(|_| ApiError::InvalidResponse)?;
+        if !doc.root_element().has_tag_name((DAV_NS, "multistatus")) {
+            return Err(ApiError::InvalidResponse);
+        }
         let mut items = Vec::new();
+        let mut listed_itself = false;
         for response in doc
             .descendants()
             .filter(|node| node.has_tag_name((DAV_NS, "response")))
@@ -1177,6 +1181,7 @@ impl NextcloudApi {
                 .and_then(|node| node.text())
                 .unwrap_or("");
             if comparable_href(href_path_of(href)) == trash_path {
+                listed_itself = true;
                 continue;
             }
             let Some(trash_name) = trash_item_name(href, &url) else {
@@ -1215,6 +1220,11 @@ impl NextcloudApi {
                 deletion_time,
                 is_collection,
             });
+        }
+        // A Depth-1 listing holds the trash itself: without it this is not the
+        // trash, and an empty list would pass for "nothing left in it".
+        if !listed_itself {
+            return Err(ApiError::InvalidResponse);
         }
         items.sort_by_key(|item| std::cmp::Reverse(item.deletion_time));
         Ok(items)
@@ -2809,8 +2819,12 @@ mod tests {
     /// The names listed from a trash whose entries have these hrefs.
     fn listed_trash_names(server: &str, hrefs: &[&str]) -> Vec<String> {
         native_engine::user_id::path_segment(server, "alice", || Some(USER_JSON.to_vec()));
-        let responses: String = hrefs
-            .iter()
+        let root = format!(
+            "{}/remote.php/dav/trashbin/alice/trash/",
+            href_path_of(server.trim_end_matches('/'))
+        );
+        let responses: String = std::iter::once(root.as_str())
+            .chain(hrefs.iter().copied())
             .map(|href| format!("<d:response><d:href>{href}</d:href></d:response>"))
             .collect();
         let body = format!(r#"<d:multistatus xmlns:d="DAV:">{responses}</d:multistatus>"#);
