@@ -115,6 +115,9 @@ struct WizardState {
     stored_credential: Option<StoredCredential>,
     /// Whether the user left the wizard (issue #404).
     closed: bool,
+    /// Bumped on every sign-in, so that what the server says later about the
+    /// previous account is ignored.
+    sign_in: u64,
 }
 
 /// A password in the keyring that no account uses yet.
@@ -844,7 +847,11 @@ fn credential_stored(ctx: &SetupContext, stored: StoredCredential) -> bool {
         return false;
     }
     let account_id = stored.account_id.clone();
-    let previous = ctx.state.borrow_mut().stored_credential.replace(stored);
+    let previous = {
+        let mut state = ctx.state.borrow_mut();
+        state.sign_in += 1;
+        state.stored_credential.replace(stored)
+    };
     // Signed in again as somebody else: nobody wants the first one.
     if let Some(previous) = previous.filter(|previous| previous.account_id != account_id) {
         discard_credential(ctx, previous);
@@ -852,6 +859,7 @@ fn credential_stored(ctx: &SetupContext, stored: StoredCredential) -> bool {
     ctx.widgets.auth_error.set_text("");
     ctx.widgets.password_entry.set_text("");
     ctx.widgets.manual_button.set_sensitive(true);
+    ctx.widgets.finish_button.set_sensitive(true);
     ctx.stack.set_visible_child_name("folders");
     true
 }
@@ -1084,8 +1092,12 @@ fn start_space_discovery(ctx: &SetupContext, server: &str, username: &str, passw
             .unwrap_or_default()
     });
     let ctx = ctx.clone();
+    let sign_in = ctx.state.borrow().sign_in;
     glib::spawn_future_local(async move {
         let spaces = discovery.await.unwrap_or_else(|_| Vec::new());
+        if ctx.state.borrow().sign_in != sign_in {
+            return;
+        }
         // The personal space is the sane default; a received share is only
         // used when the account has nothing else (issue #327).
         let default_index = default_opencloud_space_index(&spaces, None);
@@ -1426,8 +1438,13 @@ fn start_syncing(ctx: &SetupContext) {
             .collect()
     });
     let ctx = ctx.clone();
+    let sign_in = ctx.state.borrow().sign_in;
     glib::spawn_future_local(async move {
         let checks = probe.await.unwrap_or_else(|_| vec![None]);
+        // The button belongs to the new sign-in by now.
+        if ctx.state.borrow().sign_in != sign_in {
+            return;
+        }
         ctx.widgets.finish_button.set_sensitive(true);
         // The user left, or went back a page, while the server answered.
         if ctx.state.borrow().closed || ctx.stack.visible_child_name().as_deref() != Some("folders")
@@ -1435,8 +1452,12 @@ fn start_syncing(ctx: &SetupContext) {
             return;
         }
         // The page stays usable: what was checked may no longer be the list.
-        if ctx.state.borrow().folders != folders {
-            start_syncing(&ctx);
+        // An emptied one is not a request to finish without folders.
+        let current = ctx.state.borrow().folders.clone();
+        if current != folders {
+            if !current.is_empty() {
+                start_syncing(&ctx);
+            }
             return;
         }
         let local_empty = folders
@@ -3465,6 +3486,170 @@ mod tests {
                 .unwrap()
                 .accounts
                 .is_empty());
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    /// Answers every request only once the returned sender is dropped.
+    fn held_server(
+        answer: impl Fn(&str) -> (u16, String) + Send + 'static,
+    ) -> (
+        std::sync::mpsc::Sender<()>,
+        String,
+        std::sync::mpsc::Receiver<String>,
+    ) {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (server, requests) = crate::ui::test_helpers::http_server(move |request| {
+            let _ = held.recv();
+            answer(request)
+        });
+        (release, server, requests)
+    }
+
+    fn pump_for(milliseconds: u64) {
+        let started = std::time::Instant::now();
+        crate::ui::test_helpers::pump_until(|| {
+            started.elapsed() > std::time::Duration::from_millis(milliseconds)
+        });
+    }
+
+    #[test]
+    fn removing_every_folder_during_the_check_creates_no_account() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, server, _requests) = held_server(|_| (503, String::new()));
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Docs")]);
+            let button = finish_button(&window);
+            button.emit_clicked();
+            window.context.state.borrow_mut().folders.clear();
+            drop(release);
+            crate::ui::test_helpers::pump_until(|| button.is_sensitive());
+            pump_for(300);
+            let accounts = window.context.config_store.load().unwrap().accounts;
+            assert!(accounts.is_empty(), "nobody asked for it");
+            assert!(parent.visible_dialog().is_none());
+            assert!(button.is_sensitive());
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn a_folder_changed_during_the_check_is_checked_too() {
+        use crate::ui::test_helpers::{file_entry, multistatus, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, server, _requests) = held_server(|request| {
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let full = path.ends_with("/Full/");
+                let entry = full.then(|| file_entry(&format!("{path}a"), 1));
+                (207, multistatus(&entry.unwrap_or_default()))
+            });
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Empty")]);
+            finish_button(&window).emit_clicked();
+            window.context.state.borrow_mut().folders[0].remote_path = "/Full".to_string();
+            drop(release);
+            pump_until(|| parent.visible_dialog().is_some());
+            let dialog = parent
+                .visible_dialog()
+                .and_downcast::<libadwaita::AlertDialog>()
+                .unwrap();
+            assert!(dialog.body().contains("want to merge"), "{}", dialog.body());
+            dialog.force_close();
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn a_remote_check_answered_after_going_back_asks_nothing() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, server, _requests) = held_server(|_| (503, String::new()));
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Docs")]);
+            let button = finish_button(&window);
+            button.emit_clicked();
+            let page = window.context.stack.visible_child().unwrap();
+            find_button(&page, "Back").unwrap().emit_clicked();
+            drop(release);
+            crate::ui::test_helpers::pump_until(|| button.is_sensitive());
+            pump_for(300);
+            assert!(button.is_sensitive());
+            assert!(parent.visible_dialog().is_none());
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    /// Alice's remote folder has files and bob's has none.
+    #[test]
+    fn a_remote_check_of_the_previous_account_is_ignored() {
+        use crate::ui::test_helpers::{file_entry, multistatus, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, server, _requests) = held_server(|request| {
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let alice = path.contains("/alice/");
+                let entry = alice.then(|| file_entry(&format!("{path}a"), 1));
+                (207, multistatus(&entry.unwrap_or_default()))
+            });
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Docs")]);
+            let ctx = &window.context;
+            let button = finish_button(&window);
+            button.emit_clicked();
+            let page = ctx.stack.visible_child().unwrap();
+            find_button(&page, "Back").unwrap().emit_clicked();
+            ctx.state.borrow_mut().username = "bob".to_string();
+            assert!(credential_stored(ctx, stored(ctx, "bob", false)));
+            assert!(button.is_sensitive(), "bob waits for alice's answer");
+
+            button.emit_clicked();
+            drop(release);
+            pump_until(|| parent.visible_dialog().is_some());
+            let dialog = parent
+                .visible_dialog()
+                .and_downcast::<libadwaita::AlertDialog>()
+                .unwrap();
+            let body = dialog.body();
+            assert!(body.contains("bob@"), "{body}");
+            assert!(body.contains("they will be uploaded"), "{body}");
+            dialog.force_close();
+            pump_for(300);
+            assert!(parent.visible_dialog().is_none(), "only one question");
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn the_spaces_of_the_previous_account_are_ignored() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, server, requests) = held_server(|_| {
+                let drives = r#"{"value":[{"id":"one","name":"One","driveType":"project"}]}"#;
+                (200, drives.to_string())
+            });
+            let (parent, window, _dir) = wizard_with_folders(Provider::OpenCloud, &server, &[]);
+            let ctx = &window.context;
+            let discover = |user: &str| start_space_discovery(ctx, &server, user, "secret");
+            let answered = || {
+                let wait = std::time::Duration::from_secs(20);
+                requests.recv_timeout(wait).unwrap();
+                pump_for(300);
+            };
+            discover("alice");
+            assert!(credential_stored(ctx, stored(ctx, "bob", false)));
+            drop(release);
+            answered();
+            assert!(ctx.state.borrow().spaces.is_empty());
+            assert!(!ctx.widgets.space_label.is_visible());
+            discover("bob");
+            answered();
+            assert_eq!(ctx.state.borrow().spaces.len(), 1);
             parent.destroy();
             reset_locale();
         });
