@@ -312,17 +312,14 @@ pub fn scan_known_files(root: &Path, matcher: &ExclusionMatcher) -> Vec<Manifest
         return files;
     };
     if let Some(before) = before {
-        let left_alone = before.changed(&mounts, &entries, |row| {
-            if matcher.excludes(&row.path, row.is_dir) {
-                return Found::Gone;
+        // With what the filters leave out, as the engine does it.
+        let find = |row: &DbEntry| match fs::symlink_metadata(root.join(&row.path)) {
+            Ok(file) if file.is_file() => {
+                Found::at_its_path(row, file.ino(), file.len(), file.mtime())
             }
-            match fs::symlink_metadata(root.join(&row.path)) {
-                Ok(file) if file.is_file() => {
-                    Found::at_its_path(row, file.ino(), file.len(), file.mtime())
-                }
-                _ => Found::Missing,
-            }
-        });
+            _ => Found::Missing,
+        };
+        let left_alone = before.changed(&mounts, &entries, find, |_| false);
         files.retain(|file| !covers(&left_alone, &file.path));
         let hidden = |row: &&DbEntry| {
             let in_scope = !row.is_dir && !matcher.excludes(&row.path, false);
@@ -1284,16 +1281,16 @@ mod tests {
         }
         fs::create_dir(base.join("away")).expect("mkdir");
         fs::write(base.join("away/stranger"), "x").expect("write");
-        let mounts = r#"{"folders":["away"],"held":["away"],"excluded":["away"]}"#;
+        let mounts = r#"{"folders":["away"],"held":["away"],"lost":{"away":""}}"#;
         db.set_meta("mounts", mounts).expect("mounts");
         let known = scan_known_files(base, &guard.matcher);
         assert!(!known.iter().any(|file| file.path.starts_with("away")));
     }
 
-    /// Issues #384 and #506: a file that is excluded, here by the folder above
-    /// it, is not what a folder lacks after its disk was removed.
+    /// Issue #529: a file that is excluded also tells that the disk of its
+    /// folder is away, as in the engine, but it does not count itself.
     #[test]
-    fn an_excluded_file_does_not_leave_its_folder_alone() {
+    fn an_excluded_file_still_leaves_its_folder_alone() {
         let dir = root();
         let base = dir.path();
         fs::create_dir(base.join(".nextsync")).expect("mkdir");
@@ -1326,7 +1323,7 @@ mod tests {
         let all = ExclusionMatcher::new(Vec::<String>::new(), true);
         assert_eq!(paths(&all), ["disk/a", "disk/out/b"]);
         let without = ExclusionMatcher::new(["out"], true);
-        assert_eq!(paths(&without), ["disk/a", "disk/new"]);
+        assert_eq!(paths(&without), ["disk/a"]);
     }
 
     /// Issue #506: the real question to the system, which tests cannot mount on.

@@ -156,7 +156,7 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
     })
 }
 
-fn is_mount_point(path: &Path, _rel: &str) -> std::io::Result<bool> {
+pub(crate) fn is_mount_point(path: &Path, _rel: &str) -> std::io::Result<bool> {
     #[cfg(test)]
     if let Some(mounted) = MOUNTED.with_borrow(|all| all.as_ref().map(|all| all.contains(_rel))) {
         return Ok(mounted);
