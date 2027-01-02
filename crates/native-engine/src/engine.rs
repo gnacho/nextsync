@@ -3,6 +3,7 @@
 use crate::db::{DbEntry, StateDb};
 use crate::http::{percent_encode_path, HttpClient, HttpOptions, RemoteEntry};
 use crate::local::{scan_all, LocalEntry};
+use crate::mounts::{covers, Mounts};
 use crate::reconcile::{
     deletes_of_locally_renamed_files, deletes_of_renamed_files, reconcile, same_mtime, sort_plan,
     Action,
@@ -529,6 +530,9 @@ pub struct SyncSummary {
     /// Local files and folders left out because their name cannot travel, in a
     /// form that can be shown. Only those not reported by an earlier run (#451).
     pub not_synced_local: Vec<String>,
+    /// Folders left alone because a disk was mounted or removed there, in a
+    /// form that can be shown. Only those not reported by an earlier run (#506).
+    pub mounts_changed: Vec<String>,
     /// Files and folders the server has no room for (507, #391).
     pub over_quota: u32,
 }
@@ -768,7 +772,31 @@ impl Engine {
             .collect();
         let scan = scan_all(&self.cfg.local_root, &self.cfg)?;
         let (local, unsynced) = (scan.entries, scan.unsynced);
-        let plan = reconcile(&local, &remote, &db_entries, complete, conflict_policy);
+        // Where a disk was mounted or removed since the last run, what is here
+        // is not what was synchronized. Until it is again, that folder is not
+        // part of the run on any side (#506).
+        let mut mounts = Mounts::for_run(&db, &scan.mounts, |folder| {
+            crate::local::ignored(folder, true, &self.cfg)
+        })?;
+        let left_alone =
+            mounts.changed_in_run(&scan.mounts, &local, &remote, complete, &db_entries);
+        let apart = |path: &str| covers(&left_alone, path);
+        let (local_apart, local): (Vec<_>, Vec<_>) =
+            local.into_iter().partition(|entry| apart(&entry.rel));
+        let (_, remote): (Vec<_>, Vec<_>) =
+            remote.into_iter().partition(|entry| apart(&entry.path));
+        let (rows_apart, db_entries): (Vec<_>, Vec<_>) =
+            db_entries.into_iter().partition(|entry| apart(&entry.path));
+        let plan: Vec<Action> = reconcile(&local, &remote, &db_entries, complete, conflict_policy)
+            .into_iter()
+            // A folder goes with everything below it.
+            .filter(|a| {
+                !a.is_delete()
+                    || !left_alone
+                        .iter()
+                        .any(|dir| crate::unsynced::within(dir, a.rel()))
+            })
+            .collect();
         let loc: BTreeMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
         let rem: BTreeMap<&str, &RemoteEntry> =
             remote.iter().map(|e| (e.path.as_str(), e)).collect();
@@ -802,7 +830,7 @@ impl Engine {
         // directory that could not be read, a local file with no journal row
         // may well exist remotely, in a newer version (#357).
         let (plan, held_back) = drop_blind_creations(plan, &rem, &unlisted_dirs);
-        let plan = self.skip_kept_dirs(plan, &loc, &rem, &db)?;
+        let plan = self.skip_kept_dirs(plan, &loc, &rem, &db, &left_alone)?;
         let (plan, held_under_deletions) = hold_back_under_deletions(plan);
         for (dir, why) in &unlisted {
             eprintln!("remote listing failed for /{dir}, nothing new is uploaded there: {why}");
@@ -840,17 +868,25 @@ impl Engine {
             &journal,
         ));
         waiting.extend(under_conflict.iter().cloned());
+        // Nor is what was moved into a folder that is left alone.
+        let moved_apart = local_apart.iter().map(|e| &e.rel);
+        let apart_here = local_apart.iter().map(|e| (e.rel.as_str(), e)).collect();
+        waiting.extend(old_names(&plan, moved_apart, false, &apart_here, &journal));
         let plan: Vec<Action> = plan
             .into_iter()
             .filter(|a| !matches!(a, Action::DeleteRemote { rel } if waiting.contains(rel)))
             .collect();
 
         let total_actions = plan.iter().filter(|a| a.is_write()).count();
+        let held_rows = held_by_name.len() + rows_apart.len();
         let allowed_to_delete =
-            self.guard_deletes(&plan, &local, held_by_name.len(), &remote, &db_entries, &db);
+            self.guard_deletes(&plan, &local, held_rows, &remote, &db_entries, &db);
         // Before anything is done, however the run ends.
         if !self.cfg.dry_run {
-            if allowed_to_delete.is_ok() {
+            mounts.update(&scan.mounts, &left_alone);
+            mounts.store(&db)?;
+            // Names that hold something cannot be seen under a mount either.
+            if allowed_to_delete.is_ok() && left_alone.is_empty() {
                 db.hold_by_local_name(&holds)?;
             } else {
                 db.hold_by_local_name(&holds.clone().keeping(&held_before))?;
@@ -894,6 +930,9 @@ impl Engine {
         for path in rejected.iter().map(|r| &r.path).chain(&held.kept) {
             add_ancestors(&mut unsettled, path);
         }
+        for dir in &left_alone {
+            add_ancestors(&mut unsettled, dir);
+        }
         for dir in &unlisted_dirs {
             add_ancestors(&mut unsettled, dir);
             unsettled.insert(dir.clone());
@@ -911,7 +950,9 @@ impl Engine {
                     db.set_etag(path, "")?;
                 }
             }
-            db.set_meta(FULL_WALK, FULL_WALK_DONE)?;
+            if left_alone.is_empty() {
+                db.set_meta(FULL_WALK, FULL_WALK_DONE)?;
+            }
         }
 
         // A row that is gone on both sides must not outlive this run: the next
@@ -1412,6 +1453,12 @@ impl Engine {
                 db.set_meta(TOLD_UNSYNCED, &now_told)?;
             }
         }
+        for dir in mounts.tell(&left_alone) {
+            let dir = crate::unsynced_local::shown(Path::new(&dir));
+            eprintln!("{dir}: left alone, a disk was mounted or removed there");
+            summary.mounts_changed.push(dir);
+        }
+        mounts.store(&db)?;
         summary.not_synced_local = news.names;
         summary.deletions_held_by.extend(news.holding);
         db.set_meta("last_sync", &crate::http::now_epoch().to_string())?;
@@ -1419,7 +1466,10 @@ impl Engine {
         if let Err(e) = StateDb::mark_synced(&self.cfg.db_path(), &identity) {
             eprintln!("the folder could not be marked as synchronized: {e}");
         }
-        let reconciled = complete && summary.errors == 0 && !summary.another_sync_needed;
+        let reconciled = complete
+            && left_alone.is_empty()
+            && summary.errors == 0
+            && !summary.another_sync_needed;
         summary.journal_rebuilt = db.take_rebuilt(reconciled)?;
         let _ = total_actions;
         Ok(summary)
@@ -1434,7 +1484,7 @@ impl Engine {
         &self,
         plan: &[Action],
         local: &[LocalEntry],
-        held_by_name: usize,
+        held: usize,
         remote: &[RemoteEntry],
         db_entries: &[DbEntry],
         db: &StateDb,
@@ -1459,9 +1509,10 @@ impl Engine {
             })
             .cloned()
             .collect();
-        // What is still here under another name is part of the tree. Other files
-        // that are left out are not, or they would make a loss look smaller.
-        let tracked = local.len() + held_by_name;
+        // What is still here under another name is part of the tree, and so is
+        // what a mount hides. Other files that are left out are not, or they
+        // would make a loss look smaller.
+        let tracked = local.len() + held;
         check_delete_guard(&self.cfg.delete_guard, &counted, tracked, db.count()?)
     }
 
@@ -2034,8 +2085,10 @@ impl Engine {
         loc: &BTreeMap<&str, &LocalEntry>,
         rem: &BTreeMap<&str, &RemoteEntry>,
         db: &StateDb,
+        left_alone: &[String],
     ) -> Result<Vec<Action>> {
-        let kept = db.kept_dirs()?;
+        let mut kept = db.kept_dirs()?;
+        kept.retain(|dir| !covers(left_alone, dir));
         let mut skipped: BTreeSet<&str> = BTreeSet::new();
         for dir in &kept {
             let below = format!("{dir}/");

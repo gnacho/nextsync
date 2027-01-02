@@ -16,12 +16,14 @@
 //! [`DeleteAlert`]: crate::core::scheduler::DeleteAlert
 
 use gio::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use native_engine::db::DbEntry;
+use native_engine::mounts::{covers, is_mount_point, still_here};
 use native_engine::unsynced_local::{can_travel, key, Trace};
 use serde::{Deserialize, Serialize};
 
@@ -218,18 +220,29 @@ pub fn find_sync_databases(root: &Path) -> Vec<PathBuf> {
 /// Neither are files with a name that cannot be synchronized, or in a folder
 /// with one: [`scan_known_files`] tells what they used to be (issue #451).
 pub fn scan_local_files_with_meta(root: &Path, matcher: &ExclusionMatcher) -> Vec<ManifestFile> {
-    scan_tree(root, matcher).0
+    scan_tree(root, matcher).files
 }
 
-/// The regular files, and what identifies everything that is left out because
-/// of its name.
-fn scan_tree(root: &Path, matcher: &ExclusionMatcher) -> (Vec<ManifestFile>, Vec<Trace>) {
+#[derive(Default)]
+struct Tree {
+    files: Vec<ManifestFile>,
+    /// What identifies everything that is left out because of its name.
+    left_out: Vec<Trace>,
+    /// The folders that are mount points.
+    mounts: BTreeSet<String>,
+}
+
+fn scan_tree(root: &Path, matcher: &ExclusionMatcher) -> Tree {
     let root = PathBuf::from(root);
-    let mut files = Vec::new();
-    let mut left_out = Vec::new();
+    let mut tree = Tree::default();
     if !root.is_dir() {
-        return (files, left_out);
+        return tree;
     }
+    let Tree {
+        files,
+        left_out,
+        mounts,
+    } = &mut tree;
     let mut stack: Vec<(PathBuf, String, bool)> = vec![(root.clone(), String::new(), true)];
     while let Some((directory, relative_directory, travels)) = stack.pop() {
         let children = match fs::read_dir(&directory) {
@@ -263,6 +276,9 @@ fn scan_tree(root: &Path, matcher: &ExclusionMatcher) -> (Vec<ManifestFile>, Vec
                 }
             }
             if kind.is_dir() {
+                if travels && is_mount_point(&child.path()).unwrap_or(false) {
+                    mounts.insert(relative.clone());
+                }
                 stack.push((child.path(), relative, travels));
             } else if !travels {
                 continue;
@@ -283,16 +299,26 @@ fn scan_tree(root: &Path, matcher: &ExclusionMatcher) -> (Vec<ManifestFile>, Vec
             }
         }
     }
-    (files, left_out)
+    tree
 }
 
 /// The regular files plus the synchronized ones that are still here under a
-/// name that cannot be synchronized. The engine does not delete those on the
-/// server, so they are not missing (issue #451).
+/// name that cannot be synchronized, or in a folder where a disk was mounted or
+/// removed. The engine does not delete those on the server, so they are not
+/// missing (issues #451 and #506).
 pub fn scan_known_files(root: &Path, matcher: &ExclusionMatcher) -> Vec<ManifestFile> {
-    let (mut files, left_out) = scan_tree(root, matcher);
+    let Tree {
+        mut files,
+        left_out,
+        mounts,
+    } = scan_tree(root, matcher);
     let journal = root.join(".nextsync").join("state.db");
-    if left_out.is_empty() || !journal.is_file() {
+    if !journal.is_file() {
+        return files;
+    }
+    let before = native_engine::db::peek_mounts(&journal).ok().flatten();
+    let before = before.filter(|before| *before.folders() != mounts);
+    if left_out.is_empty() && before.is_none() {
         return files;
     }
     let (Ok(entries), Ok(memory)) = (
@@ -302,6 +328,24 @@ pub fn scan_known_files(root: &Path, matcher: &ExclusionMatcher) -> Vec<Manifest
         // They count as missing, and the engine does not trust it either.
         return files;
     };
+    if let Some(before) = before {
+        let times: HashMap<&str, i64> = files
+            .iter()
+            .map(|file| (file.path.as_str(), file.mtime as i64))
+            .collect();
+        let left_alone = before.changed(&mounts, &entries, |row| {
+            row.path.split('/').any(|name| matcher.matches_name(name))
+                || if row.is_dir {
+                    root.join(&row.path).is_dir()
+                } else {
+                    let time = times.get(row.path.as_str());
+                    time.is_some_and(|mtime| still_here(row, false, *mtime))
+                }
+        });
+        files.retain(|file| !covers(&left_alone, &file.path));
+        let hidden = |row: &&DbEntry| !row.is_dir && covers(&left_alone, &row.path);
+        files.extend(entries.iter().filter(hidden).map(journaled));
+    }
     let rows = entries.iter().map(|row| (row.path.as_str(), row)).collect();
     let on_disk: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
     let missing = |path: &str| !on_disk.contains(path) && !root.join(path).is_dir();
@@ -311,13 +355,17 @@ pub fn scan_known_files(root: &Path, matcher: &ExclusionMatcher) -> Vec<Manifest
         entries
             .iter()
             .filter(|row| !row.is_dir && here.contains(row.path.as_str()))
-            .map(|row| ManifestFile {
-                path: row.path.clone(),
-                size: row.size,
-                mtime: row.mtime.max(0) as u64,
-            }),
+            .map(journaled),
     );
     files
+}
+
+fn journaled(row: &DbEntry) -> ManifestFile {
+    ManifestFile {
+        path: row.path.clone(),
+        size: row.size,
+        mtime: row.mtime.max(0) as u64,
+    }
 }
 
 /// Walk a sync folder and return relative file paths.
@@ -1167,6 +1215,39 @@ mod tests {
         assert_eq!(alert.missing_paths.len(), 10);
     }
 
+    /// Issue #506: the engine leaves that folder alone, so there is nothing to
+    /// ask about, and the files stay in the baseline. What is there instead is
+    /// not part of it.
+    #[test]
+    fn files_on_a_disk_that_was_removed_are_not_missing() {
+        let dir = root();
+        let (guard, _manifest_dir, bad) = renamed_to_a_bad_name(dir.path());
+        fs::remove_dir_all(&bad).expect("remove");
+        assert_eq!(guard.check().expect("alert").missing_paths.len(), 10);
+
+        let db = native_engine::StateDb::open(&dir.path().join(".nextsync/state.db")).expect("db");
+        let rows = db.load_all().expect("entries");
+        let folder = rows[0].path.split('/').next().expect("folder").to_string();
+        let mounts = format!(r#"{{"folders":["{folder}"],"told":[]}}"#);
+        db.set_meta("mounts", &mounts).expect("mounts");
+        for instead in [false, true] {
+            if instead {
+                fs::create_dir(dir.path().join(&folder)).expect("mkdir");
+                fs::write(dir.path().join(&folder).join("stranger"), "x").expect("write");
+            }
+            assert!(guard.check().is_none());
+            assert!(guard.record_current());
+            let baseline = guard.manifest.load().expect("manifest").files;
+            assert!(!baseline.iter().any(|file| file.path.ends_with("stranger")));
+            let hidden = baseline.iter().filter(|f| f.path.starts_with(&folder));
+            assert_eq!(hidden.count(), 10);
+        }
+
+        db.set_meta("mounts", r#"{"folders":[],"told":[]}"#)
+            .expect("mounts");
+        assert_eq!(guard.check().expect("alert").missing_paths.len(), 10);
+    }
+
     /// Issue #451: nothing in the folder is the file it was, and the engine
     /// remembers what it stands for.
     #[test]
@@ -1176,7 +1257,7 @@ mod tests {
         let db = native_engine::StateDb::open(&dir.path().join(".nextsync/state.db")).expect("db");
         let entries = db.load_all().expect("entries");
         let rows = entries.iter().map(|row| (row.path.as_str(), row)).collect();
-        let (_, left_out) = scan_tree(dir.path(), &guard.matcher);
+        let left_out = scan_tree(dir.path(), &guard.matcher).left_out;
         let memory = db.held_by_local_name().expect("memory");
         db.hold_by_local_name(&memory.update(&left_out, &rows, |_| true))
             .expect("hold");

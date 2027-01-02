@@ -14,6 +14,7 @@ pub mod engine;
 pub mod http;
 mod idle;
 pub mod local;
+pub mod mounts;
 pub mod reconcile;
 mod rename;
 pub mod transfer;

@@ -392,8 +392,9 @@ fn listed(items: &[String], shown: usize) -> String {
 }
 
 /// The activity-log text naming the folders that could not be listed, what
-/// could not be synchronized on either side because of its name, and how much
-/// the server has no room for (#388, #389, #451, #391).
+/// could not be synchronized on either side because of its name, where a disk
+/// was mounted or removed, and how much the server has no room for (#388, #389,
+/// #451, #506, #391).
 fn not_synced_note(summary: &native_engine::SyncSummary) -> Option<String> {
     let mut notes = Vec::new();
     if !summary.unlisted.is_empty() {
@@ -422,6 +423,13 @@ fn not_synced_note(summary: &native_engine::SyncSummary) -> Option<String> {
             summary.not_synced_local.len(),
             t("not synchronized, rename them without backslashes or unreadable characters"),
             listed(&summary.not_synced_local, 10)
+        ));
+    }
+    if !summary.mounts_changed.is_empty() {
+        notes.push(format!(
+            "({} {})",
+            t("Not synchronized until the disk that was mounted or removed there is back as it was:"),
+            listed(&summary.mounts_changed, 10)
         ));
     }
     if summary.over_quota > 0 {
@@ -549,6 +557,28 @@ mod tests {
         assert!(note.contains("(1 not synchronized, rename"), "{note}");
         assert!(note.contains(": a\\xF1o.txt)"), "{note}");
         assert!(note.contains("(3 not uploaded, the storage"), "{note}");
+    }
+
+    /// Once, and the folder below which nothing was deleted is named.
+    #[test]
+    fn a_folder_whose_disk_is_gone_reaches_the_log_once() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let server = super::webdav::Server::start();
+        server.mkdir("Docs/disk & co");
+        server.write("Docs/disk & co/a.txt", "a");
+        let root = tempfile::tempdir().unwrap();
+        activity_line_of_a_run(&server.url, root.path());
+        let db = native_engine::StateDb::open(&root.path().join(".nextsync/state.db")).unwrap();
+        let mounts = r#"{"folders":["disk & co"],"told":[]}"#;
+        db.set_meta("mounts", mounts).unwrap();
+        drop(db);
+        std::fs::remove_file(root.path().join("disk & co/a.txt")).unwrap();
+
+        let line = activity_line_of_a_run(&server.url, root.path());
+        assert!(line.contains("is back as it was: disk & co)"), "{line}");
+        let line = activity_line_of_a_run(&server.url, root.path());
+        assert!(!line.contains("disk & co"), "{line}");
+        assert!(server.exists("Docs/disk & co/a.txt"));
     }
 
     fn account(provider: crate::nextcloud::provider::Provider, url: &str) -> AccountConfig {

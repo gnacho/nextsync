@@ -3071,6 +3071,10 @@ msgid "not synchronized, the name cannot be used on this system"
 msgstr "non sincronizzati, il nome non può essere usato su questo sistema"
 
 #: src/nextcloud/native_runner.rs
+msgid "Not synchronized until the disk that was mounted or removed there is back as it was:"
+msgstr "Non sincronizzato finché il disco montato o rimosso in quel punto non torna com'era prima:"
+
+#: src/nextcloud/native_runner.rs
 msgid "Some deletions are not applied while these names exist:"
 msgstr "Alcune eliminazioni non vengono applicate finché esistono questi nomi:"
 

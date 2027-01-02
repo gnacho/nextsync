@@ -280,6 +280,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Not Synchronized Yet", "尚未同步"),
     ("Not connected", "未连接"),
     ("Not enough free space on the server.", "服务器上的可用空间不足。"),
+    ("Not synchronized until the disk that was mounted or removed there is back as it was:", "在此处挂载或移除的磁盘恢复原状之前不会同步："),
     ("Not synchronized yet", "尚未同步"),
     ("Not yet synchronized", "尚未同步"),
     ("Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again.", "当前没有进行任何同步。该文件未被更改：请修复或移走它，然后重新打开 NextSync。"),

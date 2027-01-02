@@ -306,6 +306,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Not Synchronized Yet", "まだ同期されていません"),
     ("Not connected", "未接続"),
     ("Not enough free space on the server.", "サーバーの空き容量が不足しています。"),
+    ("Not synchronized until the disk that was mounted or removed there is back as it was:", "そこでマウントまたは取り外されたディスクが元の状態に戻るまで同期されません:"),
     ("Not synchronized yet", "まだ同期されていません"),
     ("Not yet synchronized", "まだ同期されていません"),
     ("Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again.", "同期は行われていません。ファイルは変更されていません。修正するか別の場所に移動してから、NextSync を開き直してください。"),

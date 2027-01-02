@@ -280,6 +280,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Not Synchronized Yet", "Aún no sincronizado"),
     ("Not connected", "Sin conexión"),
     ("Not enough free space on the server.", "No hay suficiente espacio libre en el servidor."),
+    ("Not synchronized until the disk that was mounted or removed there is back as it was:", "Sin sincronizar hasta que el disco que se montó o se quitó ahí vuelva a estar como antes:"),
     ("Not synchronized yet", "Aún no se ha sincronizado"),
     ("Not yet synchronized", "Aún no sincronizado"),
     ("Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again.", "No se está sincronizando nada. El archivo no se ha modificado: corrígelo o muévelo a otro sitio y vuelve a abrir NextSync."),
