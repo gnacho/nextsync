@@ -5,6 +5,7 @@ mod support;
 use native_engine::{
     CancelToken, Engine, EngineConfig, ExitState, NullSink, Provider, SyncSummary,
 };
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use support::Server;
 
@@ -47,8 +48,17 @@ fn full(chunked: bool, chunks: bool) -> (Server, tempfile::TempDir, EngineConfig
     server.write("gone.txt", "gone");
     let root = tempfile::tempdir().unwrap();
     sync(&server, root.path());
-    std::fs::remove_file(root.path().join("gone.txt")).unwrap();
+    // Created before the removal: a new file with the inode of gone.txt may be
+    // its new name, and then the deletion waits for it (#421).
+    let inode = |name| std::fs::metadata(root.path().join(name)).unwrap().ino();
+    let gone = inode("gone.txt");
     std::fs::write(root.path().join("big.bin"), "12345678").unwrap();
+    assert_ne!(
+        inode("big.bin"),
+        gone,
+        "big.bin passes for gone.txt renamed"
+    );
+    std::fs::remove_file(root.path().join("gone.txt")).unwrap();
     server.write("new.txt", "new");
     server.set_room(Some(4), chunks);
     server.take_log();
