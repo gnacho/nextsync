@@ -963,6 +963,16 @@ impl AccountRuntime {
             self.connect_folder_logger(runtime, &activity);
         }
         self.activity = Some(activity);
+        self.connect_push_logger();
+    }
+
+    /// Log when the push channel stops working and when it is back. The client
+    /// and the logger arrive in either order.
+    fn connect_push_logger(&self) {
+        if let (Some(push), Some(activity)) = (&self.push, &self.activity) {
+            let logger = activity.logger.clone();
+            push.set_on_log(move |line| logger.append(line));
+        }
     }
 
     fn connect_folder_logger(&self, runtime: &FolderRuntime, activity: &ActivitySink) {
@@ -1182,6 +1192,7 @@ impl AccountRuntime {
         self.power_watcher = Some(power);
         self.suspend_watcher = Some(suspend);
         self.push = push;
+        self.connect_push_logger();
         self.poll_power();
     }
 

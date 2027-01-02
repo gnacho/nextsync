@@ -2867,9 +2867,6 @@ msgstr "Manter meus arquivos locais e continuar em pausa"
 msgid "Push authentication failed after several attempts."
 msgstr "A autenticação do push falhou após várias tentativas."
 
-msgid "Push authentication failed."
-msgstr "A autenticação do push falhou."
-
 msgid "Push notifications are disabled."
 msgstr "As notificações push estão desativadas."
 
@@ -2984,6 +2981,10 @@ msgstr "Não resta nenhuma pasta remota por sincronizar."
 
 msgid "There are no remote folders."
 msgstr "Não há pastas remotas."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Reconectando em {seconds} segundos"
 
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"

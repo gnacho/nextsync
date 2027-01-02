@@ -2696,9 +2696,6 @@ msgstr "Behåll mina lokala filer och förbli pausad"
 msgid "Push authentication failed after several attempts."
 msgstr "Push-autentiseringen misslyckades efter flera försök."
 
-msgid "Push authentication failed."
-msgstr "Push-autentiseringen misslyckades."
-
 msgid "Push notifications are disabled."
 msgstr "Push-meddelanden är inaktiverade."
 
@@ -2813,6 +2810,10 @@ msgstr "Det finns ingen osynkroniserad fjärrmapp kvar."
 
 msgid "There are no remote folders."
 msgstr "Det finns inga fjärrmappar."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Återansluter om {seconds} sekunder"
 
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"

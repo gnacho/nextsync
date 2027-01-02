@@ -2848,9 +2848,6 @@ msgstr "ローカルファイルを保持して一時停止のままにする"
 msgid "Push authentication failed after several attempts."
 msgstr "複数回の試行後、プッシュ認証に失敗しました。"
 
-msgid "Push authentication failed."
-msgstr "プッシュ認証に失敗しました。"
-
 msgid "Push notifications are disabled."
 msgstr "プッシュ通知は無効です。"
 
@@ -2965,6 +2962,10 @@ msgstr "未同期のリモートフォルダーはありません。"
 
 msgid "There are no remote folders."
 msgstr "リモートフォルダーはありません。"
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "{seconds} 秒後に再接続します"
 
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"

@@ -2696,9 +2696,6 @@ msgstr "Mijn lokale bestanden behouden en gepauzeerd blijven"
 msgid "Push authentication failed after several attempts."
 msgstr "Push-authenticatie is na meerdere pogingen mislukt."
 
-msgid "Push authentication failed."
-msgstr "Push-authenticatie is mislukt."
-
 msgid "Push notifications are disabled."
 msgstr "Pushmeldingen zijn uitgeschakeld."
 
@@ -2813,6 +2810,10 @@ msgstr "Er is geen niet-gesynchroniseerde externe map meer."
 
 msgid "There are no remote folders."
 msgstr "Er zijn geen externe mappen."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Opnieuw verbinden over {seconds} seconden"
 
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"

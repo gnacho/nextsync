@@ -2778,9 +2778,6 @@ msgstr "保留我的本地文件并保持暂停"
 msgid "Push authentication failed after several attempts."
 msgstr "推送身份验证在多次尝试后失败。"
 
-msgid "Push authentication failed."
-msgstr "推送身份验证失败。"
-
 msgid "Push notifications are disabled."
 msgstr "推送通知已禁用。"
 
@@ -2895,6 +2892,10 @@ msgstr "没有未同步的远程文件夹了。"
 
 msgid "There are no remote folders."
 msgstr "没有远程文件夹。"
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "{seconds} 秒后重新连接"
 
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"
