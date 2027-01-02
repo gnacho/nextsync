@@ -2851,6 +2851,12 @@ msgstr "Lösenordsnyckelringen är inte tillgänglig"
 msgid "Password keyring is not available"
 msgstr "Lösenordsnyckelringen går inte att nå"
 
+msgid "Could not read the password keyring: {error}"
+msgstr "Det gick inte att läsa lösenordsnyckelringen: {error}"
+
+msgid "it did not answer in time"
+msgstr "den svarade inte i tid"
+
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is not available"
 msgstr "Synkroniseringen blockerad: lösenordsnyckelringen är inte tillgänglig"

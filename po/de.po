@@ -3135,6 +3135,12 @@ msgstr "Passwortschlüsselbund nicht verfügbar"
 msgid "Password keyring is not available"
 msgstr "Der Passwortschlüsselbund ist nicht verfügbar"
 
+msgid "Could not read the password keyring: {error}"
+msgstr "Der Passwortschlüsselbund konnte nicht gelesen werden: {error}"
+
+msgid "it did not answer in time"
+msgstr "er hat nicht rechtzeitig geantwortet"
+
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is not available"
 msgstr "Synchronisierung blockiert: Passwortschlüsselbund ist nicht verfügbar"

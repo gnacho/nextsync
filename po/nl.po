@@ -2851,6 +2851,12 @@ msgstr "Wachtwoordsleutelring niet beschikbaar"
 msgid "Password keyring is not available"
 msgstr "De wachtwoordsleutelring is niet beschikbaar"
 
+msgid "Could not read the password keyring: {error}"
+msgstr "Kan de wachtwoordsleutelring niet lezen: {error}"
+
+msgid "it did not answer in time"
+msgstr "deze antwoordde niet op tijd"
+
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is not available"
 msgstr "Synchronisatie geblokkeerd: de wachtwoordsleutelring is niet beschikbaar"
