@@ -185,6 +185,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Identifies the synchronized folder and its shortcuts in Files.", "Identyfikuje synchronizowany folder i jego skróty w Plikach."),
     ("Import configuration", "Importuj konfigurację"),
     ("Import configuration…", "Importuj konfigurację…"),
+    ("Importing does not delete any file.", "Import nie usuwa żadnych plików."),
     ("Installed version", "Zainstalowana wersja"),
     ("Interactive Debian upgrades now gracefully stop and restart a running application.", "Interaktywne aktualizacje Debiana zatrzymują teraz łagodnie i ponownie uruchamiają działającą aplikację."),
     ("Invalid HTTP proxy URL", "Nieprawidłowy adres URL serwera proxy HTTP"),
@@ -480,6 +481,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The update notice now remains above the main window when the application is opened from its launcher.", "Powiadomienie o aktualizacji pozostaje teraz nad oknem głównym, gdy aplikacja jest otwierana z jej menu."),
     ("The update window now shows a short summary and an expandable full changelog.", "Okno aktualizacji wyświetla teraz krótkie podsumowanie i rozwijany pełny dziennik zmian."),
     ("The version information could not be obtained. Check your connection and try again later.", "Nie udało się uzyskać informacji o wersji. Sprawdź połączenie i spróbuj ponownie później."),
+    ("These accounts will be removed: {accounts}", "Te konta zostaną usunięte: {accounts}"),
     ("These deletions will be propagated to the server when it synchronizes.", "Te usunięcia zostaną wypropagowane na serwer podczas synchronizacji."),
     ("Third-party projects and licenses", "Projekty i licencje stron trzecich"),
     ("This file is not a NextSync configuration.", "Ten plik nie jest konfiguracją NextSync."),
@@ -593,6 +595,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "{count} zsynchronizowany plik"),
     ("{count} synchronized files", "{count} zsynchronizowanych plików"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} i {other} to ten sam folder lokalny lub jeden zawiera drugi. Wybierz oddzielne foldery."),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} i {other} to ten sam folder lokalny lub jeden zawiera drugi. Popraw plik tak, aby były to oddzielne foldery, i zaimportuj go ponownie."),
     ("{size} local", "{size} lokalnie"),
     ("{used} used", "Wykorzystano {used}"),
 ];

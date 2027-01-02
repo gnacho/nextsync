@@ -204,6 +204,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Identifies the synchronized folder and its shortcuts in Files.", "ファイル内で同期フォルダーとそのショートカットを識別できるようにします。"),
     ("Import configuration", "設定をインポート"),
     ("Import configuration…", "設定をインポート…"),
+    ("Importing does not delete any file.", "インポートしてもファイルは削除されません。"),
     ("Initial development release with browser login, nextcloudcmd synchronization, inotify, timers, notify_push, exclusions, logs, and GNOME integration.", "ブラウザーログイン、nextcloudcmd 同期、inotify、タイマー、notify_push、除外、ログ、GNOME 統合を備えた初期開発リリース。"),
     ("Installed version", "インストール済みバージョン"),
     ("Interactive Debian upgrades now gracefully stop and restart a running application.", "対話的な Debian アップグレード時に、実行中のアプリケーションを正常に停止・再起動するようになりました。"),
@@ -518,6 +519,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The update notice now remains above the main window when the application is opened from its launcher.", "ランチャーからアプリケーションを開いたとき、更新通知がメインウィンドウの上に留まるようになりました。"),
     ("The update window now shows a short summary and an expandable full changelog.", "更新ウィンドウに短い概要と展開可能な完全な変更履歴が表示されるようになりました。"),
     ("The version information could not be obtained. Check your connection and try again later.", "バージョン情報を取得できませんでした。接続を確認して、後でもう一度お試しください。"),
+    ("These accounts will be removed: {accounts}", "次のアカウントは削除されます: {accounts}"),
     ("These deletions will be propagated to the server when it synchronizes.", "これらの削除は次回の同期時にサーバーへ反映されます。"),
     ("Thin-wrapper redesign: the bootstrap staging, safety baseline, run markers, and deletion guard are removed. nextcloudcmd now owns synchronization, conflict resolution, and safety.", "薄いラッパーへの再設計: ブートストラップのステージング、安全ベースライン、実行マーカー、削除ガードを廃止しました。同期、競合解決、安全性は nextcloudcmd が担うようになりました。"),
     ("Third-party projects and licenses", "サードパーティーのプロジェクトとライセンス"),
@@ -640,6 +642,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "同期済みファイル {count} 件"),
     ("{count} synchronized files", "同期済みファイル {count} 件"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} と {other} は同じローカルフォルダーか、一方がもう一方を含んでいます。別々のフォルダーを選択してください。"),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} と {other} は同じローカルフォルダーか、一方がもう一方を含んでいます。別々のフォルダーになるようにファイルを編集してから、もう一度インポートしてください。"),
     ("{size} local", "ローカル {size}"),
     ("{used} used", "{used} 使用"),
 ];
