@@ -8,12 +8,10 @@ use crate::core::scheduler::{DeleteApproval, SyncOutcome, SyncResult, SyncRunner
 use crate::nextcloud::credentials::{CredentialLookup, CredentialSource, KeyringCredentialSource};
 use crate::nextcloud::sync_progress::SyncProgress;
 use crate::storage::config::{
-    AccountConfig, ConfigStore, DeleteGuardConfig, FolderConfig, NetworkConfig,
+    expanduser, AccountConfig, ConfigStore, DeleteGuardConfig, FolderConfig, NetworkConfig,
 };
 use crate::util::i18n::t;
-use native_engine::{
-    CancelToken, Engine, EngineConfig, ExitState, Progress, ProgressSink, Provider,
-};
+use native_engine::{CancelToken, Engine, EngineConfig, ExitState, Progress, ProgressSink};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -129,12 +127,24 @@ impl NativeEngineRunner {
         self
     }
 
+    /// The journals of the other folders of the account, as it is saved now.
+    fn sibling_journals(&self) -> Vec<std::path::PathBuf> {
+        let saved = self.config_store.as_ref().and_then(|s| s.load().ok());
+        let accounts = saved.map(|config| config.accounts).unwrap_or_default();
+        accounts
+            .iter()
+            .find(|account| account.id == self.account.id)
+            .unwrap_or(&self.account)
+            .folders
+            .iter()
+            .filter(|folder| folder.id != self.folder.id)
+            .map(|folder| native_engine::journal_path(&expanduser(&folder.local_root)))
+            .collect()
+    }
+
     fn config(&self, password: &str) -> EngineConfig {
         let mut cfg = EngineConfig::new(
-            match self.account.provider {
-                crate::nextcloud::provider::Provider::OpenCloud => Provider::OpenCloud,
-                crate::nextcloud::provider::Provider::Nextcloud => Provider::Nextcloud,
-            },
+            self.account.provider.into(),
             self.account.server_url.clone(),
             self.account.login_name.clone(),
             password,
@@ -142,6 +152,7 @@ impl NativeEngineRunner {
             self.folder.remote_path.clone(),
         );
         cfg.space_id = self.folder.space_id.clone();
+        cfg.sibling_journals = self.sibling_journals();
         cfg.trust_invalid_certificates =
             self.account.trust_invalid_certificates || self.network.trust_invalid_certificates;
         cfg.proxy = self
@@ -333,7 +344,8 @@ impl SyncRunner for NativeEngineRunner {
                     (SyncOutcome::Failed, Some(format!("{e:?}")))
                 }
             };
-            if outcome == SyncOutcome::AuthFailed {
+            // Read again next time, in case the keyring has the right one.
+            if matches!(outcome, SyncOutcome::AuthFailed | SyncOutcome::AnotherUser) {
                 source.invalidate(&account_id);
             }
             on_finished(SyncResult {
@@ -447,6 +459,7 @@ fn classify_error(error: &native_engine::Error) -> (SyncOutcome, Option<String>)
         // The engine's deletion guard stopped the run: the app raises the same
         // review it would for a mass local deletion (issue #418).
         native_engine::Error::Safety(_) => (SyncOutcome::DeleteGuardBlocked, None),
+        native_engine::Error::AnotherUser => (SyncOutcome::AnotherUser, None),
         other => (SyncOutcome::Failed, Some(other.to_string())),
     }
 }
@@ -1016,6 +1029,79 @@ mod tests {
         assert_eq!(forgotten, ["acc-test"]);
     }
 
+    /// Issue #396: so is the one that signs in as another user, as the keyring
+    /// may have that of the right one by now.
+    #[test]
+    fn the_password_of_another_user_is_forgotten() {
+        let server = super::webdav::Server::start_for("ana");
+        server.mkdir("Docs");
+        server.write("Docs/a.txt", "ana");
+        let root = tempfile::tempdir().unwrap();
+        let run = || {
+            let answer = CredentialLookup::Found("secret".into());
+            counted_run(&server.url, root.path(), answer)
+        };
+        let (outcome, _, forgotten) = run();
+        assert_eq!((outcome, forgotten.len()), (SyncOutcome::Success, 0));
+        server.set_user("eve");
+        let (outcome, _, forgotten) = run();
+        assert_eq!(outcome, SyncOutcome::AnotherUser);
+        assert_eq!(forgotten, ["acc-test"]);
+        assert!(root.path().join("a.txt").exists());
+    }
+
+    /// Issue #396: a folder whose journal does not say its user is not given
+    /// to another one than its siblings, also one added after the start.
+    #[test]
+    fn a_folder_without_a_user_listens_to_the_rest_of_the_account() {
+        let server = super::webdav::Server::start_for("ana");
+        server.mkdir("Docs");
+        server.write("Docs/a.txt", "ana");
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let mut account = account(crate::nextcloud::provider::Provider::Nextcloud, &server.url);
+        account.custom_proxy = None;
+        account.id = crate::storage::config::account_id(&server.url, &account.login_name);
+        let [old, late] = ["old", "late"].map(|name| {
+            let root = dir.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            let mut folder = folder(root.to_str().unwrap());
+            folder.id = name.into();
+            folder
+        });
+        let secret = || CredentialLookup::Found("secret".into());
+        for folder in [&old, &late] {
+            assert_eq!(
+                pass(&store, &account, folder, secret()),
+                SyncOutcome::Success
+            );
+        }
+        let journal = native_engine::journal_path(std::path::Path::new(&late.local_root));
+        rusqlite::Connection::open(journal)
+            .unwrap()
+            .execute("DELETE FROM meta WHERE key = 'user_id'", [])
+            .unwrap();
+        let mut saved = account.clone();
+        saved.folders = vec![old, late.clone()];
+        let config = crate::storage::config::Config {
+            accounts: vec![saved],
+            ..Default::default()
+        };
+        store.save(&config).unwrap();
+        server.remove("Docs");
+        server.mkdir("Docs");
+        server.write("Docs/b.txt", "eve");
+        server.set_user("eve");
+
+        assert_eq!(
+            pass(&store, &account, &late, secret()),
+            SyncOutcome::AnotherUser
+        );
+        assert!(std::path::Path::new(&late.local_root)
+            .join("a.txt")
+            .exists());
+    }
+
     /// One pass of the pair, as the scheduler starts it.
     fn pass(
         store: &ConfigStore,
@@ -1313,6 +1399,10 @@ mod tests {
 
         // A safety abort (the deletion guard) raises a deletion review instead
         // of a bare failure (issue #418).
+        assert_eq!(
+            classify_error(&native_engine::Error::AnotherUser),
+            (SyncOutcome::AnotherUser, None)
+        );
         let (outcome, error) = classify_error(&native_engine::Error::Safety("mass delete".into()));
         assert_eq!(outcome, SyncOutcome::DeleteGuardBlocked);
         assert_eq!(error, None);

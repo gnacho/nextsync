@@ -36,6 +36,7 @@ pub fn folder_emblem_for(state: AppState) -> Option<&'static str> {
         | AppState::AuthRequired
         | AppState::KeyringLocked
         | AppState::KeyringUnavailable
+        | AppState::AnotherUser
         | AppState::DeleteReview => Some("emblem-error"),
     }
 }

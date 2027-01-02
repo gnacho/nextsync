@@ -50,7 +50,7 @@ fn full(chunked: bool, chunks: bool) -> (Server, tempfile::TempDir, EngineConfig
     std::fs::remove_file(root.path().join("gone.txt")).unwrap();
     std::fs::write(root.path().join("big.bin"), "12345678").unwrap();
     server.write("new.txt", "new");
-    server.set_space(Some(4), chunks);
+    server.set_room(Some(4), chunks);
     server.take_log();
     let mut cfg = config(&server, root.path());
     cfg.max_retries = 1;
@@ -83,7 +83,7 @@ fn a_full_quota_is_asked_once_per_run_and_stops_nothing_else() {
             assert_eq!(run(cfg.clone()).errors, 1);
             assert_eq!(count(&server.take_log(), method), 1, "{method}");
         }
-        server.set_space(None, false);
+        server.set_room(None, false);
         let summary = run(cfg);
         assert_eq!((summary.exit, summary.uploaded), (ExitState::Success, 1));
         assert_eq!(server.read("big.bin").as_deref(), Some("12345678"));
@@ -106,7 +106,7 @@ fn a_full_folder_is_not_asked_for_every_file() {
     // These are another matter: smaller, and a shorter version of a file.
     std::fs::write(root.join("z.txt"), "123").unwrap();
     std::fs::write(root.join("old.txt"), "12345678").unwrap();
-    server.set_space(Some(4), false);
+    server.set_room(Some(4), false);
     server.take_log();
     let summary = sync(&server, root);
     assert_eq!((summary.errors, summary.uploaded), (31, 1));
@@ -125,13 +125,13 @@ fn a_rename_that_does_not_fit_keeps_the_old_name_there() {
     let root = root.path();
     sync(&server, root);
     server.fail("MOVE", "old.txt", 507, usize::MAX);
-    server.set_space(Some(4), false);
+    server.set_room(Some(4), false);
     std::fs::rename(root.join("old.txt"), root.join("new.txt")).unwrap();
     for _ in 0..5 {
         sync(&server, root);
         assert!(server.exists("old.txt"));
     }
-    server.set_space(None, false);
+    server.set_room(None, false);
     sync(&server, root);
     assert!(server.exists("new.txt") && !server.exists("old.txt"));
     assert_settled(&server, root);

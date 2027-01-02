@@ -128,6 +128,9 @@ pub struct EngineConfig {
     pub multipart_streams: u32,
     /// Journal location. Defaults to `<local_root>/.nextsync/state.db`.
     pub db_path: Option<PathBuf>,
+    /// Journals of the other folders of the account. They say whose files these
+    /// are while the one of this folder does not (#396).
+    pub sibling_journals: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for EngineConfig {
@@ -157,6 +160,7 @@ impl std::fmt::Debug for EngineConfig {
             .field("multipart_threshold", &self.multipart_threshold)
             .field("multipart_streams", &self.multipart_streams)
             .field("db_path", &self.db_path)
+            .field("sibling_journals", &self.sibling_journals)
             .finish()
     }
 }
@@ -191,6 +195,7 @@ impl EngineConfig {
             multipart_threshold: 64 * 1024 * 1024,
             multipart_streams: default_multipart_streams(),
             db_path: None,
+            sibling_journals: Vec::new(),
         }
     }
 
@@ -301,6 +306,9 @@ pub enum Error {
     Db(rusqlite::Error),
     /// The journal is damaged and cannot be rebuilt (#467).
     Journal(String),
+    /// The server gives the login to another user than the one the journal was
+    /// made with. Nothing was listed or changed (#396).
+    AnotherUser,
     Xml(String),
     /// The server answered with something that cannot be trusted.
     Response(String),
@@ -357,6 +365,10 @@ impl std::fmt::Display for Error {
             Error::LocalChanged(m) => write!(f, "changed locally during the run: {m}"),
             Error::Db(e) => write!(f, "database error: {e}"),
             Error::Journal(m) => write!(f, "{m}"),
+            Error::AnotherUser => write!(
+                f,
+                "this user name now belongs to another user of the server, nothing was changed"
+            ),
             Error::Xml(m) => write!(f, "invalid xml: {m}"),
             Error::Response(m) => write!(f, "bad server response: {m}"),
             Error::Cancelled => write!(f, "cancelled"),

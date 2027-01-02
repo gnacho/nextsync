@@ -529,6 +529,49 @@ fn a_saved_file_moved_over_another_bad_name_stays_on_the_server() {
     assert_eq!(work(&server), ["DELETE old.txt"]);
 }
 
+/// It had the same tables, no inode for the folders it made, and nothing about
+/// bad names.
+#[test]
+fn a_journal_of_the_version_before_is_used_without_syncing_again() {
+    let (server, root) = synced(&["docs/a.txt", "old.txt", "keep.txt"]);
+    let root = root.path();
+    sync(&server, root);
+    server.take_log();
+    sync(&server, root);
+    let quiet = server.take_log();
+    let meta = |db: &rusqlite::Connection| -> Vec<(String, String)> {
+        let query = "SELECT key, value FROM meta WHERE key NOT IN
+                     ('held_by_local_name', 'unsynced_local', 'last_sync') ORDER BY key";
+        let mut rows = db.prepare(query).unwrap();
+        let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let db = journal(root);
+    db.execute(
+        "DELETE FROM meta WHERE key IN ('held_by_local_name', 'unsynced_local')",
+        [],
+    )
+    .unwrap();
+    db.execute("UPDATE entries SET inode = 0 WHERE is_dir = 1", [])
+        .unwrap();
+    let before = meta(&db);
+    assert!(before.iter().any(|(key, _)| key == "user_id"));
+    drop(db);
+
+    sync(&server, root);
+    assert_eq!(server.take_log(), quiet, "no extra request");
+    assert_eq!(meta(&journal(root)), before);
+    assert!(!root.join(".nextsync/state.db.previous").exists());
+
+    // And it protects from then on.
+    let bad = at(root, BAD[0]);
+    std::fs::rename(root.join("old.txt"), &bad).unwrap();
+    assert_idle(&server, root);
+    save(&bad, "saved");
+    assert_idle(&server, root);
+    assert!(server.exists("old.txt"));
+}
+
 /// A rebuilt journal keeps what was remembered. If that is what was lost, no
 /// deletion can be told from a bad name until those are gone.
 #[test]

@@ -3099,8 +3099,20 @@ msgid "To use another user name, add it as a new account."
 msgstr "Per usare un altro nome utente, aggiungilo come nuovo account."
 
 #: src/ui/settings.rs
-msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
-msgstr "Questo nome utente ora appartiene a un'altra persona. Non è stato salvato nulla. Rimuovi l'account e aggiungilo di nuovo."
+msgid "This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person."
+msgstr "Questo nome utente ora appartiene a un altro utente del server. Non è stato salvato nulla. Accedi di nuovo come l'utente precedente, oppure rimuovi l'account e aggiungilo di nuovo, con un'altra cartella locale se si tratta di un'altra persona."
+
+#: src/core/scheduler.rs
+msgid "This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."
+msgstr "Questo nome utente ora appartiene a un altro utente del server. Non è stato sincronizzato nulla. Accedi di nuovo come l'utente precedente, oppure rimuovi l'account e aggiungilo di nuovo, con un'altra cartella locale se si tratta di un'altra persona."
+
+#: src/ui/folder_status.rs
+msgid "User name belongs to another user"
+msgstr "Il nome utente appartiene a un altro utente"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: the user name belongs to another user"
+msgstr "Sincronizzazione bloccata: il nome utente appartiene a un altro utente"
 
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, rename them without backslashes or unreadable characters"
