@@ -521,14 +521,26 @@ struct Outcome<'a> {
 /// none, and it is never stored.
 const UNKNOWN_ETAG: &str = "(unknown)";
 
-fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+/// Whether the server has in `url`, at the version `etag`, what `local` holds.
+/// It reads up to the first difference and writes nothing.
+fn same_on_server(
+    http: &HttpClient,
+    url: &str,
+    etag: &str,
+    local: &Path,
+    cancel: &CancelToken,
+) -> Result<bool> {
     use std::io::{BufRead, BufReader};
-    let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
-    if a.metadata()?.len() != b.metadata()?.len() {
+    let fetched = http.get_reader_from(url, 0)?;
+    if fetched.is_other_version(Some(etag)) {
         return Ok(false);
     }
-    let (mut a, mut b) = (BufReader::new(a), BufReader::new(b));
+    let mut a = BufReader::new(std::fs::File::open(local)?);
+    let mut b = BufReader::with_capacity(64 * 1024, fetched.reader);
     loop {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let (left, right) = (a.fill_buf()?, b.fill_buf()?);
         let n = left.len().min(right.len());
         if left[..n] != right[..n] {
@@ -608,8 +620,22 @@ impl Engine {
         // can be skipped. Both Nextcloud and OpenCloud bump the root ETag when
         // any descendant changes, so this still sees nested edits.
         let root_etag = self.root_etag(&http, &endpoints)?;
-        let reusable =
-            !db_entries.is_empty() && root_etag.is_some() && db.get_meta("root_etag")? == root_etag;
+        // The server may pass an upload on to the folders above it only later,
+        // or not at all if it takes the file back: look at each one (#383).
+        let started = db.started_uploads()?;
+        let mut unsure: HashSet<String> = HashSet::new();
+        for sent in &started {
+            let mut dir = parent_dir(&sent.rel);
+            while !dir.is_empty() {
+                let above = parent_dir(&dir);
+                unsure.insert(dir);
+                dir = above;
+            }
+        }
+        let reusable = started.is_empty()
+            && !db_entries.is_empty()
+            && root_etag.is_some()
+            && db.get_meta("root_etag")? == root_etag;
         let (remote, complete, unlisted) = if reusable {
             log::info!("root etag unchanged, reusing the journal instead of walking the tree");
             let entries = db_entries
@@ -622,11 +648,12 @@ impl Engine {
                     fileid: e.fileid.clone(),
                     mtime: Some(e.mtime),
                     checksum: None,
+                    processing: false,
                 })
                 .collect();
             (entries, true, Vec::new())
         } else {
-            self.discover_remote(&http, &endpoints, &db_entries, sink, cancel)?
+            self.discover_remote(&http, &endpoints, &db_entries, &unsure, sink, cancel)?
         };
         // Drop everything the engine is configured to ignore before planning.
         // The local scan already skips these, so keeping them in the remote set
@@ -636,6 +663,7 @@ impl Engine {
             .filter(|entry| !crate::local::ignored(&entry.path, entry.is_dir, &self.cfg))
             .collect();
         let local = scan_local(&self.cfg.local_root, &self.cfg)?;
+        self.settle_started_uploads(&db, started, &mut db_entries, &local, &remote, complete)?;
         let plan = reconcile(&local, &remote, &db_entries, complete, conflict_policy);
         let loc: BTreeMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
         let rem: BTreeMap<&str, &RemoteEntry> =
@@ -701,6 +729,21 @@ impl Engine {
             .into_iter()
             .filter(|a| !matches!(a, Action::DeleteRemote { rel } if waiting.contains(rel)))
             .collect();
+        // OpenCloud gives no content while it processes a file, so what needs
+        // it is left for a later run. It is no error, and asking for that run
+        // at once would repeat it for as long as the processing lasts (#383).
+        let planned = plan.len();
+        let plan: Vec<Action> = plan
+            .into_iter()
+            .filter(|a| {
+                !(matches!(a, Action::Download { .. } | Action::Conflict { .. })
+                    && rem.get(a.rel()).is_some_and(|r| r.processing))
+            })
+            .collect();
+        let in_processing = planned - plan.len();
+        if in_processing > 0 {
+            eprintln!("{in_processing} files left for later, the server is still processing them");
+        }
 
         let total_actions = plan.iter().filter(|a| a.is_write()).count();
         self.guard_deletes(&plan, &local, &remote, &db_entries, &db)?;
@@ -949,11 +992,20 @@ impl Engine {
             let done = std::sync::atomic::AtomicU32::new(0);
             let failures = std::sync::Mutex::new(Vec::<String>::new());
             let dirs = std::sync::Mutex::new(BTreeSet::<String>::new());
-            let ok_paths = std::sync::Mutex::new(Vec::<(String, Option<String>)>::new());
             let failed_paths = std::sync::Mutex::new(Vec::<(String, String, String)>::new());
+            let files: Vec<&LocalEntry> = upload_jobs
+                .iter()
+                .filter_map(|action| loc.get(action.rel()).copied())
+                .collect();
+            db.start_uploads(&files)?;
+            let (finished, arrivals) = std::sync::mpsc::channel::<(String, Option<String>)>();
+            let mut journaled = Ok(());
             std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    scope.spawn(|| loop {
+                let (http, endpoints, loc, rem) = (&http, &endpoints, &loc, &rem);
+                let (upload_jobs, next, done) = (&upload_jobs, &next, &done);
+                let (failures, dirs, failed_paths) = (&failures, &dirs, &failed_paths);
+                for finished in vec![finished; workers] {
+                    scope.spawn(move || loop {
                         if cancel.is_cancelled() {
                             break;
                         }
@@ -961,12 +1013,10 @@ impl Engine {
                         let Some(action) = upload_jobs.get(index) else {
                             break;
                         };
-                        match self.run_upload(&http, &endpoints, action, &loc, &rem, sink, cancel) {
+                        match self.run_upload(http, endpoints, action, loc, rem, sink, cancel) {
                             Ok((dir, etag)) => {
                                 done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                                if let Ok(mut paths) = ok_paths.lock() {
-                                    paths.push((action.rel().to_string(), etag));
-                                }
+                                let _ = finished.send((action.rel().to_string(), etag));
                                 if let Ok(mut dirs) = dirs.lock() {
                                     dirs.insert(dir);
                                 }
@@ -983,7 +1033,7 @@ impl Engine {
                                 if let Ok(mut paths) = failed_paths.lock() {
                                     paths.push((
                                         action.rel().to_string(),
-                                        failure_signature(&e, action, &loc, &rem),
+                                        failure_signature(&e, action, loc, rem),
                                         e.to_string(),
                                     ));
                                 }
@@ -994,14 +1044,18 @@ impl Engine {
                         }
                     });
                 }
-            });
-            summary.uploaded += done.load(std::sync::atomic::Ordering::SeqCst);
-            if let Ok(paths) = ok_paths.into_inner() {
-                for (path, etag) in paths {
+                // Written down one by one: whatever ends the run, the next one
+                // must not take them for changes of someone else (#382).
+                for (path, etag) in arrivals {
+                    if journaled.is_ok() {
+                        journaled = self.journal_upload(&db, &path, etag.as_deref(), loc, rem);
+                    }
                     let _ = db.clear_failure(&path);
                     uploaded.insert(path, etag);
                 }
-            }
+            });
+            journaled?;
+            summary.uploaded += done.load(std::sync::atomic::Ordering::SeqCst);
             if let Ok(entries) = failed_paths.into_inner() {
                 for (path, signature, error) in entries {
                     if !signature.is_empty() {
@@ -1018,13 +1072,6 @@ impl Engine {
                     .iter()
                     .find_map(|f| f.strip_prefix("auth:").map(str::to_string))
                 {
-                    // The settle below never runs: record the uploads that
-                    // already finished, or the next run reads them as files
-                    // that never reached the server and plans them as
-                    // conflicts (#415).
-                    for (path, etag) in &uploaded {
-                        let _ = self.journal_upload(&db, path, etag.as_deref(), &loc, &rem);
-                    }
                     return Err(Error::Auth(message));
                 }
             }
@@ -1119,13 +1166,7 @@ impl Engine {
                             left_remote = true;
                         }
                     }
-                    Err(e @ (Error::Auth(_) | Error::Cancelled)) => {
-                        // As above: the uploads are not journaled yet (#415).
-                        for (path, etag) in &uploaded {
-                            let _ = self.journal_upload(&db, path, etag.as_deref(), &loc, &rem);
-                        }
-                        return Err(e);
-                    }
+                    Err(e @ (Error::Auth(_) | Error::Cancelled)) => return Err(e),
                     Err(e) => {
                         eprintln!("{rel} failed: {e}");
                         summary.errors += 1;
@@ -1173,7 +1214,8 @@ impl Engine {
             ExitState::Success
         };
         db.set_meta("last_sync", &crate::http::now_epoch().to_string())?;
-        let reconciled = complete && summary.errors == 0 && !summary.another_sync_needed;
+        let reconciled =
+            complete && summary.errors == 0 && !summary.another_sync_needed && in_processing == 0;
         summary.journal_rebuilt = db.take_rebuilt(reconciled)?;
         let _ = total_actions;
         Ok(summary)
@@ -1459,8 +1501,20 @@ impl Engine {
                 Ok(())
             }
             Action::Conflict { rel } => {
-                progress("conflict", rel);
                 let path = self.local_path(rel);
+                // The dates may differ and the content not: an upload of this
+                // computer that was never written down, or a lost row (#382,
+                // #467). Nothing is set aside before knowing.
+                if let (Some(l), Some(r)) = (loc.get(rel.as_str()), rem.get(rel.as_str())) {
+                    if !l.is_dir
+                        && !r.is_dir
+                        && l.size == r.size
+                        && same_on_server(http, &self.url(ep, rel), &r.etag, &path, cancel)?
+                    {
+                        return self.record(db, action, loc, rem);
+                    }
+                }
+                progress("conflict", rel);
                 let remote_is_dir = rem.get(rel.as_str()).map(|r| r.is_dir).unwrap_or(false);
                 // A conflict on a directory is a planner artefact (a type
                 // change or a stale journal), never user content. Renaming it
@@ -1518,20 +1572,12 @@ impl Engine {
                     None,
                     set_aside.as_deref(),
                 )?;
+                *conflicts += 1;
                 if let Some(entry) = rem.get(rel.as_str()) {
                     self.record_download(db, entry, &meta)?;
                 }
-                // Without its row, a file whose dates differ looks like a
-                // conflict even if both sides are equal (#467).
-                match set_aside {
-                    Some(copy) if db.recovering()? && same_content(&copy, &dest)? => {
-                        std::fs::remove_file(copy)?;
-                    }
-                    Some(copy) => {
-                        *conflicts += 1;
-                        tell_apart(&copy, meta.size, meta.mtime)?;
-                    }
-                    None => *conflicts += 1,
+                if let Some(copy) = set_aside {
+                    tell_apart(&copy, meta.size, meta.mtime)?;
                 }
                 Ok(())
             }
@@ -1872,10 +1918,10 @@ impl Engine {
         })
     }
 
-    /// Journal a file this run uploaded, with the ETag the upload returned.
-    /// The full settle re-lists the server to trust that ETag, but a run that
-    /// ends with a rejection half way cannot re-list; recording the finished
-    /// uploads here stops the next run re-planning them as conflicts (#415).
+    /// Journal a file this run uploaded, with the ETag the upload returned. A
+    /// run that ends half way never gets to `settle_directories`, and the next
+    /// one would plan its uploads as conflicts (#382, #415). Without an ETag
+    /// the file stays among the started uploads, which say the same.
     fn journal_upload(
         &self,
         db: &StateDb,
@@ -1884,7 +1930,7 @@ impl Engine {
         loc: &BTreeMap<&str, &LocalEntry>,
         rem: &BTreeMap<&str, &RemoteEntry>,
     ) -> Result<()> {
-        let Some(l) = loc.get(rel) else {
+        let (Some(l), Some(etag)) = (loc.get(rel), etag) else {
             return Ok(());
         };
         db.upsert(&DbEntry {
@@ -1892,10 +1938,89 @@ impl Engine {
             is_dir: false,
             size: l.size,
             mtime: l.mtime,
-            etag: etag.unwrap_or_default().to_string(),
+            etag: etag.to_string(),
             fileid: rem.get(rel).and_then(|r| r.fileid.clone()),
             inode: l.inode,
         })
+    }
+
+    /// Find out what became of the uploads no run has confirmed yet.
+    ///
+    /// If the run ended before writing one down, the server has it when it
+    /// lists the size and the date that were sent. A file that is gone here is
+    /// left out: with its row, it would be deleted on the server (#382).
+    ///
+    /// OpenCloud can also refuse a file after processing it, and then it
+    /// deletes it or puts the version before it back. That is nobody's change:
+    /// without its row, the file here is not replaced or deleted for it (#383).
+    fn settle_started_uploads(
+        &self,
+        db: &StateDb,
+        started: Vec<LocalEntry>,
+        entries: &mut Vec<DbEntry>,
+        local: &[LocalEntry],
+        remote: &[RemoteEntry],
+        complete: bool,
+    ) -> Result<()> {
+        if started.is_empty() {
+            return Ok(());
+        }
+        let here: HashSet<&str> = local
+            .iter()
+            .filter(|l| !l.is_dir)
+            .map(|l| l.rel.as_str())
+            .collect();
+        let remote: BTreeMap<&str, &RemoteEntry> =
+            remote.iter().map(|r| (r.path.as_str(), r)).collect();
+        let mut rows: BTreeMap<String, DbEntry> =
+            entries.drain(..).map(|e| (e.path.clone(), e)).collect();
+        for sent in started {
+            let listed = remote.get(sent.rel.as_str()).copied();
+            if listed.is_none() && !complete {
+                // What was not listed may still be there.
+                continue;
+            }
+            let row = rows.get(&sent.rel);
+            let recorded = row.is_some_and(|e| e.size == sent.size && e.mtime == sent.mtime);
+            let changed = listed
+                .filter(|r| !r.is_dir && !r.etag.is_empty())
+                .filter(|r| row.is_none_or(|e| e.etag != r.etag));
+            let arrived = changed.filter(|r| {
+                here.contains(sent.rel.as_str())
+                    && r.size == sent.size
+                    && r.mtime == Some(sent.mtime)
+            });
+            let taken_back = recorded
+                && match listed {
+                    None => true,
+                    Some(_) => changed.is_some_and(|r| r.mtime.is_some_and(|m| m < sent.mtime)),
+                };
+            if let Some(r) = arrived {
+                let entry = DbEntry {
+                    path: sent.rel.clone(),
+                    is_dir: false,
+                    size: sent.size,
+                    mtime: sent.mtime,
+                    etag: r.etag.clone(),
+                    fileid: r.fileid.clone(),
+                    inode: sent.inode,
+                };
+                if !self.cfg.dry_run {
+                    db.upsert(&entry)?;
+                }
+                rows.insert(sent.rel.clone(), entry);
+            } else if taken_back {
+                if !self.cfg.dry_run {
+                    db.remove(&sent.rel)?;
+                }
+                rows.remove(&sent.rel);
+            }
+            if !self.cfg.dry_run && !listed.is_some_and(|r| r.processing) {
+                db.finish_upload(&sent.rel)?;
+            }
+        }
+        entries.extend(rows.into_values());
+        Ok(())
     }
 
     /// Decide which directory ETags the next run may trust.
@@ -1999,6 +2124,10 @@ impl Engine {
                     fileid: entry.fileid.clone(),
                     inode: local.inode,
                 })?;
+                // Until it is processed, the server may still take it back.
+                if !entry.processing {
+                    db.finish_upload(&entry.path)?;
+                }
                 journal.insert(entry.path.clone(), (false, etag));
             }
 
@@ -2147,11 +2276,13 @@ impl Engine {
         http: &HttpClient,
         ep: &Endpoints,
         cached: &[DbEntry],
+        unsure: &HashSet<String>,
         sink: &dyn ProgressSink,
         cancel: &CancelToken,
     ) -> Result<(Vec<RemoteEntry>, bool, Vec<String>)> {
         let cached_by_path: BTreeMap<String, &DbEntry> = cached
             .iter()
+            .filter(|entry| !unsure.contains(&entry.path))
             .map(|entry| (entry.path.clone(), entry))
             .collect();
         let workers = std::env::var("NATIVE_DISCOVERY_WORKERS")
@@ -2241,6 +2372,7 @@ impl Engine {
                                 fileid: cached.fileid.clone(),
                                 mtime: Some(cached.mtime),
                                 checksum: None,
+                                processing: false,
                             }),
                     );
                     continue;
@@ -2696,6 +2828,7 @@ mod tests {
                 &http,
                 &endpoints,
                 cached,
+                &HashSet::new(),
                 &crate::NullSink,
                 &CancelToken::new(),
             )

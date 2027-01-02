@@ -1,5 +1,6 @@
 //! Persistent sync journal.
 
+use crate::local::LocalEntry;
 use crate::{Error, Result};
 use rusqlite::{params, Connection, ErrorCode, OpenFlags, Row};
 use std::collections::{btree_map, BTreeMap, BTreeSet, HashMap};
@@ -161,6 +162,12 @@ impl StateDb {
                 attempts INTEGER NOT NULL,
                 last_error TEXT NOT NULL,
                 at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS uploads(
+                path TEXT PRIMARY KEY,
+                size INTEGER NOT NULL,
+                mtime INTEGER NOT NULL,
+                inode INTEGER NOT NULL
             );",
         )?;
         Ok(Self { conn })
@@ -412,6 +419,49 @@ impl StateDb {
                 at = ?4",
             params![path, signature, error, crate::http::now_epoch()],
         )?;
+        Ok(())
+    }
+
+    /// Note what is about to be uploaded, all at once. If the run ends before
+    /// it can write the entries, the next one tells by this which files on the
+    /// server are its own (#382).
+    pub fn start_uploads(&self, files: &[&LocalEntry]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for file in files {
+            tx.prepare_cached(
+                "INSERT OR REPLACE INTO uploads(path, size, mtime, inode) VALUES(?1, ?2, ?3, ?4)",
+            )?
+            .execute(params![
+                file.rel,
+                file.size as i64,
+                file.mtime,
+                file.inode as i64
+            ])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The uploads that were started and have no confirmed entry.
+    pub fn started_uploads(&self) -> Result<Vec<LocalEntry>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, size, mtime, inode FROM uploads")?;
+        let files = stmt.query_map([], |r| {
+            Ok(LocalEntry {
+                rel: r.get(0)?,
+                is_dir: false,
+                size: r.get::<_, i64>(1)? as u64,
+                mtime: r.get(2)?,
+                inode: r.get::<_, i64>(3)? as u64,
+            })
+        })?;
+        Ok(files.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn finish_upload(&self, path: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM uploads WHERE path = ?1", params![path])?;
         Ok(())
     }
 

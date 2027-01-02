@@ -584,8 +584,8 @@ fn resolve_conflict(
     match policy {
         crate::ConflictPolicy::KeepBoth => None,
         crate::ConflictPolicy::KeepNewest => {
-            let local_newer = r.mtime.is_none_or(|rm| l.mtime > rm);
-            Some(if local_newer {
+            // Without its date, nothing says which one is newer (#383).
+            Some(if l.mtime > r.mtime? {
                 Action::Upload { rel: l.rel.clone() }
             } else {
                 Action::Download {
@@ -658,6 +658,7 @@ mod tests {
             checksum: None,
             fileid: fileid.map(str::to_string),
             mtime: Some(100),
+            processing: false,
         }
     }
     fn rdir(rel: &str) -> RemoteEntry {
@@ -669,6 +670,7 @@ mod tests {
             checksum: None,
             fileid: None,
             mtime: None,
+            processing: false,
         }
     }
     fn db(rel: &str, size: u64, mtime: i64, etag: &str, fileid: Option<&str>) -> DbEntry {
@@ -709,6 +711,20 @@ mod tests {
             crate::ConflictPolicy::KeepNewest,
         );
         assert!(matches!(acts[0], Action::Download { .. }));
+    }
+
+    #[test]
+    fn keep_newest_keeps_both_when_the_server_gives_no_date() {
+        let mut r = rem("a", "e2", None);
+        r.mtime = None;
+        let acts = reconcile(
+            &[loc("a", 10, 200, 1)],
+            &[r],
+            &[db("a", 10, 100, "e1", None)],
+            true,
+            crate::ConflictPolicy::KeepNewest,
+        );
+        assert_eq!(acts, vec![Action::Conflict { rel: "a".into() }]);
     }
 
     #[test]

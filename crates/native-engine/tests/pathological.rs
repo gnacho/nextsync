@@ -46,6 +46,7 @@ fn remote(rel: &str, is_dir: bool, size: u64, etag: &str) -> RemoteEntry {
         fileid: None,
         mtime: Some(0),
         checksum: None,
+        processing: false,
     }
 }
 
