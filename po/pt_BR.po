@@ -2867,9 +2867,6 @@ msgstr "Manter meus arquivos locais e continuar em pausa"
 msgid "Push authentication failed after several attempts."
 msgstr "A autenticação do push falhou após várias tentativas."
 
-msgid "Push authentication failed."
-msgstr "A autenticação do push falhou."
-
 msgid "Push notifications are disabled."
 msgstr "As notificações push estão desativadas."
 
@@ -2963,6 +2960,10 @@ msgstr "Não foi possível carregar a configuração"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nada está sendo sincronizado. O arquivo não foi alterado: corrija-o ou mova-o e abra o NextSync novamente."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Reconectando em {seconds} segundos"
 
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"

@@ -2696,9 +2696,6 @@ msgstr "Ponechat mé místní soubory a zůstat pozastaveno"
 msgid "Push authentication failed after several attempts."
 msgstr "Ověření push se po několika pokusech nezdařilo."
 
-msgid "Push authentication failed."
-msgstr "Ověření push se nezdařilo."
-
 msgid "Push notifications are disabled."
 msgstr "Push oznámení jsou vypnuta."
 
@@ -2792,6 +2789,10 @@ msgstr "Konfiguraci se nepodařilo načíst"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nic se nesynchronizuje. Soubor nebyl změněn: opravte ho nebo přesuňte a znovu otevřete NextSync."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Opětovné připojení za {seconds} s"
 
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"
