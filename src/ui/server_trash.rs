@@ -2,8 +2,8 @@
 //!
 //! The deletion review can offer a real restore from the Nextcloud
 //! trashbin: the trash items are listed (name, original location and
-//! deletion date) and a Restore All issues the WebDAV `MOVE`s that put
-//! everything back where it came from. OpenCloud has no documented
+//! deletion date) and a Restore All issues the WebDAV `MOVE`s that put back
+//! what came from the folders synced on this computer. OpenCloud has no documented
 //! trashbin endpoint, so the entry point stays hidden for those accounts.
 
 use std::collections::HashSet;
@@ -12,7 +12,7 @@ use libadwaita::prelude::*;
 
 use crate::nextcloud::api::{ApiError, NextcloudApi, TrashItem};
 use crate::nextcloud::credentials::CredentialsStore;
-use crate::storage::config::AccountConfig;
+use crate::storage::config::{AccountConfig, FolderConfig};
 use crate::util::i18n::{plural, t};
 
 /// Cap of trash rows rendered in the dialog; bigger trashbins show a
@@ -36,6 +36,43 @@ struct RestoreRun {
     not_restored: usize,
     /// Why the trash could not be listed afterwards.
     unverified: Option<ApiError>,
+}
+
+/// Where a trash item was deleted from, as far as this computer cares.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrashScope {
+    /// Inside a folder synced here: the only items Restore All brings back.
+    Synced,
+    Outside,
+    /// The server gave no original location, or not a usable path.
+    Unknown,
+}
+
+/// Compare the original location with the remote path of every folder of the
+/// account, segment by segment and literally (no decoding, case matters). The
+/// synced folder itself counts only as a folder; one of its parents does not.
+fn trash_scope(item: &TrashItem, folders: &[FolderConfig]) -> TrashScope {
+    let Some(location) = item.original_location.as_deref() else {
+        return TrashScope::Unknown;
+    };
+    let path: Vec<&str> = location.trim_matches('/').split('/').collect();
+    if path.iter().any(|part| matches!(*part, "" | "." | "..")) {
+        return TrashScope::Unknown;
+    }
+    let synced = folders.iter().any(|folder| {
+        let mut rest = path.iter();
+        folder
+            .remote_path
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .all(|part| rest.next() == Some(&part))
+            && (rest.next().is_some() || item.is_collection)
+    });
+    if synced {
+        TrashScope::Synced
+    } else {
+        TrashScope::Outside
+    }
 }
 
 /// Title of one trash row: the original location when known, else the name.
@@ -79,7 +116,8 @@ pub fn remaining_line(total: usize, shown: usize) -> Option<String> {
     Some(t("and {count} more…").replacen("{count}", &remaining.to_string(), 1))
 }
 
-/// Present the trash listing and the Restore All action.
+/// Present the trash listing and the Restore All action, which covers only
+/// the folders of this account.
 ///
 /// The fetch runs off the UI thread (`gio::spawn_blocking`); only the
 /// already-parsed items cross back to the main loop. Restoring re-issues
@@ -107,6 +145,7 @@ pub fn present_server_trash(account: &AccountConfig, parent: &gtk4::Widget) {
     });
     let parent = parent.clone();
     let account_for_list = account.clone();
+    let account = account.clone();
     glib::spawn_future_local(async move {
         let items = match handle.await {
             Ok(Ok(items)) => items,
@@ -119,16 +158,18 @@ pub fn present_server_trash(account: &AccountConfig, parent: &gtk4::Widget) {
             Err(_) => return,
         };
         let widget = parent.clone();
-        present_trash_list(&items, &parent, move |items| {
+        present_trash_list(&items, &account, &parent, move |items| {
             restore_all(items, &account_for_list, &widget)
         });
     });
 }
 
 /// Show the (already fetched) trash items with the Restore All action.
-/// `on_restore` gets every item, once the user has confirmed.
+/// Once the user has confirmed, `on_restore` gets the items that belong to a
+/// folder of `account`.
 fn present_trash_list(
     items: &[TrashItem],
+    account: &AccountConfig,
     parent: &gtk4::Widget,
     on_restore: impl Fn(Vec<TrashItem>) + 'static,
 ) -> libadwaita::AlertDialog {
@@ -145,7 +186,17 @@ fn present_trash_list(
     }
     for item in &shown {
         let row = crate::ui::plain_row(&trash_row_title(item));
-        row.set_subtitle(&trash_row_subtitle(item));
+        // The mark goes first: the line is cut at the end when it is long.
+        let mark = match trash_scope(item, &account.folders) {
+            TrashScope::Synced => None,
+            TrashScope::Outside => Some(t("Not in a synced folder")),
+            TrashScope::Unknown => Some(t("Original location unknown")),
+        };
+        let subtitle = trash_row_subtitle(item);
+        row.set_subtitle(&match mark {
+            Some(mark) => format!("{mark} · {subtitle}"),
+            None => subtitle,
+        });
         row.set_title_lines(1);
         row.set_subtitle_lines(1);
         let icon = gtk4::Image::builder()
@@ -170,19 +221,39 @@ fn present_trash_list(
         .propagate_natural_height(true)
         .child(&list)
         .build();
+    let mut restorable = Vec::new();
+    let (mut outside, mut unknown, mut hidden) = (0, 0, false);
+    for (index, item) in items.iter().enumerate() {
+        match trash_scope(item, &account.folders) {
+            TrashScope::Synced => {
+                hidden |= index >= shown.len();
+                restorable.push(item.clone());
+            }
+            TrashScope::Outside => outside += 1,
+            TrashScope::Unknown => unknown += 1,
+        }
+    }
+
     // The trashbin retention window is server-side (commonly 30 days);
     // the dates above tell what is still restorable.
-    let heading = t("Deleted files can be restored to their original location. The retention window depends on the server settings.");
+    let mut body = t("Deleted files can be restored to their original location. The retention window depends on the server settings.").to_string();
+    if !items.is_empty() {
+        body.push_str("\n\n");
+        body.push_str(&scope_note(
+            restorable.len(),
+            items.len(),
+            account.folders.is_empty(),
+        ));
+    }
 
-    let dialog = libadwaita::AlertDialog::new(Some(t("Server Trash")), Some(heading));
+    let dialog = libadwaita::AlertDialog::new(Some(t("Server Trash")), Some(&body));
     dialog.set_extra_child(Some(&scrolled));
     dialog.add_response("close", t("Close"));
     dialog.add_response("restore", t("Restore All"));
     dialog.set_response_appearance("restore", libadwaita::ResponseAppearance::Suggested);
+    dialog.set_response_enabled("restore", !restorable.is_empty());
     dialog.set_default_response(Some("close"));
 
-    let restorable: Vec<TrashItem> = items.to_vec();
-    let hidden = items.len() > shown.len();
     let parent_for_response = parent.clone();
     let on_restore = std::rc::Rc::new(on_restore);
     dialog.connect_response(None, move |dialog, response| {
@@ -192,7 +263,8 @@ fn present_trash_list(
         dialog.force_close();
         let items = restorable.clone();
         let on_restore = on_restore.clone();
-        present_restore_confirmation(items.len(), hidden, &parent_for_response, move || {
+        let confirmation = confirmation_body(items.len(), outside, unknown, hidden);
+        present_restore_confirmation(&confirmation, &parent_for_response, move || {
             on_restore(items.clone())
         });
     });
@@ -200,32 +272,67 @@ fn present_trash_list(
     dialog
 }
 
-/// What the confirmation says: how many items Restore All brings back.
-fn confirmation_body(total: usize, hidden: bool) -> String {
-    let mut body = plural(
-        total as u64,
-        t("{count} item in the server trash will be restored."),
-        t("{count} items in the server trash will be restored."),
-    )
-    .replacen("{count}", &total.to_string(), 1);
-    if hidden {
-        body.push(' ');
-        body.push_str(t("This includes items that are not shown in the list."));
+/// What the list says about the reach of Restore All.
+fn scope_note(restorable: usize, total: usize, no_folders: bool) -> String {
+    if no_folders {
+        return t("No folder of this account is synced on this computer. Items can be restored from the Nextcloud web page.").to_string();
     }
-    body
+    if restorable == 0 {
+        return t("None of these items comes from a folder synced on this computer. They can be restored from the Nextcloud web page.").to_string();
+    }
+    let mut note = t(
+        "Restore All covers only items from folders synced on this computer: {count} of {total}.",
+    )
+    .replacen("{count}", &restorable.to_string(), 1)
+    .replacen("{total}", &total.to_string(), 1);
+    if restorable < total {
+        note.push(' ');
+        note.push_str(t(
+            "The other items can be restored from the Nextcloud web page.",
+        ));
+    }
+    note
 }
 
-/// Ask before restoring the whole trash; cancelling is the default.
+/// What the confirmation says: how many items Restore All brings back and how
+/// many it leaves in the trash, and why.
+fn confirmation_body(restored: usize, outside: usize, unknown: usize, hidden: bool) -> String {
+    let counted = |count: usize, one, other| {
+        plural(count as u64, one, other).replacen("{count}", &count.to_string(), 1)
+    };
+    let mut sentences = vec![counted(
+        restored,
+        t("{count} item from a synced folder will be restored."),
+        t("{count} items from synced folders will be restored."),
+    )];
+    if hidden {
+        sentences.push(t("This includes items that are not shown in the list.").to_string());
+    }
+    if outside > 0 {
+        sentences.push(counted(
+            outside,
+            t("{count} item outside the synced folders will stay in the server trash."),
+            t("{count} items outside the synced folders will stay in the server trash."),
+        ));
+    }
+    if unknown > 0 {
+        sentences.push(counted(
+            unknown,
+            t("{count} item with an unknown original location will stay in the server trash."),
+            t("{count} items with an unknown original location will stay in the server trash."),
+        ));
+    }
+    sentences.join(" ")
+}
+
+/// Ask before restoring; cancelling is the default.
 fn present_restore_confirmation(
-    total: usize,
-    hidden: bool,
+    body: &str,
     parent: &gtk4::Widget,
     on_confirm: impl Fn() + 'static,
 ) {
-    let dialog = libadwaita::AlertDialog::new(
-        Some(t("Restore from the server trash?")),
-        Some(&confirmation_body(total, hidden)),
-    );
+    let dialog =
+        libadwaita::AlertDialog::new(Some(t("Restore from the server trash?")), Some(body));
     dialog.add_response("cancel", t("Cancel"));
     dialog.add_response("restore", t("Restore All"));
     dialog.set_response_appearance("restore", libadwaita::ResponseAppearance::Suggested);
@@ -475,7 +582,7 @@ mod tests {
     use super::*;
     use crate::nextcloud::api::TrashItem;
     use crate::nextcloud::provider::Provider;
-    use crate::storage::config::AccountConfig;
+    use crate::storage::config::{AccountConfig, FolderConfig};
 
     fn item(filename: &str, original: Option<&str>, deleted: Option<i64>) -> TrashItem {
         TrashItem {
@@ -485,6 +592,26 @@ mod tests {
             deletion_time: deleted,
             is_collection: false,
         }
+    }
+
+    fn syncing(remote_paths: &[&str]) -> AccountConfig {
+        AccountConfig {
+            folders: remote_paths
+                .iter()
+                .map(|remote_path| FolderConfig {
+                    id: remote_path.to_string(),
+                    local_root: "/data/docs".to_string(),
+                    remote_path: remote_path.to_string(),
+                    space_id: None,
+                    size_confirmed: false,
+                })
+                .collect(),
+            ..AccountConfig::default()
+        }
+    }
+
+    fn syncing_root() -> AccountConfig {
+        syncing(&[""])
     }
 
     #[test]
@@ -719,18 +846,24 @@ mod tests {
             window.present();
             let total = TRASH_LIST_CAP + 7;
             let items: Vec<TrashItem> = (0..total)
-                .map(|n| item(&format!("f{n}.d1"), None, None))
+                .map(|n| item(&format!("f{n}.d1"), Some(&format!("f{n}")), None))
                 .collect();
             let moves = std::rc::Rc::new(std::cell::Cell::new(0));
             let ask = || {
                 let seen = moves.clone();
-                let list = present_trash_list(&items, window.upcast_ref(), move |items| {
-                    let api =
-                        NextcloudApi::with_http(Box::new(Statuses(vec![201; items.len()].into())));
-                    let failures =
-                        restore_items(&api, "https://ask.example.com", "alice", "pw", &items);
-                    seen.set(seen.get() + items.len() - failures.failures.len());
-                });
+                let list = present_trash_list(
+                    &items,
+                    &syncing_root(),
+                    window.upcast_ref(),
+                    move |items| {
+                        let api = NextcloudApi::with_http(Box::new(Statuses(
+                            vec![201; items.len()].into(),
+                        )));
+                        let failures =
+                            restore_items(&api, "https://ask.example.com", "alice", "pw", &items);
+                        seen.set(seen.get() + items.len() - failures.failures.len());
+                    },
+                );
                 list.emit_by_name::<()>("response", &[&"restore"]);
                 window
                     .visible_dialog()
@@ -741,7 +874,7 @@ mod tests {
             let confirm = ask();
             assert_eq!(
                 confirm.body(),
-                "57 items in the server trash will be restored. \
+                "57 items from synced folders will be restored. \
                  This includes items that are not shown in the list."
             );
             assert_eq!(confirm.default_response().as_deref(), Some("cancel"));
@@ -757,7 +890,8 @@ mod tests {
             confirm.force_close();
 
             // With every item on screen there is nothing hidden to mention.
-            let list = present_trash_list(&items[..2], window.upcast_ref(), |_| {});
+            let list =
+                present_trash_list(&items[..2], &syncing_root(), window.upcast_ref(), |_| {});
             list.emit_by_name::<()>("response", &[&"restore"]);
             let confirm = window
                 .visible_dialog()
@@ -765,7 +899,7 @@ mod tests {
                 .expect("the confirmation is on screen");
             assert_eq!(
                 confirm.body(),
-                "2 items in the server trash will be restored."
+                "2 items from synced folders will be restored."
             );
             confirm.force_close();
             crate::util::i18n::reset_locale();
@@ -773,15 +907,17 @@ mod tests {
     }
 
     #[test]
-    fn confirmation_counts_without_mentioning_hidden_items_when_all_show() {
+    fn confirmation_counts_only_what_it_leaves_and_restores() {
         crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
         assert_eq!(
-            confirmation_body(1, false),
-            "1 item in the server trash will be restored."
+            confirmation_body(1, 0, 0, false),
+            "1 item from a synced folder will be restored."
         );
         assert_eq!(
-            confirmation_body(2, false),
-            "2 items in the server trash will be restored."
+            confirmation_body(2, 1, 2, false),
+            "2 items from synced folders will be restored. \
+             1 item outside the synced folders will stay in the server trash. \
+             2 items with an unknown original location will stay in the server trash."
         );
         crate::util::i18n::reset_locale();
     }
@@ -795,7 +931,12 @@ mod tests {
                 item("a.txt.d1678", Some("Documents/a.txt"), Some(1_700_000_000)),
                 item("b.txt.d1678", None, None),
             ];
-            present_trash_list(&items, window.upcast_ref::<gtk4::Widget>(), |_| {});
+            present_trash_list(
+                &items,
+                &syncing_root(),
+                window.upcast_ref::<gtk4::Widget>(),
+                |_| {},
+            );
             crate::util::i18n::reset_locale();
         });
     }
@@ -817,7 +958,7 @@ mod tests {
                     is_collection: false,
                 })
                 .collect();
-            let dialog = present_trash_list(&items, window.upcast_ref(), |_| {});
+            let dialog = present_trash_list(&items, &syncing_root(), window.upcast_ref(), |_| {});
             let expected: Vec<String> = items
                 .iter()
                 .flat_map(|item| [trash_row_title(item), trash_row_subtitle(item)])
@@ -976,6 +1117,293 @@ mod tests {
                 dialog.emit_by_name::<()>("response", &[&"close"]);
                 assert_eq!(count.get(), 1);
             }
+        });
+    }
+
+    /// A Nextcloud trash holding one item per entry: trash name, original
+    /// location (`None`: the property is missing) and whether it is a folder.
+    /// `moved` records what was restored.
+    struct Located {
+        entries: Vec<(&'static str, Option<&'static str>, bool)>,
+        moved: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    }
+
+    impl crate::nextcloud::api::HttpClient for Located {
+        fn request(
+            &self,
+            method: &str,
+            url: &str,
+            _headers: &[(&str, &str)],
+            _body: Option<&[u8]>,
+        ) -> Result<crate::nextcloud::api::HttpResponse, ApiError> {
+            let (status, body) = match method {
+                "MOVE" => {
+                    let name = url.rsplit('/').next().unwrap().to_string();
+                    self.moved.borrow_mut().push(name);
+                    (201, String::new())
+                }
+                "PROPFIND" => {
+                    let mut body = "<d:multistatus xmlns:d=\"DAV:\" \
+                                    xmlns:nc=\"http://nextcloud.org/ns\"><d:response>\
+                                    <d:href>/remote.php/dav/trashbin/alice/trash/</d:href>\
+                                    </d:response>"
+                        .to_string();
+                    for (name, location, folder) in &self.entries {
+                        if self.moved.borrow().iter().any(|moved| moved == name) {
+                            continue;
+                        }
+                        let location = location.map_or(String::new(), |location| {
+                            format!(
+                                "<nc:trashbin-original-location>{location}\
+                                 </nc:trashbin-original-location>"
+                            )
+                        });
+                        let kind = if *folder {
+                            "<d:resourcetype><d:collection/></d:resourcetype>"
+                        } else {
+                            "<d:resourcetype/>"
+                        };
+                        body.push_str(&format!(
+                            "<d:response><d:href>/remote.php/dav/trashbin/alice/trash/{name}\
+                             </d:href><d:propstat><d:prop>{kind}{location}</d:prop></d:propstat>\
+                             </d:response>"
+                        ));
+                    }
+                    body.push_str("</d:multistatus>");
+                    (207, body)
+                }
+                _ => (200, r#"{"ocs":{"data":{"id":"alice"}}}"#.to_string()),
+            };
+            Ok(crate::nextcloud::api::HttpResponse {
+                status,
+                body: body.into_bytes(),
+            })
+        }
+    }
+
+    /// What the dialog says and restores for `account` with this trash.
+    struct Flow {
+        list_body: String,
+        enabled: bool,
+        /// The confirmation, when the button can be pressed.
+        confirmation: Option<String>,
+        /// Trash names restored after confirming, sorted.
+        restored: Vec<String>,
+        subtitles: Vec<String>,
+    }
+
+    fn subtitles_of(widget: &gtk4::Widget, out: &mut Vec<String>) {
+        if let Some(row) = widget.downcast_ref::<libadwaita::ActionRow>() {
+            out.extend(row.subtitle().map(|text| text.to_string()));
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            subtitles_of(&widget, out);
+            child = widget.next_sibling();
+        }
+    }
+
+    fn restore_flow(
+        account: &AccountConfig,
+        entries: &[(&'static str, Option<&'static str>, bool)],
+    ) -> Flow {
+        let moved = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let api = std::rc::Rc::new(NextcloudApi::with_http(Box::new(Located {
+            entries: entries.to_vec(),
+            moved: moved.clone(),
+        })));
+        let server = "https://located.example.com";
+        let items = api.list_trash(server, "alice", "pw").unwrap();
+        let window = libadwaita::Window::new();
+        window.present();
+        let restoring = api.clone();
+        let list = present_trash_list(&items, account, window.upcast_ref(), move |items| {
+            restore_items(&restoring, server, "alice", "pw", &items);
+        });
+        let mut subtitles = Vec::new();
+        subtitles_of(&list.extra_child().unwrap(), &mut subtitles);
+        let list_body = list.body().to_string();
+        let enabled = list.is_response_enabled("restore");
+        let mut confirmation = None;
+        if enabled {
+            list.emit_by_name::<()>("response", &[&"restore"]);
+            let confirm = window
+                .visible_dialog()
+                .and_downcast::<libadwaita::AlertDialog>()
+                .expect("the confirmation is on screen");
+            confirmation = Some(confirm.body().to_string());
+            assert!(moved.borrow().is_empty());
+            confirm.emit_by_name::<()>("response", &[&"restore"]);
+        }
+        window.destroy();
+        let mut restored = moved.borrow().clone();
+        restored.sort();
+        Flow {
+            list_body,
+            enabled,
+            confirmation,
+            restored,
+            subtitles,
+        }
+    }
+
+    fn with_trash(check: impl FnOnce() + Send + std::panic::UnwindSafe + 'static) {
+        crate::ui::test_helpers::gtk_smoke(move || {
+            libadwaita::init().unwrap();
+            crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+            check();
+            crate::util::i18n::reset_locale();
+        });
+    }
+
+    #[test]
+    fn restore_all_covers_only_the_synced_folders() {
+        with_trash(|| {
+            let flow = restore_flow(
+                &syncing(&["/Docs", "/Photos/2026"]),
+                &[
+                    ("in.d1", Some("Docs/a.txt"), false),
+                    ("deep.d1", Some("Docs/x/y/b.txt"), false),
+                    ("folder.d1", Some("Docs"), true),
+                    ("nested.d1", Some("Photos/2026/c.jpg"), false),
+                    // Same prefix, another folder.
+                    ("sibling.d1", Some("Docs2/a.txt"), false),
+                    ("case.d1", Some("docs/a.txt"), false),
+                    ("space.d1", Some(" Docs/a.txt"), false),
+                    ("file.d1", Some("Docs"), false),
+                    ("above.d1", Some("Photos"), true),
+                    ("beside.d1", Some("Photos/2025/c.jpg"), false),
+                    ("none.d1", None, false),
+                    ("climbs.d1", Some("Docs/../Private/a.txt"), false),
+                ],
+            );
+            assert_eq!(
+                flow.restored,
+                ["deep.d1", "folder.d1", "in.d1", "nested.d1"]
+            );
+            assert_eq!(
+                flow.confirmation.unwrap(),
+                "4 items from synced folders will be restored. \
+                 6 items outside the synced folders will stay in the server trash. \
+                 2 items with an unknown original location will stay in the server trash."
+            );
+            assert!(
+                flow.list_body.ends_with(
+                    "Restore All covers only items from folders synced on this computer: \
+                     4 of 12. The other items can be restored from the Nextcloud web page."
+                ),
+                "{}",
+                flow.list_body
+            );
+            let marked = |mark: &str| {
+                flow.subtitles
+                    .iter()
+                    .filter(|s| s.starts_with(mark))
+                    .count()
+            };
+            assert_eq!(marked("Not in a synced folder · "), 6);
+            assert_eq!(marked("Original location unknown · "), 2);
+            assert_eq!(flow.subtitles.len(), 12);
+        });
+    }
+
+    #[test]
+    fn paths_are_compared_as_the_server_and_the_config_write_them() {
+        with_trash(|| {
+            let flow = restore_flow(
+                &syncing(&["/My Docs/a%20b/", "/Fotos &amp; más"]),
+                &[
+                    ("literal.d1", Some("My Docs/a%20b/x"), false),
+                    ("decoded.d1", Some("My Docs/a b/x"), false),
+                    ("slash.d1", Some("/My Docs/a%20b/dir/"), true),
+                    ("entity.d1", Some("Fotos &amp;amp; más/x"), false),
+                    ("plain.d1", Some("Fotos &amp; más/x"), false),
+                ],
+            );
+            assert_eq!(flow.restored, ["entity.d1", "literal.d1", "slash.d1"]);
+        });
+    }
+
+    #[test]
+    fn the_synced_account_root_covers_every_known_location() {
+        with_trash(|| {
+            // Overlapping folders count an item once.
+            let flow = restore_flow(
+                &syncing(&["", "/Docs", "/Docs/x"]),
+                &[
+                    ("a.d1", Some("a.txt"), false),
+                    ("b.d1", Some("Docs/x/b.txt"), false),
+                    ("none.d1", None, false),
+                ],
+            );
+            assert_eq!(flow.restored, ["a.d1", "b.d1"]);
+            assert_eq!(
+                flow.confirmation.unwrap(),
+                "2 items from synced folders will be restored. \
+                 1 item with an unknown original location will stay in the server trash."
+            );
+        });
+    }
+
+    #[test]
+    fn restore_all_is_off_when_nothing_is_covered() {
+        with_trash(|| {
+            let entries = [
+                ("a.d1", Some("Other/a.txt"), false),
+                ("none.d1", None, false),
+            ];
+            let none_synced = restore_flow(&syncing(&[]), &entries);
+            assert!(!none_synced.enabled);
+            assert!(none_synced.restored.is_empty());
+            assert!(
+                none_synced.list_body.ends_with(
+                    "No folder of this account is synced on this computer. \
+                     Items can be restored from the Nextcloud web page."
+                ),
+                "{}",
+                none_synced.list_body
+            );
+            let none_covered = restore_flow(&syncing(&["/Docs"]), &entries);
+            assert!(!none_covered.enabled);
+            assert!(
+                none_covered.list_body.ends_with(
+                    "None of these items comes from a folder synced on this computer. \
+                     They can be restored from the Nextcloud web page."
+                ),
+                "{}",
+                none_covered.list_body
+            );
+            assert!(!restore_flow(&syncing(&["/Docs"]), &[]).enabled);
+        });
+    }
+
+    #[test]
+    fn each_account_restores_from_its_own_folders() {
+        with_trash(|| {
+            let entries = [
+                ("docs.d1", Some("Docs/a"), false),
+                ("photos.d1", Some("Photos/b"), false),
+            ];
+            let docs = restore_flow(&syncing(&["/Docs"]), &entries);
+            assert_eq!(docs.restored, ["docs.d1"]);
+            let photos = restore_flow(&syncing(&["/Photos"]), &entries);
+            assert_eq!(photos.restored, ["photos.d1"]);
+        });
+    }
+
+    #[test]
+    fn the_confirmation_mentions_covered_items_left_out_of_the_list() {
+        with_trash(|| {
+            let mut entries = vec![("out.d1", Some("Other/a"), false); TRASH_LIST_CAP];
+            entries.push(("in.d1", Some("Docs/a"), false));
+            let flow = restore_flow(&syncing(&["/Docs"]), &entries);
+            assert_eq!(flow.restored, ["in.d1"]);
+            assert_eq!(
+                flow.confirmation.unwrap(),
+                "1 item from a synced folder will be restored. \
+                 This includes items that are not shown in the list. \
+                 50 items outside the synced folders will stay in the server trash."
+            );
         });
     }
 }

@@ -2283,11 +2283,41 @@ msgstr "{count} itens não foram tentados."
 msgid "Restore from the server trash?"
 msgstr "Restaurar da lixeira do servidor?"
 
-msgid "{count} item in the server trash will be restored."
-msgstr "{count} item da lixeira do servidor será restaurado."
+msgid "Not in a synced folder"
+msgstr "Fora das pastas sincronizadas"
 
-msgid "{count} items in the server trash will be restored."
-msgstr "{count} itens da lixeira do servidor serão restaurados."
+msgid "Original location unknown"
+msgstr "Local original desconhecido"
+
+msgid "No folder of this account is synced on this computer. Items can be restored from the Nextcloud web page."
+msgstr "Nenhuma pasta desta conta está sincronizada neste computador. Os itens podem ser restaurados pela página web do Nextcloud."
+
+msgid "None of these items comes from a folder synced on this computer. They can be restored from the Nextcloud web page."
+msgstr "Nenhum destes itens vem de uma pasta sincronizada neste computador. Eles podem ser restaurados pela página web do Nextcloud."
+
+msgid "Restore All covers only items from folders synced on this computer: {count} of {total}."
+msgstr "Restaurar tudo inclui apenas itens de pastas sincronizadas neste computador: {count} de {total}."
+
+msgid "The other items can be restored from the Nextcloud web page."
+msgstr "Os outros itens podem ser restaurados pela página web do Nextcloud."
+
+msgid "{count} item from a synced folder will be restored."
+msgstr "{count} item de uma pasta sincronizada será restaurado."
+
+msgid "{count} items from synced folders will be restored."
+msgstr "{count} itens de pastas sincronizadas serão restaurados."
+
+msgid "{count} item outside the synced folders will stay in the server trash."
+msgstr "{count} item de fora das pastas sincronizadas continuará na lixeira do servidor."
+
+msgid "{count} items outside the synced folders will stay in the server trash."
+msgstr "{count} itens de fora das pastas sincronizadas continuarão na lixeira do servidor."
+
+msgid "{count} item with an unknown original location will stay in the server trash."
+msgstr "{count} item com local original desconhecido continuará na lixeira do servidor."
+
+msgid "{count} items with an unknown original location will stay in the server trash."
+msgstr "{count} itens com local original desconhecido continuarão na lixeira do servidor."
 
 msgid "This includes items that are not shown in the list."
 msgstr "Isso inclui itens que não aparecem na lista."

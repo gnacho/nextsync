@@ -2275,11 +2275,41 @@ msgstr "{count} elementos no se han intentado."
 msgid "Restore from the server trash?"
 msgstr "¿Restaurar desde la papelera del servidor?"
 
-msgid "{count} item in the server trash will be restored."
-msgstr "Se restaurará {count} elemento de la papelera del servidor."
+msgid "Not in a synced folder"
+msgstr "No está en una carpeta sincronizada"
 
-msgid "{count} items in the server trash will be restored."
-msgstr "Se restaurarán {count} elementos de la papelera del servidor."
+msgid "Original location unknown"
+msgstr "Ubicación original desconocida"
+
+msgid "No folder of this account is synced on this computer. Items can be restored from the Nextcloud web page."
+msgstr "No hay ninguna carpeta de esta cuenta sincronizada en este equipo. Los elementos se pueden restaurar desde la página web de Nextcloud."
+
+msgid "None of these items comes from a folder synced on this computer. They can be restored from the Nextcloud web page."
+msgstr "Ninguno de estos elementos viene de una carpeta sincronizada en este equipo. Se pueden restaurar desde la página web de Nextcloud."
+
+msgid "Restore All covers only items from folders synced on this computer: {count} of {total}."
+msgstr "Restaurar todo solo incluye elementos de carpetas sincronizadas en este equipo: {count} de {total}."
+
+msgid "The other items can be restored from the Nextcloud web page."
+msgstr "Los demás elementos se pueden restaurar desde la página web de Nextcloud."
+
+msgid "{count} item from a synced folder will be restored."
+msgstr "Se restaurará {count} elemento de una carpeta sincronizada."
+
+msgid "{count} items from synced folders will be restored."
+msgstr "Se restaurarán {count} elementos de carpetas sincronizadas."
+
+msgid "{count} item outside the synced folders will stay in the server trash."
+msgstr "{count} elemento de fuera de las carpetas sincronizadas seguirá en la papelera del servidor."
+
+msgid "{count} items outside the synced folders will stay in the server trash."
+msgstr "{count} elementos de fuera de las carpetas sincronizadas seguirán en la papelera del servidor."
+
+msgid "{count} item with an unknown original location will stay in the server trash."
+msgstr "{count} elemento con ubicación original desconocida seguirá en la papelera del servidor."
+
+msgid "{count} items with an unknown original location will stay in the server trash."
+msgstr "{count} elementos con ubicación original desconocida seguirán en la papelera del servidor."
 
 msgid "This includes items that are not shown in the list."
 msgstr "Incluye elementos que no se ven en la lista."
