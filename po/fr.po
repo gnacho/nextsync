@@ -3129,6 +3129,27 @@ msgstr "Impossible de charger la configuration"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Rien n'est synchronisé. Le fichier n'a pas été modifié : corrigez-le ou déplacez-le, puis rouvrez NextSync."
 
+msgid "Already synced"
+msgstr "Déjà synchronisé"
+
+msgid "Inside a synced folder"
+msgstr "Dans un dossier synchronisé"
+
+msgid "Contains a synced folder"
+msgstr "Contient un dossier synchronisé"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "Les jetons d'application expirent : choisissez une durée longue."
+
+msgid "The App Token may have expired."
+msgstr "Le jeton d'application a peut-être expiré."
+
+msgid "No remote folder is left unsynced."
+msgstr "Il ne reste aucun dossier distant à synchroniser."
+
+msgid "There are no remote folders."
+msgstr "Il n'y a aucun dossier distant."
+
 #: src/nextcloud/push.rs
 msgid "Reconnecting in {seconds} seconds"
 msgstr "Reconnexion dans {seconds} secondes"
@@ -3172,6 +3193,9 @@ msgstr "Pour utiliser un autre nom d'utilisateur, ajoutez-le comme nouveau compt
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Ce nom d'utilisateur appartient désormais à une autre personne. Rien n'a été enregistré. Supprimez le compte et ajoutez-le à nouveau."
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "Le dossier distant par défaut chevaucherait un dossier déjà synchronisé. Choisissez un dossier distant."
 
 #: src/ui/settings.rs
 msgid "Changes here apply after you restart NextSync."
