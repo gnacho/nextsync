@@ -4418,15 +4418,19 @@ mod tests {
             libadwaita::init().unwrap();
             let dir = tempdir().unwrap();
             let store = ConfigStore::with_path(dir.path().join("settings.json"));
-            let names = crate::ui::test_helpers::hostile_names();
+            // A pattern takes no `/` (so no closing tag) and 255 bytes.
+            let mut names = crate::ui::test_helpers::hostile_names();
+            names[1] = "<b>x<b>".to_string();
+            names.retain(|name| name.len() <= 255);
             let mut account = sample_account();
             account.sync.exclude_patterns = names.clone();
             let config = Config {
-                accounts: vec![account.clone()],
+                accounts: vec![account],
                 ..Config::default()
             };
             store.save(&config).unwrap();
-            let dialog = ExclusionsDialog::new(store, account.id, SettingsCallbacks::default());
+            let account_id = store.load().unwrap().accounts[0].id.clone();
+            let dialog = ExclusionsDialog::new(store, account_id, SettingsCallbacks::default());
             crate::ui::test_helpers::assert_shown(dialog.listbox.upcast_ref(), &names);
         });
     }
