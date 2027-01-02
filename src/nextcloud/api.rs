@@ -1087,7 +1087,7 @@ impl NextcloudApi {
             .http
             .request("PROPFIND", &url, &headers, Some(TRASH_PROPFIND_BODY))?;
         map_status(response.status)?;
-        let trash_path = href_path_of(&url).to_owned();
+        let trash_path = comparable_href(href_path_of(&url));
         let text = std::str::from_utf8(&response.body).map_err(|_| ApiError::InvalidResponse)?;
         let doc = Document::parse(text).map_err(|_| ApiError::InvalidResponse)?;
         let mut items = Vec::new();
@@ -1101,7 +1101,7 @@ impl NextcloudApi {
                 .and_then(|node| node.text())
                 .unwrap_or("");
             let href_path = href_path_of(href);
-            if href_path == trash_path {
+            if comparable_href(href_path) == trash_path {
                 continue;
             }
             let prop = find_prop(response);
@@ -2595,6 +2595,20 @@ mod tests {
             api.list_trash("https://cloud.example.com", "alice", "secret"),
             Err(ApiError::Http { status: 500 })
         );
+    }
+
+    #[test]
+    fn list_trash_skips_its_root_whatever_the_server_escapes() {
+        let server = "https://at.example.com";
+        native_engine::user_id::path_segment(server, "a@b", || {
+            Some(br#"{"ocs":{"data":{"id":"a@b"}}}"#.to_vec())
+        });
+        let http = FakeHttp::new(
+            207,
+            br#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/trashbin/a@b/trash/</d:href></d:response></d:multistatus>"#,
+        );
+        let api = NextcloudApi::with_http(Box::new(http));
+        assert_eq!(api.list_trash(server, "a@b", "pw"), Ok(Vec::new()));
     }
 
     #[test]
