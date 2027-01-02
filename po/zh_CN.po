@@ -2827,6 +2827,10 @@ msgstr "对 {folder} 的更改监视已中断：{reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} 和 {other} 是同一个本地文件夹，或者其中一个包含另一个。请选择互相独立的文件夹。"
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} 和 {other} 是同一个本地文件夹，或者其中一个包含另一个。请编辑该文件，使它们成为互相独立的文件夹，然后重新导入。"
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "无法将此文件夹移到回收站，因为它与同样在同步的 {folder} 重叠。"
@@ -2850,6 +2854,14 @@ msgstr "要替换当前配置吗？"
 #: src/ui/settings.rs
 msgid "Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}."
 msgstr "您的账户、文件夹和偏好设置将被文件中的内容替换。当前配置将保存为 {file}。"
+
+#: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "将移除以下账户：{accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "导入不会删除任何文件。"
 
 #: src/ui/settings.rs
 msgid "Replace"

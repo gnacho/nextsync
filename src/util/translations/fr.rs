@@ -204,6 +204,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Identifies the synchronized folder and its shortcuts in Files.", "Identifie le dossier synchronisé et ses raccourcis dans Fichiers."),
     ("Import configuration", "Importer la configuration"),
     ("Import configuration…", "Importer la configuration…"),
+    ("Importing does not delete any file.", "L'importation ne supprime aucun fichier."),
     ("Initial development release with browser login, nextcloudcmd synchronization, inotify, timers, notify_push, exclusions, logs, and GNOME integration.", "Version de développement initiale avec connexion par navigateur, synchronisation nextcloudcmd, inotify, minuteries, notify_push, exclusions, journaux et intégration GNOME."),
     ("Installed version", "Version installée"),
     ("Interactive Debian upgrades now gracefully stop and restart a running application.", "Les mises à niveau interactives Debian arrêtent et redémarrent désormais proprement une application en cours d'exécution."),
@@ -519,6 +520,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The update notice now remains above the main window when the application is opened from its launcher.", "L'avis de mise à jour reste désormais au-dessus de la fenêtre principale lorsque l'application est ouverte depuis son lanceur."),
     ("The update window now shows a short summary and an expandable full changelog.", "La fenêtre de mise à jour affiche désormais un court résumé et l'historique complet des modifications dépliable."),
     ("The version information could not be obtained. Check your connection and try again later.", "Les informations de version n'ont pas pu être obtenues. Vérifiez votre connexion et réessayez plus tard."),
+    ("These accounts will be removed: {accounts}", "Ces comptes seront supprimés : {accounts}"),
     ("These deletions will be propagated to the server when it synchronizes.", "Ces suppressions seront propagées au serveur lors de sa synchronisation."),
     ("Thin-wrapper redesign: the bootstrap staging, safety baseline, run markers, and deletion guard are removed. nextcloudcmd now owns synchronization, conflict resolution, and safety.", "Refonte en wrapper léger : le préchargement d'amorçage, la base de référence de sécurité, les marqueurs d'exécution et la protection contre les suppressions sont supprimés. nextcloudcmd prend désormais en charge la synchronisation, la résolution des conflits et la sécurité."),
     ("Third-party projects and licenses", "Projets tiers et licences"),
@@ -643,6 +645,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "{count} fichier synchronisé"),
     ("{count} synchronized files", "{count} fichiers synchronisés"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} et {other} sont le même dossier local, ou l'un contient l'autre. Choisissez des dossiers distincts."),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} et {other} sont le même dossier local, ou l'un contient l'autre. Modifiez le fichier pour que ce soient des dossiers distincts, puis importez-le à nouveau."),
     ("{size} local", "{size} en local"),
     ("{used} used", "{used} utilisés"),
 ];

@@ -38,6 +38,7 @@
 //!   private validator in `storage::config`.
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 
 use libadwaita::prelude::*;
@@ -2773,16 +2774,19 @@ fn import_configuration(
             let Ok(file) = result else {
                 return;
             };
-            let imported = std::fs::read(file.path().unwrap_or_default())
-                .map_err(|error| ConfigError::new(error.to_string()))
-                .and_then(|content| parse_export(&content));
-            let dialog = match imported {
+            let dialog = match read_export(&file.path().unwrap_or_default()) {
                 Ok(config) => import_confirmation(&store, config, &callbacks, parent.clone()),
                 Err(error) => import_failure(&error),
             };
             dialog.present(parent.as_ref());
         },
     );
+}
+
+/// The configuration in the file the user chose.
+fn read_export(path: &Path) -> Result<Config, ConfigError> {
+    let content = std::fs::read(path).map_err(|error| ConfigError::new(error.to_string()))?;
+    parse_export(&content)
 }
 
 /// Ask before replacing the configuration. `parent` is for the error dialog,
@@ -2793,13 +2797,29 @@ fn import_confirmation(
     callbacks: &SettingsCallbacks,
     parent: Option<gtk4::Widget>,
 ) -> libadwaita::AlertDialog {
-    let dialog = libadwaita::AlertDialog::new(
-        Some(t("Replace the current configuration?")),
-        Some(
-            &t("Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}.")
-                .replacen("{file}", &store.backup_path().to_string_lossy(), 1),
-        ),
-    );
+    let mut body = t("Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}.")
+        .replacen("{file}", &store.backup_path().to_string_lossy(), 1);
+    // Settings that do not load have no account to name.
+    let removed: Vec<String> = store
+        .load()
+        .unwrap_or_default()
+        .accounts
+        .iter()
+        .filter(|old| !config.accounts.iter().any(|new| new.id == old.id))
+        .map(|account| format!("{} ({})", account.login_name, account.server_url))
+        .collect();
+    if !removed.is_empty() {
+        body.push_str("\n\n");
+        body.push_str(&t("These accounts will be removed: {accounts}").replacen(
+            "{accounts}",
+            &removed.join(", "),
+            1,
+        ));
+    }
+    body.push_str("\n\n");
+    body.push_str(t("Importing does not delete any file."));
+    let dialog =
+        libadwaita::AlertDialog::new(Some(t("Replace the current configuration?")), Some(&body));
     dialog.add_response("cancel", t("Cancel"));
     dialog.add_response("replace", t("Replace"));
     dialog.set_response_appearance("replace", libadwaita::ResponseAppearance::Destructive);
@@ -3097,6 +3117,10 @@ mod tests {
             let dialog = import_confirmation(&store, imported.clone(), &callbacks, None);
             let backup = store.backup_path().to_string_lossy().into_owned();
             assert!(dialog.body().contains(&backup));
+            assert!(dialog.body().contains("alice (https://cloud.example.com)"));
+            assert!(dialog.body().contains("does not delete any file"));
+            let same = import_confirmation(&store, before.clone(), &callbacks, None);
+            assert!(!same.body().contains("alice"), "{}", same.body());
 
             dialog.emit_by_name::<()>("response", &[&"cancel"]);
             assert_eq!(store.load().unwrap(), before);
@@ -3110,6 +3134,22 @@ mod tests {
             assert_eq!(failure.body(), "This file is not a NextSync configuration.");
             reset_locale();
         });
+    }
+
+    /// `validate_config` would take an empty object and wipe the settings
+    /// (issue #398).
+    #[test]
+    fn the_chosen_file_has_to_be_an_export() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("export.json");
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!(
+            read_export(&file).unwrap_err().message,
+            "This file is not a NextSync configuration."
+        );
+        std::fs::write(&file, r#"{"schema_version": 7, "accounts": []}"#).unwrap();
+        assert!(read_export(&file).unwrap().accounts.is_empty());
+        assert!(read_export(&dir.path().join("missing.json")).is_err());
     }
 
     // ---- i18n --------------------------------------------------------------

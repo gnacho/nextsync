@@ -204,6 +204,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Identifies the synchronized folder and its shortcuts in Files.", "Označí synchronizovanou složku a její zástupce v Souborech."),
     ("Import configuration", "Importovat konfiguraci"),
     ("Import configuration…", "Importovat konfiguraci…"),
+    ("Importing does not delete any file.", "Import nesmaže žádné soubory."),
     ("Initial development release with browser login, nextcloudcmd synchronization, inotify, timers, notify_push, exclusions, logs, and GNOME integration.", "První vývojové vydání s přihlášením v prohlížeči, synchronizací nextcloudcmd, inotify, časovači, notify_push, vyloučeními, protokoly a integrací s GNOME."),
     ("Installed version", "Nainstalovaná verze"),
     ("Interactive Debian upgrades now gracefully stop and restart a running application.", "Interaktivní aktualizace Debianu nyní bezpečně zastaví a restartují běžící aplikaci."),
@@ -519,6 +520,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The update notice now remains above the main window when the application is opened from its launcher.", "Oznámení o aktualizaci zůstává nad hlavním oknem, i když se aplikace otevře z nabídky spouštěče."),
     ("The update window now shows a short summary and an expandable full changelog.", "Okno aktualizace nyní zobrazuje krátký souhrn a rozbalitelný úplný seznam změn."),
     ("The version information could not be obtained. Check your connection and try again later.", "Informace o verzi se nepodařilo získat. Zkontrolujte připojení a zkuste to znovu později."),
+    ("These accounts will be removed: {accounts}", "Tyto účty budou odebrány: {accounts}"),
     ("These deletions will be propagated to the server when it synchronizes.", "Tato smazání se při synchronizaci přenesou na server."),
     ("Thin-wrapper redesign: the bootstrap staging, safety baseline, run markers, and deletion guard are removed. nextcloudcmd now owns synchronization, conflict resolution, and safety.", "Přepracování na tenký obal: vymístění při bootstrapu, bezpečnostní základna, značky běhu a ochrana proti mazání byly odstraněny. Synchronizaci, řešení konfliktů a bezpečnost nyní zajišťuje nextcloudcmd."),
     ("Third-party projects and licenses", "Projekty třetích stran a licence"),
@@ -643,6 +645,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "{count} synchronizovaný soubor"),
     ("{count} synchronized files", "{count} synchronizovaných souborů"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} a {other} jsou stejná místní složka, nebo jedna obsahuje druhou. Vyberte oddělené složky."),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} a {other} jsou stejná místní složka, nebo jedna obsahuje druhou. Upravte soubor tak, aby to byly oddělené složky, a importujte jej znovu."),
     ("{size} local", "{size} místně"),
     ("{used} used", "použito {used}"),
 ];

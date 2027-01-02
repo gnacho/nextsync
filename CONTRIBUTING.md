@@ -32,7 +32,7 @@ test still reports `ok`. CI runs them on a virtual one and sets
 To do the same without windows on your desktop (needs Xvfb):
 
 ```bash
-NEXTSYNC_TEST_REQUIRE_DISPLAY=1 GDK_BACKEND=x11 dbus-run-session -- xvfb-run -a cargo test
+NEXTSYNC_TEST_REQUIRE_DISPLAY=1 GDK_BACKEND=x11 xvfb-run -a cargo test
 ```
 
 CI runs the tests as an unprivileged user. Root ignores permission bits, so a

@@ -21,7 +21,7 @@ jobs:
             base-devel \
             gtk4 libadwaita glib2 \
             pkgconf \
-            dbus xorg-server-xvfb
+            xorg-server-xvfb
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
@@ -46,11 +46,22 @@ jobs:
           install -d -m 1777 /tmp/.X11-unix
           echo "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" >> "$GITHUB_ENV"
 
+      # The two checks after the run do not rely on the variable above: a typo
+      # in it would let every window test skip and pass.
       - name: Test
+        shell: bash
         env:
           NEXTSYNC_TEST_REQUIRE_DISPLAY: 1
           GDK_BACKEND: x11
-        run: runuser -u tester -- dbus-run-session -- xvfb-run -a cargo test
+        run: |
+          runuser -u tester -- xvfb-run -a \
+            sh -ec 'test "$(id -u)" -ne 0; exec cargo test -- --show-output' 2>&1 | tee test.log
+          if ! grep -q '^test ui::.* \.\.\. ok' test.log; then
+            echo "::error::no ui:: test ran"; exit 1
+          fi
+          if grep -q 'skipped: no display' test.log; then
+            echo "::error::window tests were skipped"; exit 1
+          fi
 
       - name: i18n catalog parity
         run: |
@@ -75,7 +86,7 @@ jobs:
             base-devel \
             gtk4 libadwaita glib2 \
             pkgconf \
-            dbus xorg-server-xvfb
+            xorg-server-xvfb
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
@@ -103,7 +114,7 @@ jobs:
           NEXTSYNC_TEST_REQUIRE_DISPLAY: 1
           GDK_BACKEND: x11
         run: |
-          runuser -u tester -- dbus-run-session -- xvfb-run -a \
+          runuser -u tester -- xvfb-run -a \
             cargo llvm-cov --lcov --output-path lcov.info
 
       - name: Upload coverage artifact

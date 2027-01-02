@@ -3702,7 +3702,12 @@ mod tests {
                 .unwrap();
             let carol = other.add_account(&account("carol")).unwrap();
             store.import(&other.load().unwrap()).unwrap();
-            window.refresh_after_import();
+            // Through the callback Settings calls, as the dialog does.
+            let window = Rc::new(RefCell::new(window));
+            window.borrow_mut().self_weak = Rc::downgrade(&window);
+            let callbacks = window.borrow_mut().build_settings_callbacks();
+            (callbacks.on_imported.expect("an import callback"))();
+            let window = window.borrow();
 
             let runtimes = window.account_manager.runtimes();
             assert_eq!(runtimes.len(), 2);
