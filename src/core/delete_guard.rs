@@ -324,7 +324,10 @@ pub fn scan_known_files(root: &Path, matcher: &ExclusionMatcher) -> Vec<Manifest
             }
         });
         files.retain(|file| !covers(&left_alone, &file.path));
-        let hidden = |row: &&DbEntry| !row.is_dir && covers(&left_alone, &row.path);
+        let hidden = |row: &&DbEntry| {
+            let in_scope = !row.is_dir && !matcher.excludes(&row.path, false);
+            in_scope && covers(&left_alone, &row.path)
+        };
         files.extend(entries.iter().filter(hidden).map(journaled));
     }
     let rows = entries.iter().map(|row| (row.path.as_str(), row)).collect();
@@ -1232,6 +1235,59 @@ mod tests {
 
         db.set_meta("mounts", r#"{"folders":[]}"#).expect("mounts");
         assert_eq!(guard.check().expect("alert").missing_paths.len(), 10);
+    }
+
+    /// Issues #384 and #506: a folder whose disk is away and one that was just
+    /// excluded, at the same time. Only what was deleted is missing.
+    #[test]
+    fn neither_a_removed_disk_nor_an_excluded_folder_is_missing() {
+        let dir = root();
+        let base = dir.path();
+        fs::create_dir(base.join(".nextsync")).expect("mkdir");
+        let db = native_engine::StateDb::open(&base.join(".nextsync/state.db")).expect("db");
+        for folder in ["away", "away/out", "out", "k"] {
+            fs::create_dir(base.join(folder)).expect("mkdir");
+            for i in 0..5 {
+                let path = format!("{folder}/{i}");
+                fs::write(base.join(&path), "x").expect("write");
+                let meta = fs::metadata(base.join(&path)).expect("meta");
+                db.upsert(&native_engine::db::DbEntry {
+                    path,
+                    is_dir: false,
+                    size: meta.len(),
+                    mtime: meta.mtime(),
+                    inode: meta.ino(),
+                    etag: "e".into(),
+                    fileid: None,
+                })
+                .expect("upsert");
+            }
+        }
+        db.set_meta("mounts", r#"{"folders":["away"]}"#)
+            .expect("mounts");
+        let (mut guard, _manifest_dir) = guard_for(base, guard_config(1, 1));
+        assert!(guard.record_current());
+        guard.matcher = ExclusionMatcher::new(["out"], true);
+        for gone in ["away", "out"] {
+            fs::remove_dir_all(base.join(gone)).expect("remove");
+        }
+        assert!(guard.check().is_none());
+        fs::remove_file(base.join("k/1")).expect("remove");
+        fs::remove_file(base.join("k/2")).expect("remove");
+        assert_eq!(guard.check().expect("alert").missing_paths, ["k/1", "k/2"]);
+
+        // Without the rows of a folder that was excluded, as after a run.
+        for entry in db.load_all().expect("rows") {
+            if entry.path.starts_with("away") {
+                db.remove(&entry.path).expect("remove");
+            }
+        }
+        fs::create_dir(base.join("away")).expect("mkdir");
+        fs::write(base.join("away/stranger"), "x").expect("write");
+        let mounts = r#"{"folders":["away"],"held":["away"],"excluded":["away"]}"#;
+        db.set_meta("mounts", mounts).expect("mounts");
+        let known = scan_known_files(base, &guard.matcher);
+        assert!(!known.iter().any(|file| file.path.starts_with("away")));
     }
 
     /// Issue #506: the real question to the system, which tests cannot mount on.

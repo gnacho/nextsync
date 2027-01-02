@@ -739,10 +739,12 @@ impl Engine {
         // What left the scope is forgotten, whatever this run achieves. With
         // its row, a file that comes back into scope without one of its sides
         // would be deleted on the other (#384).
+        let excluded = |folder: &str| crate::local::ignored(folder, true, &self.cfg);
         if !self.cfg.dry_run && !out_of_scope.is_empty() {
             // First, so that the ETags are not trusted without these rows even
             // if this run ends here and the filters are put back.
             db.set_meta(FILTERS, "")?;
+            Mounts::exclude(&db, excluded)?;
             for entry in &out_of_scope {
                 db.remove(&entry.path)?;
             }
@@ -833,11 +835,10 @@ impl Engine {
         // Where a disk was mounted or removed since the last run, what is here
         // is not what was synchronized. Until it is again, that folder is not
         // part of the run on any side (#506).
-        let mut mounts = Mounts::for_run(&db, &scan.mounts, |folder| {
-            crate::local::ignored(folder, true, &self.cfg)
-        })?;
-        let left_alone =
+        let mut mounts = Mounts::for_run(&db, &scan.mounts)?;
+        let mut left_alone =
             mounts.changed_in_run(&scan.mounts, &local, &remote, complete, &db_entries);
+        left_alone.retain(|folder| !excluded(folder));
         let apart = |path: &str| covers(&left_alone, path);
         let (local_apart, local): (Vec<_>, Vec<_>) =
             local.into_iter().partition(|entry| apart(&entry.rel));
@@ -946,7 +947,7 @@ impl Engine {
             self.guard_deletes(&plan, &local, held_rows, &remote, &db_entries, &db);
         // Before anything is done, however the run ends.
         if !self.cfg.dry_run {
-            mounts.update(&scan.mounts, &left_alone);
+            mounts.update(&scan.mounts, &left_alone, excluded);
             mounts.store(&db)?;
             // Names that hold something cannot be seen under a mount either.
             if allowed_to_delete.is_ok() && left_alone.is_empty() {
@@ -1022,6 +1023,10 @@ impl Engine {
                 {
                     db.set_etag(path, "")?;
                 }
+            }
+            // Nor was what is in a folder that is left alone.
+            for entry in rows_apart.iter().filter(|e| e.is_dir) {
+                db.set_etag(&entry.path, "")?;
             }
             if left_alone.is_empty() {
                 db.set_meta(FULL_WALK, FULL_WALK_DONE)?;

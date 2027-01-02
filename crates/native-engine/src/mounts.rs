@@ -95,6 +95,10 @@ pub struct Mounts {
     /// The folders left alone, with the mount points in them.
     #[serde(default)]
     held: BTreeSet<String>,
+    /// Those that were excluded since. The journal has no rows of their files,
+    /// so whether their disk is back is all that can be told (#384).
+    #[serde(default)]
+    excluded: BTreeSet<String>,
 }
 
 impl Mounts {
@@ -114,20 +118,23 @@ impl Mounts {
     }
 
     /// What a run starts from. Without anything stored that is what it found,
-    /// because there is nothing to compare it with. A folder that is not
-    /// synchronized any more is forgotten.
-    pub(crate) fn for_run(
-        db: &StateDb,
-        now: &BTreeSet<String>,
-        ignored: impl Fn(&str) -> bool,
-    ) -> Result<Self> {
-        let mut mounts = Self::stored(db)?.unwrap_or_else(|| Self {
+    /// because there is nothing to compare it with.
+    pub(crate) fn for_run(db: &StateDb, now: &BTreeSet<String>) -> Result<Self> {
+        Ok(Self::stored(db)?.unwrap_or_else(|| Self {
             folders: now.clone(),
             ..Self::default()
-        });
-        mounts.folders.retain(|folder| !ignored(folder));
-        mounts.held.retain(|folder| !ignored(folder));
-        Ok(mounts)
+        }))
+    }
+
+    /// Note that the folders that are `ignored` now lose their rows.
+    pub(crate) fn exclude(db: &StateDb, ignored: impl Fn(&str) -> bool) -> Result<()> {
+        let Some(mut mounts) = Self::stored(db)? else {
+            return Ok(());
+        };
+        let known = mounts.folders.iter().chain(&mounts.held);
+        let out: Vec<String> = known.filter(|folder| ignored(folder)).cloned().collect();
+        mounts.excluded.extend(out);
+        mounts.store(db)
     }
 
     /// The folders to leave alone now that the mount points are `now`: those
@@ -160,7 +167,9 @@ impl Mounts {
             let found: Vec<Found> = files.map(&find).filter(|f| *f != Found::Gone).collect();
             let as_before = self.folders.contains(folder) == now.contains(folder);
             let same = found.iter().filter(|f| **f == Found::Same).count();
-            if found.contains(&Found::Missing) && !(as_before && same * 2 >= found.len()) {
+            let unknown = self.excluded.contains(folder) && !as_before;
+            if unknown || found.contains(&Found::Missing) && !(as_before && same * 2 >= found.len())
+            {
                 changed.push(folder.clone());
             }
         }
@@ -172,7 +181,8 @@ impl Mounts {
         self.held.is_empty() && self.folders == *now
     }
 
-    /// [`Self::changed`] for a run, which also knows a file by another name.
+    /// [`Self::changed`] for a run, which also knows a file by another name, and
+    /// what the server has in a folder without rows.
     pub(crate) fn changed_in_run(
         &self,
         now: &BTreeSet<String>,
@@ -188,7 +198,7 @@ impl Mounts {
         let here: BTreeMap<&str, &LocalEntry> = files().map(|l| (l.rel.as_str(), l)).collect();
         let on_server: HashSet<&str> = remote.iter().map(|r| r.path.as_str()).collect();
         let versions: HashSet<_> = files().map(|l| (l.inode, l.size, l.mtime)).collect();
-        self.changed(now, journal, |row| {
+        let mut changed = self.changed(now, journal, |row| {
             if complete && !on_server.contains(row.path.as_str()) {
                 Found::Gone
             } else if row.inode != 0 && versions.contains(&(row.inode, row.size, row.mtime)) {
@@ -198,12 +208,28 @@ impl Mounts {
                     Found::at_its_path(row, l.inode, l.size, l.mtime)
                 })
             }
-        })
+        });
+        changed.retain(|folder| {
+            let missing = |r: &RemoteEntry| {
+                !r.is_dir && within(&r.path, folder) && !here.contains_key(r.path.as_str())
+            };
+            !self.excluded.contains(folder) || !complete || remote.iter().any(missing)
+        });
+        changed
     }
 
-    /// Remember `now`, except in the folders left alone: they go on as soon as
-    /// they are what they were.
-    pub(crate) fn update(&mut self, now: &BTreeSet<String>, left_alone: &[String]) {
+    /// Remember `now`, except in the folders left alone, which go on as soon as
+    /// they are what they were, and in those that are `ignored` for now.
+    pub(crate) fn update(
+        &mut self,
+        now: &BTreeSet<String>,
+        left_alone: &[String],
+        ignored: impl Fn(&str) -> bool,
+    ) {
+        self.excluded
+            .retain(|folder| ignored(folder) || covers(left_alone, folder));
+        let out = self.excluded.iter().filter(|folder| ignored(folder));
+        let left_alone = &[left_alone, &out.cloned().collect::<Vec<_>>()].concat();
         self.folders.retain(|folder| covers(left_alone, folder));
         // With the disks mounted below them, which have to be back as well.
         self.held = self.folders.iter().chain(left_alone).cloned().collect();
@@ -561,6 +587,206 @@ mod tests {
         case.mounts(&[]);
         assert!(case.try_run(&cfg).unwrap().mounts_changed.is_empty());
         assert!(case.writes().is_empty());
+    }
+
+    /// The journal forgets the files of an excluded folder (#384), but not that
+    /// its disk is away: without the pattern it is left alone again.
+    #[test]
+    fn a_folder_left_alone_still_is_after_it_was_excluded() {
+        for (before, after) in [(vec![], vec!["docs/sub"]), (vec!["docs/sub"], vec![])] {
+            let case = Case::synced(&FILES, &before);
+            let mut excluded = case.config();
+            excluded.exclude_patterns = vec!["sub".into()];
+            case.swap("docs/sub");
+            case.mounts(&after);
+            case.write("docs/sub/stranger", "not to be uploaded");
+            assert_eq!(case.run().mounts_changed, ["docs/sub"]);
+            for _ in 0..2 {
+                let run = case.try_run(&excluded).unwrap();
+                assert!(run.mounts_changed.is_empty());
+                assert_eq!(run.errors, 0);
+            }
+            for _ in 0..3 {
+                let run = case.run();
+                assert_eq!(run.mounts_changed, ["docs/sub"], "{before:?}");
+                assert_eq!((run.downloaded, run.conflicts), (0, 0));
+            }
+            assert!(case.writes().is_empty());
+            assert!(case.read("docs/sub/a").is_none());
+
+            // What was deleted or edited on the disk meanwhile is no deletion.
+            case.swap_back("docs/sub");
+            case.mounts(&before);
+            std::fs::remove_file(case.path("docs/sub/in/b")).unwrap();
+            case.write("docs/sub/a", "edited on the disk");
+            let back = case.run();
+            assert!(back.mounts_changed.is_empty());
+            assert_eq!((back.errors, back.conflicts), (0, 1));
+            case.run();
+            let writes = case.writes();
+            assert!(
+                !writes.iter().any(|w| w.starts_with("DELETE")),
+                "{writes:?}"
+            );
+            assert_eq!(case.read("docs/sub/in/b").unwrap(), "docs/sub/in/b");
+            assert_eq!(case.server.read("docs/sub/a").unwrap(), "docs/sub/a");
+            let case_run = case.run();
+            assert_eq!((case_run.downloaded, case_run.uploaded), (0, 0));
+        }
+    }
+
+    /// The run that forgets the files may end before it gets to the mounts.
+    #[test]
+    fn a_run_that_fails_after_an_exclusion_releases_nothing() {
+        let case = Case::synced(&FILES, &["docs/sub"]);
+        case.swap("docs/sub");
+        case.mounts(&[]);
+        case.run();
+        let mut excluded = case.config();
+        excluded.exclude_patterns = vec!["sub".into()];
+        // A folder that cannot be read ends the run in the local scan.
+        use std::os::unix::fs::PermissionsExt;
+        let closed = case.path("closed");
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+        assert!(case.try_run(&excluded).is_err());
+        std::fs::remove_dir(&closed).unwrap();
+
+        assert_eq!(case.run().mounts_changed, ["docs/sub"]);
+        assert!(case.read("docs/sub/a").is_none());
+        assert!(case.writes().is_empty());
+    }
+
+    /// The disk is removed while its folder is excluded.
+    #[test]
+    fn a_disk_removed_while_its_folder_was_excluded_is_missed() {
+        let case = Case::synced(&FILES, &["docs/sub"]);
+        let mut excluded = case.config();
+        excluded.exclude_patterns = vec!["sub".into()];
+        case.try_run(&excluded).unwrap();
+        case.swap("docs/sub");
+        case.mounts(&[]);
+        case.try_run(&excluded).unwrap();
+        for _ in 0..2 {
+            let run = case.run();
+            assert_eq!(run.mounts_changed, ["docs/sub"]);
+            assert_eq!(run.downloaded, 0);
+        }
+        assert!(case.writes().is_empty());
+        case.swap_back("docs/sub");
+        case.mounts(&["docs/sub"]);
+        assert!(case.run().mounts_changed.is_empty());
+        assert!(case.writes().is_empty());
+
+        // With the disk in its place all along there is nothing to miss.
+        case.try_run(&excluded).unwrap();
+        assert!(case.run().mounts_changed.is_empty());
+        std::fs::remove_file(case.path("docs/sub/a")).unwrap();
+        case.run();
+        assert_eq!(case.writes(), ["DELETE docs/sub/a"]);
+    }
+
+    /// Both ways out of a change that is meant to last also work without the
+    /// rows of the files.
+    #[test]
+    fn a_folder_that_was_excluded_can_go_on_without_its_disk() {
+        for copied in [false, true] {
+            let case = Case::synced(&FILES, &["docs/sub"]);
+            let mut excluded = case.config();
+            excluded.exclude_patterns = vec!["sub".into()];
+            case.swap("docs/sub");
+            case.mounts(&[]);
+            case.run();
+            case.try_run(&excluded).unwrap();
+            assert_eq!(case.run().mounts_changed, ["docs/sub"]);
+            if copied {
+                std::fs::create_dir(case.path("docs/sub/in")).unwrap();
+                case.write("docs/sub/a", "docs/sub/a");
+                assert_eq!(case.run().mounts_changed, ["docs/sub"], "not all");
+                case.write("docs/sub/in/b", "docs/sub/in/b");
+            } else {
+                case.server.remove("docs/sub/a");
+                case.server.remove("docs/sub/in/b");
+            }
+            case.write("docs/sub/fresh", "x");
+            case.server.take_log();
+            case.server.fail("PROPFIND", "docs/sub", 500, 1);
+            assert_eq!(case.run().mounts_changed, ["docs/sub"], "not listed");
+            let run = case.run();
+            assert!(run.mounts_changed.is_empty(), "{copied} {run:?}");
+            assert_eq!(run.conflicts, 0);
+            case.run();
+            let writes = case.writes();
+            assert!(writes.contains(&"PUT docs/sub/fresh".to_string()));
+            assert!(!writes.iter().any(|w| w.starts_with("DELETE docs/sub/a")));
+        }
+    }
+
+    /// Hidden files come into scope (#384) while a disk is away. Nothing in its
+    /// folder is compared or downloaded until it is back, and then all of it is.
+    #[test]
+    fn hidden_files_in_a_folder_left_alone_wait_for_its_disk() {
+        for (before, after) in [(vec![], vec!["docs/sub"]), (vec!["docs/sub"], vec![])] {
+            let files: Vec<&str> = [
+                &FILES[..],
+                &[
+                    "docs/.out",
+                    "docs/sub/.new",
+                    "docs/sub/.same",
+                    "docs/sub/.other",
+                ],
+            ]
+            .concat();
+            let case = Case::synced(&files, &before);
+            case.write("docs/sub/.same", "docs/sub/.same");
+            case.write("docs/sub/.other", "docs/sub/.OTHER");
+            case.swap("docs/sub");
+            case.mounts(&after);
+            case.write("docs/sub/.same", "of another disk");
+            case.run();
+            let mut hidden = case.config();
+            hidden.sync_hidden_files = true;
+            case.server.take_log();
+            for n in 0..3 {
+                let run = case.try_run(&hidden).unwrap();
+                assert_eq!(run.mounts_changed, ["docs/sub"]);
+                assert_eq!((run.errors, run.conflicts), (0, 0));
+                assert_eq!(run.downloaded, (n == 0) as u32, "only docs/.out");
+            }
+            let log = case.server.take_log();
+            let moved = log.iter().filter(|l| !l.starts_with("PROPFIND"));
+            assert_eq!(moved.collect::<Vec<_>>(), ["GET docs/.out"]);
+            assert_eq!(case.read("docs/sub/.same").unwrap(), "of another disk");
+
+            case.swap_back("docs/sub");
+            case.mounts(&before);
+            let back = case.try_run(&hidden).unwrap();
+            assert!(back.mounts_changed.is_empty());
+            assert_eq!((back.errors, back.conflicts), (0, 1), "{back:?}");
+            assert_eq!(case.read("docs/sub/.new").unwrap(), "docs/sub/.new");
+            assert_eq!(case.read("docs/sub/.other").unwrap(), "docs/sub/.other");
+            assert!(case.writes().is_empty());
+        }
+    }
+
+    /// Neither what is left alone nor what is excluded counts as deleted.
+    #[test]
+    fn what_is_left_alone_or_excluded_is_no_deletion() {
+        let files: Vec<String> = ["away", "out", "k"]
+            .iter()
+            .flat_map(|dir| (0..20).map(move |i| format!("{dir}/{i}")))
+            .collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let case = Case::synced(&files, &["away"]);
+        let mut cfg = case.config();
+        cfg.exclude_patterns = vec!["out".into()];
+        case.swap("away");
+        case.mounts(&[]);
+        std::fs::remove_dir_all(case.path("out")).unwrap();
+        std::fs::remove_file(case.path("k/1")).unwrap();
+        let run = case.try_run(&cfg).unwrap();
+        assert_eq!((run.deleted_remote, run.errors), (1, 0));
+        assert_eq!(case.writes(), ["DELETE k/1"]);
     }
 
     /// A name that cannot travel holds a deletion (#451). It is not gone because
