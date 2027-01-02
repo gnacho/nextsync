@@ -599,6 +599,13 @@ pub fn validate_config(value: Value) -> Result<Config, ConfigError> {
     })
 }
 
+const OVERLAP: &str =
+    "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.";
+/// The same, about a file being imported: there is no folder to choose there,
+/// and the copy an import keeps may have overlaps it was allowed to have.
+const OVERLAP_IN_FILE: &str =
+    "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.";
+
 /// Read an exported configuration, from this version or an older one.
 ///
 /// Unlike [`validate_config`], which fills in whatever is missing, this refuses
@@ -618,7 +625,7 @@ pub fn parse_export(content: &[u8]) -> Result<Config, ConfigError> {
     if !has_accounts {
         return Err(foreign());
     }
-    let config = validate_config(value)?;
+    let config = validate_config(value).map_err(in_file)?;
     let mut ids = HashSet::new();
     if !config
         .accounts
@@ -630,9 +637,16 @@ pub fn parse_export(content: &[u8]) -> Result<Config, ConfigError> {
         ));
     }
     match first_overlap(&config.accounts) {
-        Some(error) => Err(error),
+        Some(error) => Err(in_file(error)),
         None => Ok(config),
     }
+}
+
+fn in_file(mut error: ConfigError) -> ConfigError {
+    if error.message == OVERLAP {
+        error.message = OVERLAP_IN_FILE.to_string();
+    }
+    error
 }
 
 /// Default local sync root (`$HOME/NextCloud`), as in `util/paths.py`.
@@ -821,6 +835,11 @@ impl ConfigStore {
     /// [`ConfigStore::remove_folder`].
     pub fn import(&self, imported: &Config) -> Result<(), ConfigError> {
         let current = self.load();
+        let mut imported = imported.clone();
+        if let Ok(current) = &current {
+            keep_current_folders(current, &mut imported);
+        }
+        let imported = &imported;
         // Importing the same file again must not lose the earlier copy.
         if current.as_ref() != Ok(imported) {
             self.back_up()?;
@@ -857,6 +876,9 @@ impl ConfigStore {
         }
         config.accounts = kept;
         self.save(&config)?;
+        for account in &removed {
+            native_engine::user_id::forget(&account.server_url, &account.login_name);
+        }
         for folder in removed.iter().flat_map(|account| &account.folders) {
             set_aside_journal(&folder.local_root);
         }
@@ -1008,7 +1030,7 @@ pub fn require_separate<'a>(
 
 fn overlap_error(local_root: &str, other: &str) -> ConfigError {
     ConfigError::with_values(
-        "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.",
+        OVERLAP,
         vec![
             ("{folder}", local_root.to_string()),
             ("{other}", other.to_string()),
@@ -1036,16 +1058,43 @@ fn folders_on(accounts: &[AccountConfig], local_root: &str) -> usize {
         .count()
 }
 
+/// A pair that is already configured stays as it is here, however the import
+/// writes it. Its deletion guard manifest and its id follow the local path as
+/// written: another spelling would drop deletions waiting for an answer.
+fn keep_current_folders(current: &Config, imported: &mut Config) {
+    let known: Vec<_> = current
+        .accounts
+        .iter()
+        .flat_map(|account| folder_pairs(account).into_iter().zip(&account.folders))
+        .collect();
+    for account in &mut imported.accounts {
+        let pairs = folder_pairs(account);
+        for (folder, pair) in account.folders.iter_mut().zip(pairs) {
+            let mut same = known.iter().filter(|(old, _)| *old == pair);
+            // Old settings may have a pair twice: the same spelling wins.
+            let old = same
+                .clone()
+                .find(|(_, old)| old.id == folder.id)
+                .or_else(|| same.next());
+            if let Some((_, old)) = old {
+                *folder = (*old).clone();
+            }
+        }
+    }
+}
+
 /// What makes a folder pair, including the space its fingerprint leaves out.
+/// A trailing slash or a symlink does not make it another pair.
 fn folder_pairs(account: &AccountConfig) -> Vec<(String, Option<String>)> {
     account
         .folders
         .iter()
         .map(|folder| {
+            let local_root = canonical_sync_root(Path::new(&folder.local_root));
             let id = folder_fingerprint(
                 &account.server_url,
                 &account.login_name,
-                &folder.local_root,
+                &local_root.to_string_lossy(),
                 &folder.remote_path,
             );
             (id, folder.space_id.clone())
@@ -2864,6 +2913,21 @@ mod tests {
     }
 
     #[test]
+    fn the_import_error_about_overlaps_is_translated() {
+        use crate::util::i18n::{reset_locale, set_locale, Locale};
+        let error = parse_export(&export(json!([exported_account(
+            "alice",
+            &["/data/nc", "/data/nc/work"]
+        )])))
+        .unwrap_err();
+        set_locale(Locale::Spanish);
+        let localized = error.localized();
+        reset_locale();
+        assert!(localized.contains("vuelve a importarlo"), "{localized}");
+        assert!(localized.contains("/data/nc/work"), "{localized}");
+    }
+
+    #[test]
     fn adding_a_folder_sets_aside_a_journal_without_identity() {
         let dir = tempdir().unwrap();
         let store = ConfigStore::with_path(dir.path().join("settings.json"));
@@ -3045,12 +3109,14 @@ mod tests {
         ] {
             let error = parse_export(&export(accounts)).unwrap_err().to_string();
             assert!(error.contains("/data/nc"), "{error}");
+            assert!(error.contains("Edit the file"), "{error}");
         }
         let mut same_pair = exported_account("alice", &["/data/nc"]);
         let folder = same_pair["folders"][0].clone();
         same_pair["folders"].as_array_mut().unwrap().push(folder);
         let error = parse_export(&export(json!([same_pair]))).unwrap_err();
         assert!(error.to_string().contains("/data/nc"));
+        assert!(error.to_string().contains("Edit the file"), "{error}");
     }
 
     #[test]
@@ -3105,6 +3171,168 @@ mod tests {
         assert!(!dropped.exists() && previous(&dropped).is_file());
     }
 
+    #[test]
+    fn importing_keeps_the_journal_of_a_folder_written_another_way() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        for (root, remote) in [(&one, "/A"), (&two, "/B")] {
+            store
+                .add_folder(&alice, &folder_fixture(root.to_str().unwrap(), remote))
+                .unwrap();
+        }
+        let (identified, unidentified) = (journal_in(&one, Some("x")), journal_in(&two, None));
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&two, &link).unwrap();
+        let mut config = store.load().unwrap();
+        config.accounts[0].folders[0].local_root = format!("{}/", one.display());
+        config.accounts[0].folders[1].local_root = link.to_string_lossy().into_owned();
+
+        store.import(&config).unwrap();
+
+        assert!(identified.is_file() && unidentified.is_file());
+        assert!(!previous(&identified).exists() && !previous(&unidentified).exists());
+    }
+
+    /// The deletion guard's manifest, the folder id and the runtime behind it
+    /// follow the path as written: another spelling must not replace it.
+    #[test]
+    fn importing_a_folder_written_another_way_changes_nothing_of_it() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let root = dir.path().join("one");
+        std::fs::create_dir(&root).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let mut folder = folder_fixture(root.to_str().unwrap(), "/A");
+        folder.size_confirmed = true;
+        store.add_folder(&alice, &folder).unwrap();
+        let before = store.load().unwrap();
+        let original = std::fs::read(dir.path().join("settings.json")).unwrap();
+
+        let (parent, link) = (dir.path().display(), link.display());
+        for spelling in [
+            format!("{parent}/one/"),
+            format!("{parent}/./one"),
+            format!("{parent}/one/../one"),
+            link.to_string(),
+        ] {
+            let mut exported = before.clone();
+            exported.general.autostart = !before.general.autostart;
+            exported.accounts[0].folders[0] = folder_fixture(&spelling, "/A/");
+            let imported = parse_export(&serde_json::to_vec(&exported).unwrap()).unwrap();
+            std::fs::write(dir.path().join("settings.json"), &original).unwrap();
+
+            store.import(&imported).unwrap();
+            // The same file again must not replace the copy.
+            store.import(&imported).unwrap();
+
+            let saved = store.load().unwrap();
+            assert_eq!(
+                saved.accounts[0].folders, before.accounts[0].folders,
+                "{spelling}"
+            );
+            assert_eq!(saved.general, exported.general);
+            assert_eq!(std::fs::read(store.backup_path()).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn importing_the_same_folder_with_another_remote_is_a_new_pair() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        for (root, remote) in [(&one, "/A"), (&two, "/B")] {
+            let mut folder = folder_fixture(root.to_str().unwrap(), remote);
+            folder.size_confirmed = true;
+            store.add_folder(&alice, &folder).unwrap();
+        }
+        let (identified, unidentified) = (journal_in(&one, Some("x")), journal_in(&two, None));
+        let before = store.load().unwrap();
+        let mut exported = before.clone();
+        exported.accounts[0].folders = vec![
+            folder_fixture(&format!("{}/", one.display()), "/Other"),
+            folder_fixture(two.to_str().unwrap(), "/Another"),
+        ];
+        let imported = parse_export(&serde_json::to_vec(&exported).unwrap()).unwrap();
+
+        store.import(&imported).unwrap();
+
+        let saved = store.load().unwrap().accounts.remove(0).folders;
+        assert_eq!(saved, imported.accounts[0].folders);
+        for (new, old) in saved.iter().zip(&before.accounts[0].folders) {
+            assert_ne!(new.id, old.id);
+            assert!(!new.size_confirmed);
+        }
+        for journal in [identified, unidentified] {
+            assert!(!journal.exists() && previous(&journal).is_file());
+        }
+    }
+
+    /// Settings from before issue #371 may hold one folder under two spellings,
+    /// each with its own state.
+    #[test]
+    fn an_import_does_not_swap_two_spellings_of_one_folder() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let mut alice = account_fixture("https://cloud.example.com", "alice");
+        alice.folders = vec![
+            folder_fixture("/data/nc", "/A"),
+            folder_fixture("/data/nc/", "/A"),
+        ];
+        store
+            .save(&Config {
+                accounts: vec![alice],
+                ..Config::default()
+            })
+            .unwrap();
+        let mut imported = store.load().unwrap();
+        imported.accounts[0].folders.remove(0);
+
+        store.import(&imported).unwrap();
+
+        assert_eq!(store.load().unwrap(), imported);
+    }
+
+    #[test]
+    fn an_import_that_cannot_save_keeps_the_journals() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let store = ConfigStore::with_path(path.clone());
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let root = dir.path().join("one");
+        store
+            .add_folder(&alice, &folder_fixture(root.to_str().unwrap(), "/A"))
+            .unwrap();
+        let journal = journal_in(&root, Some("x"));
+        let before = store.load().unwrap();
+        // Directories where `save` wants its temporary files. The backup uses
+        // other names, so only the save fails.
+        let next = TMP_SEQUENCE.load(Ordering::Relaxed);
+        for sequence in next..next + 2000 {
+            let name = format!("settings.json.tmp-{}-{sequence}", std::process::id());
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+
+        let error = store.import(&Config::default()).unwrap_err();
+
+        assert!(error.message.starts_with("Could not save "), "{error}");
+        assert!(store.backup_path().is_file());
+        assert_eq!(store.load().unwrap(), before);
+        assert!(journal.is_file() && !previous(&journal).exists());
+    }
+
     /// "Sign in again" with another user before the first run gave the journal
     /// its identity: the engine would adopt it for the new user.
     #[test]
@@ -3151,5 +3379,28 @@ mod tests {
         store.update_account(&account).unwrap();
 
         assert!(journal.is_file());
+    }
+
+    /// Issue #396: "remove the account and add it again" is the way out when a
+    /// login belongs to another user, so removing forgets the old user id.
+    #[test]
+    fn removing_an_account_forgets_its_user_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let server = "https://forget-user-id.example.com";
+        let answer = |id: &str| format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#).into_bytes();
+        let confirm = |id| native_engine::user_id::confirm(server, "ana@example.com", &answer(id));
+        let account: AccountConfig = serde_json::from_value(serde_json::json!({
+            "id": account_id(server, "ana@example.com"),
+            "server_url": server,
+            "login_name": "ana@example.com",
+        }))
+        .unwrap();
+        let id = store.add_account(&account).unwrap();
+
+        assert!(confirm("ana"));
+        assert!(!confirm("eve"));
+        assert!(store.remove_account(&id).unwrap());
+        assert!(confirm("eve"));
     }
 }

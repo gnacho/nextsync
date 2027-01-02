@@ -15,6 +15,10 @@ use std::sync::{Mutex, PoisonError};
 /// Path of the endpoint that describes the signed-in user.
 pub const ENDPOINT: &str = "/ocs/v2.php/cloud/user?format=json";
 
+/// Printed when the server answers with something that is not a usable id.
+const UNUSABLE: &str =
+    "user id: the server's answer has none that can be used, using the login name";
+
 /// Ids already answered, by server and login, until the process ends.
 static KNOWN: Mutex<Option<HashMap<(String, String), String>>> = Mutex::new(None);
 
@@ -26,11 +30,38 @@ pub fn path_segment(server: &str, login: &str, ask: impl FnOnce() -> Option<Vec<
     let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let cached = known().as_ref().and_then(|ids| ids.get(&key).cloned());
     let id = cached.or_else(|| {
-        let id = parse(&ask()?)?;
+        let Some(id) = parse(&ask()?) else {
+            // Not `log::warn!`: the app installs no logger.
+            eprintln!("{UNUSABLE}");
+            return None;
+        };
         known().get_or_insert_default().insert(key, id.clone());
         Some(id)
     });
     percent_encode_path(id.as_deref().unwrap_or(login)).replace('/', "%2F")
+}
+
+/// Whether `body`, the answer of [`ENDPOINT`] to a new sign-in, describes the
+/// user this login already answered for. A different id is not remembered.
+/// With nothing to compare with, the new id is kept.
+pub fn confirm(server: &str, login: &str, body: &[u8]) -> bool {
+    let Some(id) = parse(body) else {
+        return true;
+    };
+    let key = (server.trim_end_matches('/').to_string(), login.to_string());
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    *known
+        .get_or_insert_default()
+        .entry(key)
+        .or_insert_with(|| id.clone())
+        == id
+}
+
+/// Ask again next time: the account of this login was removed.
+pub fn forget(server: &str, login: &str) {
+    let key = (server.trim_end_matches('/').to_string(), login.to_string());
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    known.get_or_insert_default().remove(&key);
 }
 
 /// `ocs.data.id`, unless it could not be one path segment.
@@ -38,4 +69,50 @@ fn parse(body: &[u8]) -> Option<String> {
     let json: serde_json::Value = serde_json::from_slice(body).ok()?;
     let id = json.pointer("/ocs/data/id")?.as_str()?;
     (!id.is_empty() && !id.contains('/') && crate::is_safe_rel(id)).then(|| id.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn answer(id: &str) -> Option<Vec<u8>> {
+        Some(format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#).into_bytes())
+    }
+
+    #[test]
+    fn two_accounts_on_one_server_keep_their_own_id() {
+        let server = "https://cloud.example.com/two-accounts";
+        let alice = "alice@example.com";
+        let bob = "bob@example.com";
+        assert_eq!(path_segment(server, alice, || answer("alice")), "alice");
+        assert_eq!(path_segment(server, bob, || answer("bob")), "bob");
+        assert_eq!(path_segment(server, alice, || None), "alice");
+        assert_eq!(path_segment(server, bob, || None), "bob");
+    }
+
+    /// Runs itself again to read what it prints.
+    #[test]
+    fn an_unusable_answer_leaves_a_trace_without_its_data() {
+        const CHILD: &str = "NEXTSYNC_TEST_UNUSABLE_ID";
+        if std::env::var_os(CHILD).is_some() {
+            let server = "https://cloud.example.com/unusable";
+            let portal = b"<html>sign in</html>".to_vec();
+            path_segment(server, "alice@example.com", || Some(portal));
+            path_segment(server, "alice@example.com", || answer("se/cret"));
+            return;
+        }
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("user_id::tests::an_unusable_answer_leaves_a_trace_without_its_data")
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        assert_eq!(log.matches(UNUSABLE).count(), 2, "{log}");
+        for private in ["alice", "cloud.example.com", "cret", "html"] {
+            assert!(!log.contains(private), "{log}");
+        }
+    }
 }

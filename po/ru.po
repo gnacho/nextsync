@@ -2061,10 +2061,6 @@ msgid "Could not save credentials."
 msgstr "Не удалось сохранить учётные данные."
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "Не удалось обновить учётную запись."
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Вход выполнен."
 
@@ -2235,10 +2231,6 @@ msgid "The server rejected the account credentials."
 msgstr "Сервер отклонил учётные данные учётной записи."
 
 #: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "Связка ключей заблокирована."
-
-#: src/core/notifications.rs
 msgid "A synchronization failed."
 msgstr "Сбой синхронизации."
 
@@ -2369,6 +2361,39 @@ msgstr "Из корзины сервера восстановлено элеме
 #: src/ui/server_trash.rs
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Элементы, которые не удалось восстановить, остаются в корзине сервера."
+
+msgid "{count} item was not tried."
+msgstr "Не обработано элементов: {count}."
+
+msgid "{count} items were not tried."
+msgstr "Элементов не обработано: {count}."
+
+msgid "Restore from the server trash?"
+msgstr "Восстановить из корзины сервера?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "Элементов в корзине сервера к восстановлению: {count}."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "Элементов в корзине сервера будет восстановлено: {count}."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Сюда входят элементы, не показанные в списке."
+
+msgid "The server did not allow the restore."
+msgstr "Сервер не разрешил восстановление."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Уже восстановлено или удалено из корзины сервера."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "Файл заблокирован на сервере. Повторите попытку позже."
+
+msgid "Not enough free space on the server."
+msgstr "На сервере недостаточно свободного места."
+
+msgid "The server returned HTTP {status}."
+msgstr "Сервер вернул HTTP {status}."
 
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
@@ -3013,6 +3038,10 @@ msgstr "Мониторинг изменений в папке {folder} прер�
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} и {other}: это одна и та же локальная папка, или одна содержит другую. Выберите отдельные папки."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} и {other}: это одна и та же локальная папка, или одна содержит другую. Исправьте файл так, чтобы это были отдельные папки, и импортируйте его снова."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Эту папку нельзя переместить в корзину: она пересекается с {folder}, которая тоже синхронизируется."
@@ -3038,6 +3067,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "Ваши учётные записи, папки и настройки будут заменены данными из файла. Текущая конфигурация будет сохранена в {file}."
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Эти учётные записи будут удалены: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "При импорте файлы не удаляются."
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "Заменить"
 
@@ -3048,3 +3085,43 @@ msgstr "Не удалось загрузить конфигурацию"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Синхронизация не выполняется. Файл не изменён: исправьте или переместите его и снова откройте NextSync."
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "не синхронизировано: такое имя нельзя использовать в этой системе"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Некоторые удаления не применяются, пока существуют эти имена:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "не удалось получить список:"
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "Связка ключей заблокирована. Разблокируйте её для синхронизации."
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "Нет службы связки ключей. Установите или запустите её для синхронизации."
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "Связка ключей недоступна"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "Связка паролей недоступна"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "Синхронизация заблокирована: связка ключей недоступна"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "Чтобы использовать другое имя пользователя, добавьте его как новую учётную запись."
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "Это имя пользователя теперь принадлежит другому человеку. Ничего не сохранено. Удалите учётную запись и добавьте её снова."

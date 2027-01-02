@@ -38,6 +38,7 @@
 //!   private validator in `storage::config`.
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 
 use libadwaita::prelude::*;
@@ -52,7 +53,7 @@ use crate::core::triggers::TriggerSettings;
 use crate::nextcloud::api::{
     default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace,
 };
-use crate::nextcloud::credentials::CredentialsStore;
+use crate::nextcloud::credentials::{CredentialError, CredentialsStore};
 use crate::nextcloud::provider::Provider;
 use crate::storage::config::{
     default_sync_root_for, expanduser, parse_export, remote_path_for, validate_pattern,
@@ -305,7 +306,7 @@ fn build_account_page(
     page.add(&account_connection_group(
         store, account_id, account, callbacks,
     ));
-    for group in account_action_groups(store, account_id, account, callbacks, host) {
+    for group in account_action_groups(account_id, account, callbacks, host) {
         page.add(&group);
     }
     page
@@ -1039,7 +1040,7 @@ fn build_advanced_page(
         .pixel_size(16)
         .build();
     log_folder.add_suffix(&next);
-    log_folder.connect_activated(|_| open_log_folder());
+    log_folder.connect_activated(open_log_folder);
     logging_group.add(&log_folder);
 
     logging_group.add(
@@ -1261,7 +1262,6 @@ pub(crate) fn deletion_guard_group(
 
 /// Authentication and account-removal groups for the Account page.
 fn account_action_groups(
-    store: &ConfigStore,
     account_id: &str,
     account: &AccountConfig,
     callbacks: &SettingsCallbacks,
@@ -1285,14 +1285,12 @@ fn account_action_groups(
         .pixel_size(16)
         .build();
     sign_in_again.add_suffix(&auth_next);
-    let store_for_signin = store.clone();
     let account_id_for_signin = account_id.to_string();
     let account_for_signin = account.clone();
     let host_for_signin = host.clone();
     let callbacks_for_signin = callbacks.clone();
     sign_in_again.connect_activated(move |_| {
         present_sign_in_again_dialog(
-            &store_for_signin,
             &account_id_for_signin,
             &account_for_signin,
             &host_for_signin,
@@ -2246,16 +2244,13 @@ fn populate_remote_picker(
 /// result (e.g. a missing icon asset) reverts the switch to the real state
 /// and surfaces a toast.
 /// Open the log folder in the file manager, creating it when missing.
-fn open_log_folder() {
+fn open_log_folder(row: &libadwaita::ActionRow) {
     let directory = state_dir();
     if let Err(error) = std::fs::create_dir_all(&directory) {
         eprintln!("Settings: could not create log folder: {error}");
         return;
     }
-    let _ = gio::AppInfo::launch_default_for_uri(
-        &format!("file://{}", directory.display()),
-        None::<&gio::AppLaunchContext>,
-    );
+    crate::ui::open::open_path(crate::ui::open::window_of(row).as_ref(), &directory);
 }
 
 // ---------------------------------------------------------------------------
@@ -2517,12 +2512,38 @@ fn typed_confirmation_matches(text: &str) -> bool {
     text.trim().eq_ignore_ascii_case("remove")
 }
 
+/// The user name as "Sign in again" shows it: to be read, not changed.
+fn sign_in_username_row(login_name: &str) -> libadwaita::EntryRow {
+    let row = libadwaita::EntryRow::builder()
+        .title(t("Username"))
+        .editable(false)
+        .build();
+    row.set_text(login_name);
+    row
+}
+
+/// What "Sign in again" does with the server's answer: only a confirmed
+/// sign-in reaches the keyring. The error is the message to show.
+fn finish_sign_in(
+    result: Result<bool, ApiError>,
+    save: impl FnOnce() -> Result<(), CredentialError>,
+) -> Result<(), String> {
+    match result {
+        Ok(true) => save().map_err(|err| format!("{} {err}", t("Could not save credentials."))),
+        Ok(false) => Err(t("This user name now belongs to another person. Nothing was saved. Remove the account and add it again.").to_string()),
+        Err(ApiError::AuthRejected) => {
+            Err(t("Could not authenticate with the server.").to_string())
+        }
+        Err(other) => Err(other.to_string()),
+    }
+}
+
 /// Re-enter the credentials for an account without removing it. The dialog
-/// validates against the server, then stores the new password in the keyring
-/// and updates the login name if it changed. Stays open with an inline error
-/// on failure so the user can retry without losing what they typed.
+/// validates against the server, then stores the new password in the keyring.
+/// The user name stays: the account is identified by it (issue #396). Stays
+/// open with an inline error on failure so the user can retry without losing
+/// what they typed.
 fn present_sign_in_again_dialog(
-    store: &ConfigStore,
     account_id: &str,
     account: &AccountConfig,
     host: &SettingsHost,
@@ -2536,8 +2557,7 @@ fn present_sign_in_again_dialog(
     );
     let entry_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
 
-    let username = libadwaita::EntryRow::builder().title(t("Username")).build();
-    username.set_text(&account.login_name);
+    let username = sign_in_username_row(&account.login_name);
 
     let password = libadwaita::PasswordEntryRow::new();
     password.set_title(t("Password"));
@@ -2549,6 +2569,14 @@ fn present_sign_in_again_dialog(
         .build();
 
     entry_box.append(&username);
+    entry_box.append(
+        &gtk4::Label::builder()
+            .label(t("To use another user name, add it as a new account."))
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["caption", "dim-label"])
+            .build(),
+    );
     entry_box.append(&password);
     entry_box.append(&status);
     dialog.set_extra_child(Some(&entry_box));
@@ -2558,10 +2586,10 @@ fn present_sign_in_again_dialog(
     dialog.set_response_appearance("signin", libadwaita::ResponseAppearance::Suggested);
     dialog.set_can_close(false);
 
-    let store = store.clone();
     let account_id = account_id.to_string();
     let server = account.server_url.clone();
-    let username_w = username.clone();
+    let provider = account.provider;
+    let user = account.login_name.clone();
     let password_w = password.clone();
     let status_w = status.clone();
     let parent_w = host.clone();
@@ -2574,9 +2602,8 @@ fn present_sign_in_again_dialog(
         if response != "signin" {
             return;
         }
-        let user = username_w.text().to_string();
         let pass = password_w.text().to_string();
-        if user.is_empty() || pass.is_empty() {
+        if pass.is_empty() {
             status_w.set_text(t("Username and password are required."));
             return;
         }
@@ -2586,12 +2613,10 @@ fn present_sign_in_again_dialog(
         let user_c = user.clone();
         let pass_c = pass.clone();
         let handle = gio::spawn_blocking(move || {
-            NextcloudApi::new().validate_credentials(&server_c, &user_c, &pass_c)
+            NextcloudApi::new().check_sign_in(provider, &server_c, &user_c, &pass_c)
         });
 
-        let store = store.clone();
         let account_id = account_id.clone();
-        let user_save = user.clone();
         let pass_save = pass.clone();
         let status_w2 = status_w.clone();
         let parent_w2 = parent_w.clone();
@@ -2607,19 +2632,8 @@ fn present_sign_in_again_dialog(
                     return;
                 }
             };
-            match result {
-                Ok(_) => {
-                    if let Err(err) = CredentialsStore::set(&account_id, &pass_save) {
-                        status_w2.set_text(&format!("{} {err}", t("Could not save credentials.")));
-                        return;
-                    }
-                    if let Err(err) = persist_account(&store, &account_id, |account| {
-                        account.login_name = user_save.clone();
-                    }) {
-                        status_w2
-                            .set_text(&format!("{} {err}", t("Could not update the account.")));
-                        return;
-                    }
+            match finish_sign_in(result, || CredentialsStore::set(&account_id, &pass_save)) {
+                Ok(()) => {
                     // Issue #72: the renewed credentials lift the
                     // credential-rejection gate and reconcile right away.
                     invoke(&on_credentials_renewed);
@@ -2627,12 +2641,7 @@ fn present_sign_in_again_dialog(
                     parent_w2.add_toast(toast);
                     dialog_w.force_close();
                 }
-                Err(ApiError::AuthRejected) => {
-                    status_w2.set_text(t("Could not authenticate with the server."));
-                }
-                Err(other) => {
-                    status_w2.set_text(&format!("{other}"));
-                }
+                Err(message) => status_w2.set_text(&message),
             }
         });
     });
@@ -2762,16 +2771,19 @@ fn import_configuration(
             let Ok(file) = result else {
                 return;
             };
-            let imported = std::fs::read(file.path().unwrap_or_default())
-                .map_err(|error| ConfigError::new(error.to_string()))
-                .and_then(|content| parse_export(&content));
-            let dialog = match imported {
+            let dialog = match read_export(&file.path().unwrap_or_default()) {
                 Ok(config) => import_confirmation(&store, config, &callbacks, parent.clone()),
                 Err(error) => import_failure(&error),
             };
             dialog.present(parent.as_ref());
         },
     );
+}
+
+/// The configuration in the file the user chose.
+fn read_export(path: &Path) -> Result<Config, ConfigError> {
+    let content = std::fs::read(path).map_err(|error| ConfigError::new(error.to_string()))?;
+    parse_export(&content)
 }
 
 /// Ask before replacing the configuration. `parent` is for the error dialog,
@@ -2782,13 +2794,29 @@ fn import_confirmation(
     callbacks: &SettingsCallbacks,
     parent: Option<gtk4::Widget>,
 ) -> libadwaita::AlertDialog {
-    let dialog = libadwaita::AlertDialog::new(
-        Some(t("Replace the current configuration?")),
-        Some(
-            &t("Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}.")
-                .replacen("{file}", &store.backup_path().to_string_lossy(), 1),
-        ),
-    );
+    let mut body = t("Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}.")
+        .replacen("{file}", &store.backup_path().to_string_lossy(), 1);
+    // Settings that do not load have no account to name.
+    let removed: Vec<String> = store
+        .load()
+        .unwrap_or_default()
+        .accounts
+        .iter()
+        .filter(|old| !config.accounts.iter().any(|new| new.id == old.id))
+        .map(|account| format!("{} ({})", account.login_name, account.server_url))
+        .collect();
+    if !removed.is_empty() {
+        body.push_str("\n\n");
+        body.push_str(&t("These accounts will be removed: {accounts}").replacen(
+            "{accounts}",
+            &removed.join(", "),
+            1,
+        ));
+    }
+    body.push_str("\n\n");
+    body.push_str(t("Importing does not delete any file."));
+    let dialog =
+        libadwaita::AlertDialog::new(Some(t("Replace the current configuration?")), Some(&body));
     dialog.add_response("cancel", t("Cancel"));
     dialog.add_response("replace", t("Replace"));
     dialog.set_response_appearance("replace", libadwaita::ResponseAppearance::Destructive);
@@ -3086,6 +3114,10 @@ mod tests {
             let dialog = import_confirmation(&store, imported.clone(), &callbacks, None);
             let backup = store.backup_path().to_string_lossy().into_owned();
             assert!(dialog.body().contains(&backup));
+            assert!(dialog.body().contains("alice (https://cloud.example.com)"));
+            assert!(dialog.body().contains("does not delete any file"));
+            let same = import_confirmation(&store, before.clone(), &callbacks, None);
+            assert!(!same.body().contains("alice"), "{}", same.body());
 
             dialog.emit_by_name::<()>("response", &[&"cancel"]);
             assert_eq!(store.load().unwrap(), before);
@@ -3099,6 +3131,22 @@ mod tests {
             assert_eq!(failure.body(), "This file is not a NextSync configuration.");
             reset_locale();
         });
+    }
+
+    /// `validate_config` would take an empty object and wipe the settings
+    /// (issue #398).
+    #[test]
+    fn the_chosen_file_has_to_be_an_export() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("export.json");
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!(
+            read_export(&file).unwrap_err().message,
+            "This file is not a NextSync configuration."
+        );
+        std::fs::write(&file, r#"{"schema_version": 7, "accounts": []}"#).unwrap();
+        assert!(read_export(&file).unwrap().accounts.is_empty());
+        assert!(read_export(&dir.path().join("missing.json")).is_err());
     }
 
     // ---- i18n --------------------------------------------------------------
@@ -3428,6 +3476,34 @@ mod tests {
                 Some(page::NETWORK)
             );
             reset_locale();
+        });
+    }
+
+    /// Issue #396: a refused or failed sign-in never reaches the keyring.
+    #[test]
+    fn only_a_confirmed_sign_in_is_saved() {
+        let saves = std::cell::Cell::new(0);
+        let finish = |result| {
+            finish_sign_in(result, || {
+                saves.set(saves.get() + 1);
+                Ok(())
+            })
+        };
+        assert!(finish(Ok(false)).is_err());
+        assert!(finish(Err(ApiError::AuthRejected)).is_err());
+        assert!(finish(Err(ApiError::InvalidResponse)).is_err());
+        assert_eq!(saves.get(), 0);
+        assert!(finish(Ok(true)).is_ok());
+        assert_eq!(saves.get(), 1);
+    }
+
+    /// Issue #396: the user name identifies the account.
+    #[test]
+    fn sign_in_again_does_not_let_the_user_name_change() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let row = sign_in_username_row("ana@example.com");
+            assert_eq!(row.text(), "ana@example.com");
+            assert!(!row.is_editable());
         });
     }
 }

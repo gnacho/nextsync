@@ -106,6 +106,8 @@ pub enum SyncOutcome {
     AuthFailed,
     /// The password keyring was locked during the credential lookup.
     KeyringLocked,
+    /// No password keyring service answered the credential lookup.
+    KeyringUnavailable,
     /// No credentials are stored for this account (issue #95).
     NoCredentials,
     /// Another configured folder uses the same local folder (issue #371).
@@ -1210,11 +1212,23 @@ impl SchedulerInner {
                 );
                 (false, false)
             }
+            // Both wait for the keyring: `keyring_locked` drives the retries.
             SyncOutcome::KeyringLocked => {
                 self.keyring_locked = true;
                 self.consecutive_failing_syncs += 1;
-                self.state
-                    .set(AppState::KeyringLocked, t("Password keyring is locked"));
+                self.state.set(
+                    AppState::KeyringLocked,
+                    t("Password keyring is locked. Unlock it to synchronize."),
+                );
+                (false, false)
+            }
+            SyncOutcome::KeyringUnavailable => {
+                self.keyring_locked = true;
+                self.consecutive_failing_syncs += 1;
+                self.state.set(
+                    AppState::KeyringUnavailable,
+                    t("No password keyring service. Install or start one to synchronize."),
+                );
                 (false, false)
             }
             SyncOutcome::ConfiguredTwice => {
@@ -1341,7 +1355,10 @@ impl SchedulerInner {
             // run re-reads the credentials and clears the flag once the
             // service is ready. The retry does not touch the visible
             // keyring-locked state.
-            if matches!(outcome, SyncOutcome::KeyringLocked) {
+            if matches!(
+                outcome,
+                SyncOutcome::KeyringLocked | SyncOutcome::KeyringUnavailable
+            ) {
                 self.queue.add(Trigger::Retry);
                 self.schedule_keyring_retry();
             }
@@ -2290,6 +2307,25 @@ mod tests {
         assert_eq!(runner.0.borrow().start_calls, 2);
         finish(&runner, SyncOutcome::Success);
         assert!(!scheduler.keyring_locked());
+        assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
+    }
+
+    /// Issue #397: a missing keyring service has its own state and message,
+    /// and is retried until it answers.
+    #[test]
+    fn a_missing_keyring_service_is_named_and_retried() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Startup);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::KeyringUnavailable);
+        let snapshot = scheduler.state().snapshot();
+        assert_eq!(snapshot.state, AppState::KeyringUnavailable);
+        assert!(snapshot.message.contains("keyring service"));
+
+        let retry_id = source.borrow().only_id();
+        fire_timer(&source, retry_id);
+        assert_eq!(runner.0.borrow().start_calls, 2);
+        finish(&runner, SyncOutcome::Success);
         assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
     }
 

@@ -2021,10 +2021,6 @@ msgid "Could not save credentials."
 msgstr "Anmeldedaten konnten nicht gespeichert werden."
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "Das Konto konnte nicht aktualisiert werden."
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Angemeldet."
 
@@ -2195,10 +2191,6 @@ msgid "The server rejected the account credentials."
 msgstr "Der Server hat die Anmeldedaten des Kontos abgelehnt."
 
 #: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "Der Passwortschlüsselbund ist gesperrt."
-
-#: src/core/notifications.rs
 msgid "A synchronization failed."
 msgstr "Eine Synchronisierung ist fehlgeschlagen."
 
@@ -2338,6 +2330,39 @@ msgid "Items that could not be restored stay in the server trash."
 msgstr ""
 "Elemente, die nicht wiederhergestellt werden konnten, verbleiben im "
 "Papierkorb des Servers."
+
+msgid "{count} item was not tried."
+msgstr "{count} Element wurde nicht versucht."
+
+msgid "{count} items were not tried."
+msgstr "{count} Elemente wurden nicht versucht."
+
+msgid "Restore from the server trash?"
+msgstr "Aus dem Papierkorb des Servers wiederherstellen?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "{count} Element im Papierkorb des Servers wird wiederhergestellt."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "{count} Elemente im Papierkorb des Servers werden wiederhergestellt."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Dazu gehören auch Elemente, die nicht in der Liste angezeigt werden."
+
+msgid "The server did not allow the restore."
+msgstr "Der Server hat die Wiederherstellung nicht erlaubt."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Bereits wiederhergestellt oder aus dem Papierkorb des Servers entfernt."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "Die Datei ist auf dem Server gesperrt. Versuchen Sie es später erneut."
+
+msgid "Not enough free space on the server."
+msgstr "Nicht genügend freier Speicherplatz auf dem Server."
+
+msgid "The server returned HTTP {status}."
+msgstr "Der Server hat HTTP {status} zurückgegeben."
 
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
@@ -3004,6 +3029,10 @@ msgstr "Die Änderungsüberwachung für {folder} wurde unterbrochen: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} und {other} sind derselbe lokale Ordner, oder einer enthält den anderen. Wählen Sie getrennte Ordner."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} und {other} sind derselbe lokale Ordner, oder einer enthält den anderen. Bearbeiten Sie die Datei so, dass es getrennte Ordner sind, und importieren Sie sie erneut."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Dieser Ordner kann nicht in den Papierkorb verschoben werden, weil er sich mit {folder} überschneidet, das ebenfalls synchronisiert wird."
@@ -3029,6 +3058,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "Ihre Konten, Ordner und Einstellungen werden durch die aus der Datei ersetzt. Die aktuelle Konfiguration wird als {file} gespeichert."
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Diese Konten werden entfernt: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "Beim Importieren werden keine Dateien gelöscht."
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "Ersetzen"
 
@@ -3039,3 +3076,43 @@ msgstr "Die Konfiguration konnte nicht geladen werden"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Es wird nichts synchronisiert. Die Datei wurde nicht verändert: Korrigieren oder verschieben Sie sie und öffnen Sie NextSync erneut."
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "nicht synchronisiert, der Name kann auf diesem System nicht verwendet werden"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Einige Löschungen werden nicht angewendet, solange diese Namen existieren:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "konnte nicht aufgelistet werden:"
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "Der Passwortschlüsselbund ist gesperrt. Entsperren Sie ihn, um zu synchronisieren."
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "Kein Schlüsselbunddienst. Installieren oder starten Sie einen, um zu synchronisieren."
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "Passwortschlüsselbund nicht verfügbar"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "Der Passwortschlüsselbund ist nicht verfügbar"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "Synchronisierung blockiert: Passwortschlüsselbund ist nicht verfügbar"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "Um einen anderen Benutzernamen zu verwenden, fügen Sie ihn als neues Konto hinzu."
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "Dieser Benutzername gehört jetzt einer anderen Person. Es wurde nichts gespeichert. Entfernen Sie das Konto und fügen Sie es erneut hinzu."

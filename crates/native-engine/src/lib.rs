@@ -17,6 +17,7 @@ pub mod local;
 pub mod reconcile;
 mod rename;
 pub mod transfer;
+mod unsynced;
 pub mod user_id;
 
 pub use db::{DbEntry, StateDb};
@@ -300,6 +301,8 @@ pub enum Error {
     /// The journal is damaged and cannot be rebuilt (#467).
     Journal(String),
     Xml(String),
+    /// The server answered with something that cannot be trusted.
+    Response(String),
     Cancelled,
     Safety(String),
     Config(String),
@@ -326,6 +329,7 @@ impl std::fmt::Display for Error {
             Error::Db(e) => write!(f, "database error: {e}"),
             Error::Journal(m) => write!(f, "{m}"),
             Error::Xml(m) => write!(f, "invalid xml: {m}"),
+            Error::Response(m) => write!(f, "bad server response: {m}"),
             Error::Cancelled => write!(f, "cancelled"),
             Error::Safety(m) => write!(f, "safety abort: {m}"),
             Error::Config(m) => write!(f, "configuration error: {m}"),

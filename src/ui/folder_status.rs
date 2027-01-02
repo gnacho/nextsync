@@ -61,6 +61,10 @@ pub fn folder_status_presentation(state: AppState) -> (&'static str, &'static st
             "io.github.gnacho.nextsync.row-error",
             t("Password Keyring Locked"),
         ),
+        AppState::KeyringUnavailable => (
+            "io.github.gnacho.nextsync.row-error",
+            t("Password Keyring Unavailable"),
+        ),
         AppState::DeleteReview => ("io.github.gnacho.nextsync.row-error", t("Review Deletions")),
     }
 }
@@ -73,6 +77,7 @@ pub fn folder_status_color(state: AppState) -> Option<&'static str> {
         AppState::Error
         | AppState::AuthRequired
         | AppState::KeyringLocked
+        | AppState::KeyringUnavailable
         | AppState::DeleteReview => Some("error"),
         _ => None,
     }
@@ -518,6 +523,18 @@ impl FolderStatusRow {
 
     /// Handle for the pending-changes menu gating (issue #92): enough state
     /// to add or drop the item from another closure without owning the row.
+    /// The labels in the folder's options menu.
+    #[cfg(test)]
+    pub(crate) fn menu_labels(&self) -> Vec<String> {
+        (0..self.menu_model.n_items())
+            .filter_map(|index| {
+                self.menu_model
+                    .item_attribute_value(index, "label", None)?
+                    .get::<String>()
+            })
+            .collect()
+    }
+
     pub fn pending_handle(&self) -> PendingMenuHandle {
         PendingMenuHandle {
             menu_model: self.menu_model.clone(),
@@ -606,7 +623,10 @@ fn render(
         parts.push(remote_label(remote_path));
     } else if matches!(
         snapshot.state,
-        AppState::AuthRequired | AppState::KeyringLocked | AppState::Error
+        AppState::AuthRequired
+            | AppState::KeyringLocked
+            | AppState::KeyringUnavailable
+            | AppState::Error
     ) && !snapshot.message.is_empty()
     {
         parts.push(snapshot.message.clone());
@@ -652,6 +672,7 @@ mod tests {
             AppState::Error,
             AppState::AuthRequired,
             AppState::KeyringLocked,
+            AppState::KeyringUnavailable,
             AppState::DeleteReview,
         ] {
             let (icon, label) = folder_status_presentation(state);
@@ -693,6 +714,7 @@ mod tests {
             AppState::Error,
             AppState::AuthRequired,
             AppState::KeyringLocked,
+            AppState::KeyringUnavailable,
             AppState::DeleteReview,
         ] {
             assert_eq!(

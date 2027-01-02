@@ -1961,10 +1961,6 @@ msgid "Could not save credentials."
 msgstr "認証情報を保存できませんでした。"
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "アカウントを更新できませんでした。"
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "ログインしました。"
 
@@ -2135,10 +2131,6 @@ msgid "The server rejected the account credentials."
 msgstr "サーバーがアカウントの認証情報を拒否しました。"
 
 #: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "パスワードキーリングがロックされています。"
-
-#: src/core/notifications.rs
 msgid "A synchronization failed."
 msgstr "同期に失敗しました。"
 
@@ -2264,6 +2256,39 @@ msgstr "サーバーのゴミ箱から {total} 件中 {count} 件を復元しま
 #: src/ui/server_trash.rs
 msgid "Items that could not be restored stay in the server trash."
 msgstr "復元できなかった項目はサーバーのゴミ箱に残ります。"
+
+msgid "{count} item was not tried."
+msgstr "{count} 件の項目は復元を試みていません。"
+
+msgid "{count} items were not tried."
+msgstr "復元を試みていない項目が {count} 件あります。"
+
+msgid "Restore from the server trash?"
+msgstr "サーバーのゴミ箱から復元しますか？"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "サーバーのゴミ箱にある {count} 件の項目を復元します。"
+
+msgid "{count} items in the server trash will be restored."
+msgstr "サーバーのゴミ箱にある項目 {count} 件をすべて復元します。"
+
+msgid "This includes items that are not shown in the list."
+msgstr "一覧に表示されていない項目も含まれます。"
+
+msgid "The server did not allow the restore."
+msgstr "サーバーが復元を許可しませんでした。"
+
+msgid "Already restored or removed from the server trash."
+msgstr "すでに復元されたか、サーバーのゴミ箱から削除されています。"
+
+msgid "The file is locked on the server. Try again later."
+msgstr "ファイルはサーバー上でロックされています。後でもう一度お試しください。"
+
+msgid "Not enough free space on the server."
+msgstr "サーバーの空き容量が不足しています。"
+
+msgid "The server returned HTTP {status}."
+msgstr "サーバーが HTTP {status} を返しました。"
 
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
@@ -2872,6 +2897,10 @@ msgstr "{folder} の変更監視が中断されました: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} と {other} は同じローカルフォルダーか、一方がもう一方を含んでいます。別々のフォルダーを選択してください。"
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} と {other} は同じローカルフォルダーか、一方がもう一方を含んでいます。別々のフォルダーになるようにファイルを編集してから、もう一度インポートしてください。"
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "このフォルダーは、同じく同期中の {folder} と重なっているため、ゴミ箱に移動できません。"
@@ -2897,6 +2926,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "アカウント、フォルダー、設定はファイルの内容に置き換えられます。現在の設定は {file} に保存されます。"
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "次のアカウントは削除されます: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "インポートしてもファイルは削除されません。"
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "置き換える"
 
@@ -2907,3 +2944,43 @@ msgstr "設定を読み込めませんでした"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "同期は行われていません。ファイルは変更されていません。修正するか別の場所に移動してから、NextSync を開き直してください。"
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "件は同期されていません。このシステムでは使用できない名前です"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "これらの名前がある間、一部の削除は反映されません:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "一覧を取得できませんでした:"
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "パスワードキーリングがロックされています。同期するにはロックを解除してください。"
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "キーリングサービスがありません。同期するにはインストールするか起動してください。"
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "パスワードキーリングが利用できません"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "パスワードキーリングを利用できません"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "同期がブロックされました: パスワードキーリングが利用できません"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "別のユーザー名を使うには、新しいアカウントとして追加してください。"
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "このユーザー名は現在、別の人のものです。何も保存していません。アカウントを削除して追加し直してください。"
