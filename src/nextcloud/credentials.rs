@@ -10,7 +10,8 @@
 //! app).
 //!
 //! Uses `secret_service::blocking` (feature `rt-tokio-crypto-rust`, DH
-//! encrypted session). Blocking calls must not run on the async UI loop.
+//! encrypted session). Blocking calls must not run on the async UI loop: a
+//! sync run reads through [`lookup_off_thread`] (issue #494).
 //!
 //! Issue #221: every operation below runs on ONE process-wide Secret Service
 //! session, created lazily on first use. Each `SecretService::connect`
@@ -33,7 +34,8 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use secret_service::blocking::SecretService;
 use secret_service::EncryptionType;
@@ -90,6 +92,40 @@ fn cache_lock() -> MutexGuard<'static, HashMap<String, String>> {
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// How many times the stored password of each account was saved, removed or
+/// forgotten.
+static REVISIONS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+fn revisions_lock() -> MutexGuard<'static, HashMap<String, u64>> {
+    REVISIONS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn revision_of(account_id: &str) -> u64 {
+    revisions_lock().get(account_id).copied().unwrap_or(0)
+}
+
+fn bump_revision(account_id: &str) {
+    *revisions_lock().entry(account_id.to_string()).or_insert(0) += 1;
+}
+
+/// Drop the cached password; reads already under way are stale from now on.
+fn forget_cached(account_id: &str) {
+    let mut cache = cache_lock();
+    cache.remove(account_id);
+    bump_revision(account_id);
+}
+
+/// Cache a password read at `revision`, unless it changed since.
+fn cache_if_current(account_id: &str, revision: u64, password: &str) {
+    let mut cache = cache_lock();
+    if revision_of(account_id) == revision {
+        cache.insert(account_id.to_string(), password.to_string());
+    }
 }
 
 /// Process-wide Secret Service session (issue #221).
@@ -196,8 +232,10 @@ pub enum CredentialLookup {
     Missing,
     /// The keyring is locked and could not answer.
     Locked,
-    /// The lookup failed for any other reason.
+    /// No keyring service is there to ask.
     Unavailable,
+    /// The lookup failed for a reason not listed above, given here.
+    Failed(String),
 }
 
 impl CredentialLookup {
@@ -208,7 +246,7 @@ impl CredentialLookup {
     pub fn is_transient(&self) -> bool {
         matches!(
             self,
-            CredentialLookup::Locked | CredentialLookup::Unavailable
+            CredentialLookup::Locked | CredentialLookup::Unavailable | CredentialLookup::Failed(_)
         )
     }
 }
@@ -218,7 +256,8 @@ impl CredentialLookup {
 /// Kept behind a trait so tests can inject deterministic lookups instead of
 /// talking to the Secret Service.
 pub trait CredentialSource: Send + Sync + 'static {
-    /// Resolve the password for the given account.
+    /// Resolve the password for the given account. May block: a sync run calls
+    /// it through [`lookup_off_thread`].
     fn lookup(&self, account: &crate::storage::config::AccountConfig) -> CredentialLookup;
 
     /// Issue #214: ask for the locked keyring to be unlocked. Returns at
@@ -230,6 +269,105 @@ pub trait CredentialSource: Send + Sync + 'static {
     /// Forget a password the server rejected, so that the next lookup reads
     /// the keyring again.
     fn invalidate(&self, _account_id: &str) {}
+
+    /// Changes whenever the password of the account does, so that an answer
+    /// asked for before is known to be stale.
+    fn revision(&self, _account_id: &str) -> u64 {
+        0
+    }
+
+    /// Sources with the same key read the same store, and share its reads.
+    fn store_key(&self) -> usize {
+        (self as *const Self).cast::<()>() as usize
+    }
+}
+
+/// How long a sync run waits for the keyring.
+pub const LOOKUP_LIMIT: Duration = Duration::from_secs(30);
+
+/// A lookup running on its own thread. `done` closes once `answer` is set.
+struct PendingLookup {
+    revision: u64,
+    answer: OnceLock<CredentialLookup>,
+    done: async_channel::Receiver<()>,
+}
+
+type PendingLookups = HashMap<(usize, String), Arc<PendingLookup>>;
+
+static PENDING: OnceLock<Mutex<PendingLookups>> = OnceLock::new();
+
+fn pending_lock() -> MutexGuard<'static, PendingLookups> {
+    PENDING
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Takes the lookup off the list when its thread ends, also by panic, and only
+/// then wakes those who wait.
+struct Finished {
+    key: (usize, String),
+    _done: async_channel::Sender<()>,
+}
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        pending_lock().remove(&self.key);
+    }
+}
+
+/// Join the lookup under way for this account, or start one.
+fn pending_lookup(
+    source: &Arc<dyn CredentialSource>,
+    account: &crate::storage::config::AccountConfig,
+) -> Arc<PendingLookup> {
+    let key = (source.store_key(), account.id.clone());
+    let mut pending = pending_lock();
+    if let Some(lookup) = pending.get(&key) {
+        return Arc::clone(lookup);
+    }
+    let (sender, done) = async_channel::bounded(1);
+    let lookup = Arc::new(PendingLookup {
+        revision: source.revision(&account.id),
+        answer: OnceLock::new(),
+        done,
+    });
+    pending.insert(key.clone(), Arc::clone(&lookup));
+    drop(pending);
+    let finished = Finished { key, _done: sender };
+    let (source, account, slot) = (Arc::clone(source), account.clone(), Arc::clone(&lookup));
+    std::thread::spawn(move || {
+        let _finished = finished;
+        let _ = slot.answer.set(source.lookup(&account));
+    });
+    lookup
+}
+
+/// Read the password without blocking the caller's main loop, for `limit` at
+/// most (issue #494). `None` means the keyring did not answer in time.
+///
+/// There is one thread per account at a time: a call that never returns keeps
+/// that thread, and later runs wait on it instead of piling up more. It is not
+/// a `gio` pool thread, so it does not starve the engine runs. An answer asked
+/// for before the password changed is dropped and read again.
+pub async fn lookup_off_thread(
+    source: &Arc<dyn CredentialSource>,
+    account: &crate::storage::config::AccountConfig,
+    limit: Duration,
+) -> Option<CredentialLookup> {
+    let read = async {
+        loop {
+            let lookup = pending_lookup(source, account);
+            // Nothing is ever sent: this returns when the channel closes.
+            let _ = lookup.done.recv().await;
+            if source.revision(&account.id) == lookup.revision {
+                break lookup.answer.get().cloned().unwrap_or_else(|| {
+                    CredentialLookup::Failed("the keyring call panicked".to_string())
+                });
+            }
+        }
+    };
+    glib::future_with_timeout(limit, read).await.ok()
 }
 
 /// When to raise the unlock prompt. It steals the focus: one comes on its own
@@ -303,6 +441,14 @@ impl CredentialSource for KeyringCredentialSource {
     fn invalidate(&self, account_id: &str) {
         CredentialsStore::invalidate(account_id);
     }
+
+    fn revision(&self, account_id: &str) -> u64 {
+        revision_of(account_id)
+    }
+
+    fn store_key(&self) -> usize {
+        0
+    }
 }
 
 /// What a keyring answer means for a sync run.
@@ -315,8 +461,23 @@ fn classify_lookup(result: Result<Option<String>, CredentialError>) -> Credentia
         Err(CredentialError::Service(
             secret_service::Error::Locked | secret_service::Error::Prompt,
         )) => CredentialLookup::Locked,
-        Err(_) => CredentialLookup::Unavailable,
+        Err(CredentialError::Service(error)) if no_service(&error) => CredentialLookup::Unavailable,
+        Err(error) => CredentialLookup::Failed(error.to_string()),
     }
+}
+
+/// Whether there is no keyring service at all. A session bus without one
+/// answers with a D-Bus error, not with `Unavailable`.
+fn no_service(error: &secret_service::Error) -> bool {
+    let text = error.to_string();
+    matches!(error, secret_service::Error::Unavailable)
+        || [
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.NameHasNoOwner",
+            "org.freedesktop.DBus.Error.Spawn.ServiceNotFound",
+        ]
+        .iter()
+        .any(|name| text.contains(name))
 }
 
 /// The answer to a search with no readable item. A locked keyring is not a
@@ -384,18 +545,28 @@ pub struct CredentialsStore;
 impl CredentialsStore {
     /// Save (or replace) the password for an account.
     pub fn set(account_id: &str, password: &str) -> Result<(), CredentialError> {
-        with_service(|service| {
-            let collection = collection(service)?;
-            collection.create_item(
-                &format!("nextsync-{account_id}"),
-                HashMap::from([(ATTR_ACCOUNT_ID, account_id)]),
-                password.as_bytes(),
-                true,
-                CONTENT_TYPE,
-            )?;
-            Ok(())
-        })?;
-        cache_lock().insert(account_id.to_string(), password.to_string());
+        // Before the write too: an adoption under way must not overwrite it.
+        bump_revision(account_id);
+        with_service(|service| Self::write(service, account_id, password))?;
+        let mut cache = cache_lock();
+        cache.insert(account_id.to_string(), password.to_string());
+        bump_revision(account_id);
+        Ok(())
+    }
+
+    fn write(
+        service: &SecretService<'_>,
+        account_id: &str,
+        password: &str,
+    ) -> Result<(), CredentialError> {
+        let collection = collection(service)?;
+        collection.create_item(
+            &format!("nextsync-{account_id}"),
+            HashMap::from([(ATTR_ACCOUNT_ID, account_id)]),
+            password.as_bytes(),
+            true,
+            CONTENT_TYPE,
+        )?;
         Ok(())
     }
 
@@ -439,10 +610,11 @@ impl CredentialsStore {
         if let Some(cached) = cache_lock().get(account_id) {
             return Ok(Some(cached.clone()));
         }
+        let revision = revision_of(account_id);
         let own = Self::get(account_id);
         match &own {
             Ok(Some(password)) => {
-                cache_lock().insert(account_id.to_string(), password.clone());
+                cache_if_current(account_id, revision, password);
                 return own;
             }
             // A locked keyring does not hide a legacy item kept elsewhere.
@@ -467,10 +639,16 @@ impl CredentialsStore {
             return own;
         };
         // Not into a locked collection: that would wait on a prompt here.
+        // Nor over a password saved while the old entry was being read.
         if own.is_ok() {
-            let _ = Self::set(account_id, &password);
+            let _ = with_service(|service| {
+                if revision_of(account_id) != revision {
+                    return Ok(());
+                }
+                Self::write(service, account_id, &password)
+            });
         }
-        cache_lock().insert(account_id.to_string(), password.clone());
+        cache_if_current(account_id, revision, &password);
         Ok(Some(password))
     }
 
@@ -502,16 +680,19 @@ impl CredentialsStore {
     /// failure), so the next lookup re-reads the keyring instead of
     /// replaying the stale secret.
     pub fn invalidate(account_id: &str) {
-        cache_lock().remove(account_id);
+        forget_cached(account_id);
     }
 
     /// Delete the stored password for an account, if any.
     pub fn delete(account_id: &str) -> Result<(), CredentialError> {
-        cache_lock().remove(account_id);
-        with_service(|service| {
+        forget_cached(account_id);
+        let removed = with_service(|service| {
             let result = service.search_items(HashMap::from([(ATTR_ACCOUNT_ID, account_id)]))?;
             remove_found(result.unlocked, result.locked, |item| Ok(item.delete()?))
-        })
+        });
+        // A read that started during the removal may still have seen it.
+        forget_cached(account_id);
+        removed
     }
 }
 
@@ -699,9 +880,85 @@ mod tests {
             classify_lookup(service(Error::Unavailable)),
             CredentialLookup::Unavailable
         );
+        let dbus = zbus::fdo::Error::ServiceUnknown("no such name".into());
+        assert_eq!(
+            classify_lookup(service(Error::ZbusFdo(dbus))),
+            CredentialLookup::Unavailable
+        );
+        // Issue #494: anything else is not a missing service.
+        let dbus = zbus::fdo::Error::AccessDenied("not for you".into());
+        assert_eq!(
+            classify_lookup(service(Error::ZbusFdo(dbus))),
+            CredentialLookup::Failed(
+                "zbus fdo error: org.freedesktop.DBus.Error.AccessDenied: not for you".into()
+            )
+        );
         assert_eq!(
             classify_lookup(Err(CredentialError::Utf8)),
             CredentialLookup::Missing
+        );
+    }
+
+    /// A session bus of its own, with no service on it and none to start.
+    struct EmptyBus {
+        daemon: std::process::Child,
+        address: String,
+        _dir: tempfile::TempDir,
+    }
+
+    impl EmptyBus {
+        fn start() -> Self {
+            use std::io::BufRead;
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("bus.conf");
+            let xml = format!(
+                "<busconfig><type>session</type><listen>unix:dir={}</listen>\
+                 <policy context=\"default\"><allow send_destination=\"*\"/>\
+                 <allow own=\"*\"/><allow eavesdrop=\"true\"/></policy></busconfig>",
+                dir.path().display()
+            );
+            std::fs::write(&config, xml).unwrap();
+            let mut daemon = std::process::Command::new("dbus-daemon")
+                .arg(format!("--config-file={}", config.display()))
+                .args(["--nofork", "--print-address=1"])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("dbus-daemon is needed for this test");
+            let mut address = String::new();
+            std::io::BufReader::new(daemon.stdout.take().unwrap())
+                .read_line(&mut address)
+                .unwrap();
+            Self {
+                daemon,
+                address: address.trim().to_string(),
+                _dir: dir,
+            }
+        }
+    }
+
+    impl Drop for EmptyBus {
+        fn drop(&mut self) {
+            let _ = self.daemon.kill();
+            let _ = self.daemon.wait();
+        }
+    }
+
+    /// Issue #494: the answer a real session bus gives without a keyring still
+    /// counts as "no service", so the advice to install one stays.
+    #[test]
+    fn a_bus_without_a_keyring_has_no_service() {
+        let bus = EmptyBus::start();
+        let connection = zbus::blocking::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .method_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let error = SecretService::connect_with_existing(EncryptionType::Dh, connection)
+            .err()
+            .expect("there is no service");
+        assert_eq!(
+            classify_lookup(Err(error.into())),
+            CredentialLookup::Unavailable
         );
     }
 
@@ -761,6 +1018,299 @@ mod tests {
         assert_eq!(ask(true), 2);
         assert_eq!(ask(true), 2);
         UNLOCK.end();
+    }
+
+    /// A keyring that answers only when told to, with the password it had when
+    /// asked.
+    struct HeldKeyring {
+        calls: std::sync::atomic::AtomicUsize,
+        password: Mutex<(u64, String)>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl HeldKeyring {
+        fn new() -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
+            let (sender, release) = std::sync::mpsc::channel();
+            let keyring = Self {
+                calls: Default::default(),
+                password: Mutex::new((0, "old".to_string())),
+                release: Mutex::new(release),
+            };
+            (Arc::new(keyring), sender)
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl CredentialSource for HeldKeyring {
+        fn lookup(&self, _: &crate::storage::config::AccountConfig) -> CredentialLookup {
+            let password = self.password.lock().unwrap().1.clone();
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let _ = self.release.lock().unwrap().recv();
+            CredentialLookup::Found(password)
+        }
+
+        fn revision(&self, _: &str) -> u64 {
+            self.password.lock().unwrap().0
+        }
+    }
+
+    fn held_account() -> crate::storage::config::AccountConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": "held",
+            "server_url": "https://held.example.com",
+            "login_name": "ana",
+        }))
+        .unwrap()
+    }
+
+    fn on_a_main_loop<T>(future: impl std::future::Future<Output = T>) -> T {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| context.block_on(future))
+            .unwrap()
+    }
+
+    const SHORT: Duration = Duration::from_millis(30);
+    const LONG: Duration = Duration::from_secs(20);
+
+    /// Issue #494: runs that give up leave one thread behind, not one each,
+    /// and the next one gets the answer once it comes.
+    #[test]
+    fn a_keyring_that_hangs_holds_one_thread_per_account() {
+        let (keyring, release) = HeldKeyring::new();
+        let source: Arc<dyn CredentialSource> = keyring.clone();
+        let account = held_account();
+        on_a_main_loop(async {
+            for _ in 0..3 {
+                assert_eq!(lookup_off_thread(&source, &account, SHORT).await, None);
+            }
+            assert_eq!(keyring.calls(), 1);
+            release.send(()).unwrap();
+            assert_eq!(
+                lookup_off_thread(&source, &account, LONG).await,
+                Some(CredentialLookup::Found("old".into()))
+            );
+            // Answered, or a new read after it: never a stuck entry.
+            drop(release);
+            assert_eq!(
+                lookup_off_thread(&source, &account, LONG).await,
+                Some(CredentialLookup::Found("old".into()))
+            );
+        });
+    }
+
+    /// Issue #494: two folders of an account share the read, and one whose
+    /// password changed meanwhile is not used.
+    #[test]
+    fn an_answer_from_before_a_new_password_is_read_again() {
+        let (keyring, release) = HeldKeyring::new();
+        let source: Arc<dyn CredentialSource> = keyring.clone();
+        let account = held_account();
+        let changer = {
+            let keyring = keyring.clone();
+            std::thread::spawn(move || {
+                while keyring.calls() == 0 {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                // Long enough for both runs to be waiting.
+                std::thread::sleep(Duration::from_millis(100));
+                *keyring.password.lock().unwrap() = (1, "new".to_string());
+                release.send(()).unwrap();
+                while keyring.calls() == 1 {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                // And for both to be waiting on the second read.
+                std::thread::sleep(Duration::from_millis(100));
+                release.send(()).unwrap();
+            })
+        };
+        let (first, second) = on_a_main_loop(async {
+            let other = {
+                let (source, account) = (source.clone(), account.clone());
+                glib::spawn_future_local(
+                    async move { lookup_off_thread(&source, &account, LONG).await },
+                )
+            };
+            (
+                lookup_off_thread(&source, &account, LONG).await,
+                other.await.unwrap(),
+            )
+        });
+        changer.join().unwrap();
+        let new = Some(CredentialLookup::Found("new".into()));
+        assert_eq!((first, second), (new.clone(), new));
+        assert_eq!(keyring.calls(), 2);
+    }
+
+    /// Answers with the account it was asked about, once the gate closes.
+    struct PerAccount(Mutex<std::sync::mpsc::Receiver<()>>);
+
+    impl CredentialSource for PerAccount {
+        fn lookup(&self, account: &crate::storage::config::AccountConfig) -> CredentialLookup {
+            let _ = self.0.lock().unwrap().recv();
+            CredentialLookup::Found(format!("password of {}", account.id))
+        }
+    }
+
+    /// Issue #494: a read under way is shared by one account only, or its
+    /// password would be sent to another account's server.
+    #[test]
+    fn two_accounts_reading_at_once_get_their_own_password() {
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let source: Arc<dyn CredentialSource> = Arc::new(PerAccount(Mutex::new(gate)));
+        let account = held_account();
+        let mut other = held_account();
+        other.id = "other".into();
+        let answers = on_a_main_loop(async {
+            let [first, second] = [account, other].map(|account| {
+                let source = source.clone();
+                glib::spawn_future_local(
+                    async move { lookup_off_thread(&source, &account, LONG).await },
+                )
+            });
+            // Both are waiting by now: neither lookup can answer yet.
+            glib::timeout_future(SHORT).await;
+            drop(release);
+            (first.await.unwrap(), second.await.unwrap())
+        });
+        assert_eq!(
+            answers,
+            (
+                Some(CredentialLookup::Found("password of held".into())),
+                Some(CredentialLookup::Found("password of other".into())),
+            )
+        );
+    }
+
+    /// Issue #494: every folder has its own source, and all of them read the
+    /// one keyring, so they share the read of their account.
+    #[test]
+    fn every_keyring_source_shares_one_store() {
+        let sources: [Arc<dyn CredentialSource>; 2] = [
+            Arc::new(KeyringCredentialSource),
+            Arc::new(KeyringCredentialSource),
+        ];
+        assert_eq!(sources[0].store_key(), sources[1].store_key());
+    }
+
+    /// A keyring service that only stores, noting the revision of the account
+    /// while the write is under way.
+    struct FakeService;
+
+    struct FakeCollection(Arc<Mutex<Option<u64>>>);
+
+    const WRITTEN: &str = "written-account";
+
+    #[zbus::interface(name = "org.freedesktop.Secret.Service")]
+    impl FakeService {
+        fn open_session(
+            &self,
+            _algorithm: &str,
+            _input: zbus::zvariant::Value<'_>,
+        ) -> (
+            zbus::zvariant::Value<'static>,
+            zbus::zvariant::OwnedObjectPath,
+        ) {
+            ("".into(), object_path("/org/freedesktop/secrets/session/s"))
+        }
+
+        fn read_alias(&self, _name: &str) -> zbus::zvariant::OwnedObjectPath {
+            object_path("/org/freedesktop/secrets/collection/login")
+        }
+    }
+
+    #[zbus::interface(name = "org.freedesktop.Secret.Collection")]
+    impl FakeCollection {
+        fn create_item(
+            &self,
+            _properties: HashMap<String, zbus::zvariant::OwnedValue>,
+            _secret: (zbus::zvariant::OwnedObjectPath, Vec<u8>, Vec<u8>, String),
+            _replace: bool,
+        ) -> (
+            zbus::zvariant::OwnedObjectPath,
+            zbus::zvariant::OwnedObjectPath,
+        ) {
+            *self.0.lock().unwrap() = Some(revision_of(WRITTEN));
+            (
+                object_path("/org/freedesktop/secrets/collection/login/1"),
+                object_path("/"),
+            )
+        }
+    }
+
+    fn object_path(path: &str) -> zbus::zvariant::OwnedObjectPath {
+        zbus::zvariant::ObjectPath::try_from(path).unwrap().into()
+    }
+
+    const FAKE_KEYRING_CHILD: &str = "NEXTSYNC_TEST_FAKE_KEYRING_CHILD";
+
+    /// Issue #494: a read that starts while a password is being saved may
+    /// still find the old one, so it is stale once the save ends.
+    #[test]
+    fn a_read_started_during_a_save_is_stale() {
+        // The session is process-wide: the fake one lives in a child process.
+        if std::env::var_os(FAKE_KEYRING_CHILD).is_none() {
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg(format!("{module}::a_read_started_during_a_save_is_stale"))
+                .arg("--exact")
+                .env(FAKE_KEYRING_CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let bus = EmptyBus::start();
+        let during = Arc::new(Mutex::new(None));
+        let connect = || {
+            zbus::blocking::connection::Builder::address(bus.address.as_str())
+                .unwrap()
+                .method_timeout(Duration::from_secs(10))
+        };
+        let _server = connect()
+            .name("org.freedesktop.secrets")
+            .unwrap()
+            .serve_at("/org/freedesktop/secrets", FakeService)
+            .unwrap()
+            .serve_at(
+                "/org/freedesktop/secrets/collection/login",
+                FakeCollection(during.clone()),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let service =
+            SecretService::connect_with_existing(EncryptionType::Plain, connect().build().unwrap())
+                .unwrap();
+        *service_lock() = Some(Box::leak(Box::new(service)));
+
+        CredentialsStore::set(WRITTEN, "new").unwrap();
+
+        let during = during.lock().unwrap().expect("the password was written");
+        assert_ne!(revision_of(WRITTEN), during);
+        assert_eq!(cached_for_tests(WRITTEN).as_deref(), Some("new"));
+    }
+
+    /// Issue #494: forgetting a password makes a read under way stale, and what
+    /// it found stays out of the cache.
+    #[test]
+    fn a_stale_read_does_not_reach_the_cache() {
+        let id = "stale-read";
+        let revision = KeyringCredentialSource.revision(id);
+        CredentialsStore::invalidate(id);
+        assert_ne!(KeyringCredentialSource.revision(id), revision);
+        cache_if_current(id, revision, "old");
+        assert_eq!(cached_for_tests(id), None);
+        cache_if_current(id, KeyringCredentialSource.revision(id), "new");
+        assert_eq!(cached_for_tests(id).as_deref(), Some("new"));
     }
 
     #[test]
