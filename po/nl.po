@@ -2833,3 +2833,19 @@ msgstr "Voeg een andere gebruikersnaam toe als nieuw account."
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Deze gebruikersnaam is nu van iemand anders. Er is niets opgeslagen. Verwijder het account en voeg het opnieuw toe."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Wijzigingen in deze sectie gelden nadat je NextSync opnieuw hebt gestart."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "De server kon de wijzigingen niet opslaan (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "De server meldde een interne fout (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "De server is momenteel niet beschikbaar (HTTP {status})"

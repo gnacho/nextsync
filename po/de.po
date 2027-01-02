@@ -3117,3 +3117,19 @@ msgstr "Um einen anderen Benutzernamen zu verwenden, fügen Sie ihn als neues Ko
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Dieser Benutzername gehört jetzt einer anderen Person. Es wurde nichts gespeichert. Entfernen Sie das Konto und fügen Sie es erneut hinzu."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Änderungen in diesem Abschnitt gelten erst nach einem Neustart von NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "Der Server konnte die Änderungen nicht speichern (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "Der Server hat einen internen Fehler gemeldet (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "Der Server ist derzeit nicht verfügbar (HTTP {status})"

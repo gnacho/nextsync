@@ -10,7 +10,7 @@ use crate::reconcile::{
 use crate::unsynced::Rejected;
 use crate::{
     CancelToken, ConflictPolicy, EngineConfig, Error, ExitState, Progress, ProgressSink, Provider,
-    Result,
+    Result, ServerFailure,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -167,8 +167,15 @@ const FULL_WALK: &str = "full_walk";
 const FULL_WALK_DONE: &str = "1";
 
 /// The remote entries, whether they are the whole tree, the directories that
-/// could not be listed and the entries that cannot be held here.
-type Discovered = (Vec<RemoteEntry>, bool, Vec<(String, String)>, Vec<Rejected>);
+/// could not be listed, the server error behind one of them and the entries that
+/// cannot be held here.
+type Discovered = (
+    Vec<RemoteEntry>,
+    bool,
+    Vec<(String, String)>,
+    Option<ServerFailure>,
+    Vec<Rejected>,
+);
 
 /// What one directory listing contributes to the walk.
 struct Listing {
@@ -183,6 +190,7 @@ struct Found {
     entries: Vec<RemoteEntry>,
     /// Folders that could not be listed, and why.
     unlisted: Vec<(String, String)>,
+    server_failure: Option<ServerFailure>,
     rejected: Vec<Rejected>,
     complete: bool,
     /// Ends the run: the account, not one directory, was rejected.
@@ -215,6 +223,7 @@ impl Walk {
             found: Mutex::new(Found {
                 entries: Vec::new(),
                 unlisted: Vec::new(),
+                server_failure: None,
                 rejected: Vec::new(),
                 complete: true,
                 fatal: None,
@@ -284,6 +293,7 @@ impl Walk {
             Err(e) => {
                 log::warn!("propfind /{prefix}: {e}");
                 found.complete = false;
+                found.server_failure = found.server_failure.or(e.server_failure(false));
                 found.unlisted.push((prefix, e.to_string()));
             }
         }
@@ -506,6 +516,8 @@ pub struct SyncSummary {
     pub another_sync_needed: bool,
     /// What to tell the user about a journal that had to be rebuilt (#467).
     pub journal_rebuilt: Option<String>,
+    /// A server error among `errors`, one that refused a change first (#478).
+    pub server_failure: Option<ServerFailure>,
     /// Server entries whose name cannot be used on this system.
     pub not_synced: Vec<String>,
     /// Those of them that kept a deletion from being applied, on either side.
@@ -592,9 +604,11 @@ impl Engine {
         })?;
         let endpoints = self.endpoints(&http)?;
         std::fs::create_dir_all(&self.cfg.local_root)?;
-        if !self.cfg.dry_run {
-            self.ensure_remote_root(&http, &endpoints)?;
-        }
+        let root_failure = if self.cfg.dry_run {
+            None
+        } else {
+            self.ensure_remote_root(&http, &endpoints)?
+        };
 
         let identity = journal_identity(&self.cfg, &endpoints);
         let db = StateDb::open_for(&self.cfg.db_path(), &identity, self.cfg.dry_run)?;
@@ -630,7 +644,7 @@ impl Engine {
             && !db_entries.is_empty()
             && root_etag.is_some()
             && db.get_meta("root_etag")? == root_etag;
-        let (remote, complete, unlisted, rejected) = if reusable {
+        let (remote, complete, unlisted, server_failure, rejected) = if reusable {
             log::info!("root etag unchanged, reusing the journal instead of walking the tree");
             let entries = db_entries
                 .iter()
@@ -644,7 +658,7 @@ impl Engine {
                     checksum: None,
                 })
                 .collect();
-            (entries, true, Vec::new(), Vec::new())
+            (entries, true, Vec::new(), None, Vec::new())
         } else {
             let cached: &[DbEntry] = if walk_all { &[] } else { &db_entries };
             self.discover_remote(&http, &endpoints, cached, sink, cancel)?
@@ -733,6 +747,8 @@ impl Engine {
             actions: plan.len(),
             // A run that leaves files behind must not look clean.
             errors: (unlisted.len() + blacklisted) as u32,
+            // Only when it mattered: a listed root was there after all.
+            server_failure: root_failure.filter(|_| !complete).or(server_failure),
             not_synced: rejected
                 .iter()
                 .filter(|r| !r.ignored)
@@ -884,6 +900,10 @@ impl Engine {
                 Err(e) => {
                     eprintln!("{} failed: {e}", action.rel());
                     summary.errors += 1;
+                    summary.note_server_failure(e.server_failure(matches!(
+                        action,
+                        Action::MkdirRemote { .. } | Action::MoveRemote { .. }
+                    )));
                     // The source of a failed move is still on disk too.
                     match action {
                         Action::DeleteLocal { rel } | Action::MoveLocal { from: rel, .. } => {
@@ -919,7 +939,7 @@ impl Engine {
             let failures = std::sync::Mutex::new(Vec::<String>::new());
             let ok_paths =
                 std::sync::Mutex::new(Vec::<(String, crate::transfer::DownloadedMeta)>::new());
-            let failed_paths = std::sync::Mutex::new(Vec::<(String, String, String)>::new());
+            let failed_paths = std::sync::Mutex::new(Vec::new());
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     scope.spawn(|| loop {
@@ -958,6 +978,7 @@ impl Engine {
                                         action.rel().to_string(),
                                         failure_signature(&e, action, &loc, &rem),
                                         e.to_string(),
+                                        e.server_failure(false),
                                     ));
                                 }
                                 if let Ok(mut failures) = failures.lock() {
@@ -978,7 +999,8 @@ impl Engine {
                 }
             }
             if let Ok(entries) = failed_paths.into_inner() {
-                for (path, signature, error) in entries {
+                for (path, signature, error, server_failure) in entries {
+                    summary.note_server_failure(server_failure);
                     if !signature.is_empty() {
                         let _ = db.record_failure(&path, &signature, &error);
                     }
@@ -1007,7 +1029,7 @@ impl Engine {
             let failures = std::sync::Mutex::new(Vec::<String>::new());
             let dirs = std::sync::Mutex::new(BTreeSet::<String>::new());
             let ok_paths = std::sync::Mutex::new(Vec::<(String, Option<String>)>::new());
-            let failed_paths = std::sync::Mutex::new(Vec::<(String, String, String)>::new());
+            let failed_paths = std::sync::Mutex::new(Vec::new());
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     scope.spawn(|| loop {
@@ -1042,6 +1064,7 @@ impl Engine {
                                         action.rel().to_string(),
                                         failure_signature(&e, action, &loc, &rem),
                                         e.to_string(),
+                                        e.server_failure(true),
                                     ));
                                 }
                                 if let Ok(mut failures) = failures.lock() {
@@ -1060,7 +1083,8 @@ impl Engine {
                 }
             }
             if let Ok(entries) = failed_paths.into_inner() {
-                for (path, signature, error) in entries {
+                for (path, signature, error, server_failure) in entries {
+                    summary.note_server_failure(server_failure);
                     if !signature.is_empty() {
                         let _ = db.record_failure(&path, &signature, &error);
                     }
@@ -1193,6 +1217,8 @@ impl Engine {
                     Err(e) => {
                         eprintln!("{rel} failed: {e}");
                         summary.errors += 1;
+                        // The check before it counts too: the deletion is not done.
+                        summary.note_server_failure(e.server_failure(true));
                     }
                 }
             }
@@ -2100,7 +2126,15 @@ impl Engine {
         Ok((etag, listing))
     }
 
-    fn ensure_remote_root(&self, http: &HttpClient, ep: &Endpoints) -> Result<()> {
+    /// Create what is missing of the remote folder. A failure does not end the
+    /// run: the listing tells whether the folder can be used. A server error
+    /// while creating it is returned, because the listing only says "not found".
+    fn ensure_remote_root(
+        &self,
+        http: &HttpClient,
+        ep: &Endpoints,
+    ) -> Result<Option<ServerFailure>> {
+        let mut failure = None;
         let segments: Vec<&str> = self
             .cfg
             .remote_path
@@ -2118,13 +2152,16 @@ impl Engine {
                 Err(Error::NotFound(_)) => match http.mkcol(&current) {
                     Ok(_) => {}
                     Err(Error::Auth(m)) => return Err(Error::Auth(m)),
-                    Err(e) => log::warn!("mkcol {current}: {e}"),
+                    Err(e) => {
+                        log::warn!("mkcol {current}: {e}");
+                        failure = failure.or(e.server_failure(true));
+                    }
                 },
                 Err(Error::Auth(m)) => return Err(Error::Auth(m)),
                 Err(e) => log::warn!("propfind {current}: {e}"),
             }
         }
-        Ok(())
+        Ok(failure)
     }
 
     fn local_path(&self, rel: &str) -> PathBuf {
@@ -2226,7 +2263,13 @@ impl Engine {
         }
         let mut rejected = found.rejected;
         rejected.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok((found.entries, found.complete, found.unlisted, rejected))
+        Ok((
+            found.entries,
+            found.complete,
+            found.unlisted,
+            found.server_failure,
+            rejected,
+        ))
     }
 
     /// One `PROPFIND` of the walk: what is in `prefix`, and which directories
@@ -2347,6 +2390,17 @@ pub fn accept_remote_entry(rel: &str, is_dir: bool, cfg: &EngineConfig) -> bool 
 }
 
 impl SyncSummary {
+    fn note_server_failure(&mut self, failure: Option<ServerFailure>) {
+        if let Some(new) = failure {
+            if self
+                .server_failure
+                .is_none_or(|old| new.saving && !old.saving)
+            {
+                self.server_failure = failure;
+            }
+        }
+    }
+
     fn processed_dry(&mut self, action: &Action, sink: &dyn ProgressSink) {
         let (kind, path) = match action {
             Action::Download { rel, .. } => ("download", rel),
@@ -2772,7 +2826,7 @@ mod tests {
             upload_root: String::new(),
             space_root: String::new(),
         };
-        let (remote, complete, _, _) = engine
+        let (remote, complete, ..) = engine
             .discover_remote(
                 &http,
                 &endpoints,
