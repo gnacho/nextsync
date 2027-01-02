@@ -2398,6 +2398,12 @@ msgstr ""
 "Les éléments qui n'ont pas pu être restaurés restent dans la corbeille du "
 "serveur."
 
+msgid "{count} item was not tried."
+msgstr "{count} élément n'a pas été tenté."
+
+msgid "{count} items were not tried."
+msgstr "{count} éléments n'ont pas été tentés."
+
 msgid "Restore from the server trash?"
 msgstr "Restaurer depuis la corbeille du serveur ?"
 

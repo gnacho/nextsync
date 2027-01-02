@@ -2276,6 +2276,12 @@ msgstr "{count} de {total} itens foram restaurados da lixeira do servidor."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Os itens que não puderam ser restaurados permanecem na lixeira do servidor."
 
+msgid "{count} item was not tried."
+msgstr "{count} item não foi tentado."
+
+msgid "{count} items were not tried."
+msgstr "{count} itens não foram tentados."
+
 msgid "Restore from the server trash?"
 msgstr "Restaurar da lixeira do servidor?"
 

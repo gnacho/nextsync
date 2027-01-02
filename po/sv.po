@@ -2105,6 +2105,12 @@ msgstr "{count} av {total} objekt återställdes från serverns papperskorg."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Objekt som inte kunde återställas ligger kvar i serverns papperskorg."
 
+msgid "{count} item was not tried."
+msgstr "{count} objekt försöktes inte."
+
+msgid "{count} items were not tried."
+msgstr "{count} objekt försöktes inte återställa."
+
 msgid "Restore from the server trash?"
 msgstr "Återställ från serverns papperskorg?"
 

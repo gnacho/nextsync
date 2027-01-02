@@ -2331,6 +2331,12 @@ msgstr ""
 "Elemente, die nicht wiederhergestellt werden konnten, verbleiben im "
 "Papierkorb des Servers."
 
+msgid "{count} item was not tried."
+msgstr "{count} Element wurde nicht versucht."
+
+msgid "{count} items were not tried."
+msgstr "{count} Elemente wurden nicht versucht."
+
 msgid "Restore from the server trash?"
 msgstr "Aus dem Papierkorb des Servers wiederherstellen?"
 

@@ -2187,6 +2187,12 @@ msgstr "已从服务器回收站恢复 {total} 个项目中的 {count} 个。"
 msgid "Items that could not be restored stay in the server trash."
 msgstr "无法恢复的项目将保留在服务器回收站中。"
 
+msgid "{count} item was not tried."
+msgstr "有 {count} 个项目未尝试恢复。"
+
+msgid "{count} items were not tried."
+msgstr "有 {count} 个项目均未尝试恢复。"
+
 msgid "Restore from the server trash?"
 msgstr "从服务器回收站恢复？"
 

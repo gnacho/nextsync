@@ -17,6 +17,18 @@ use crate::util::i18n::{plural, t};
 /// trailing "and N more" line (bounded like the pending-changes view).
 pub const TRASH_LIST_CAP: usize = 50;
 
+/// Network failures in a row after which Restore All gives up. One can be a
+/// single slow folder or a blip; three mean the server is not reachable, and
+/// each further try may wait out the whole request timeout.
+const TRANSPORT_FAILURES_TO_STOP: usize = 3;
+
+/// What a Restore All did: why the failed items failed, and how many were
+/// left untried after giving up.
+struct RestoreRun {
+    failures: Vec<ApiError>,
+    not_tried: usize,
+}
+
 /// Title of one trash row: the original location when known, else the name.
 pub fn trash_row_title(item: &TrashItem) -> String {
     match &item.original_location {
@@ -220,18 +232,40 @@ fn present_restore_confirmation(
     dialog.present(Some(parent));
 }
 
-/// Restore every item in turn and return why the failed ones failed.
+/// Restore every item in turn. Rejected credentials stop the run at once, so
+/// they are not sent again; so do repeated network failures.
 fn restore_items(
     api: &NextcloudApi,
     server: &str,
     login: &str,
     password: &str,
     items: &[TrashItem],
-) -> Vec<ApiError> {
-    items
-        .iter()
-        .filter_map(|item| api.restore_trash_item(server, login, password, item).err())
-        .collect()
+) -> RestoreRun {
+    let mut failures = Vec::new();
+    let mut unreachable = 0;
+    for (index, item) in items.iter().enumerate() {
+        let Err(error) = api.restore_trash_item(server, login, password, item) else {
+            unreachable = 0;
+            continue;
+        };
+        unreachable = if error == ApiError::Transport {
+            unreachable + 1
+        } else {
+            0
+        };
+        let stop = error == ApiError::AuthRejected || unreachable == TRANSPORT_FAILURES_TO_STOP;
+        failures.push(error);
+        if stop {
+            return RestoreRun {
+                failures,
+                not_tried: items.len() - index - 1,
+            };
+        }
+    }
+    RestoreRun {
+        failures,
+        not_tried: 0,
+    }
 }
 
 /// Why one restore failed, in words the user can act on.
@@ -250,21 +284,39 @@ fn restore_failure_cause(error: &ApiError) -> String {
             t("The server returned HTTP {status}.").replacen("{status}", &status.to_string(), 1)
         }
         ApiError::Transport => t("Network error.").to_string(),
-        ApiError::InvalidResponse => error.to_string(),
+        _ => error.to_string(),
     }
 }
 
 /// Title and detail of the closing dialog: the count, then each distinct
 /// cause once.
-fn restore_report(total: usize, failures: &[ApiError]) -> (String, String) {
+fn restore_report(total: usize, run: &RestoreRun) -> (String, String) {
+    let RestoreRun {
+        failures,
+        not_tried,
+    } = run;
     let title = t("{count} of {total} items were restored from the server trash.")
-        .replacen("{count}", &(total - failures.len()).to_string(), 1)
+        .replacen(
+            "{count}",
+            &(total - failures.len() - not_tried).to_string(),
+            1,
+        )
         .replacen("{total}", &total.to_string(), 1);
     let mut lines: Vec<String> = Vec::new();
     for cause in failures.iter().map(restore_failure_cause) {
         if !lines.contains(&cause) {
             lines.push(cause);
         }
+    }
+    if *not_tried > 0 {
+        lines.push(
+            plural(
+                *not_tried as u64,
+                t("{count} item was not tried."),
+                t("{count} items were not tried."),
+            )
+            .replacen("{count}", &not_tried.to_string(), 1),
+        );
     }
     // An item answering 404 is no longer in the trash.
     if failures
@@ -279,13 +331,13 @@ fn restore_report(total: usize, failures: &[ApiError]) -> (String, String) {
 /// The closing dialog for a finished restore (`None`: there was no saved
 /// password). After a failure, dismissing it runs `refresh`.
 fn present_restore_outcome(
-    outcome: Option<(usize, Vec<ApiError>)>,
+    outcome: Option<(usize, RestoreRun)>,
     parent: &gtk4::Widget,
     refresh: impl Fn() + 'static,
 ) -> libadwaita::AlertDialog {
-    let failed = matches!(&outcome, Some((_, failures)) if !failures.is_empty());
+    let failed = matches!(&outcome, Some((_, run)) if !run.failures.is_empty());
     let (title, detail) = match outcome {
-        Some((total, failures)) => restore_report(total, &failures),
+        Some((total, run)) => restore_report(total, &run),
         None => (
             t("Server Trash").to_string(),
             t("No saved credentials").to_string(),
@@ -311,7 +363,7 @@ fn restore_all(items: Vec<TrashItem>, account: &AccountConfig, parent: &gtk4::Wi
     let parent = parent.clone();
     let account = account.clone();
     let account_for_restore = account.clone();
-    let restore = gio::spawn_blocking(move || -> Option<(usize, Vec<ApiError>)> {
+    let restore = gio::spawn_blocking(move || -> Option<(usize, RestoreRun)> {
         let account = account_for_restore;
         let password = CredentialsStore::get_for_account(
             &account.id,
@@ -320,14 +372,14 @@ fn restore_all(items: Vec<TrashItem>, account: &AccountConfig, parent: &gtk4::Wi
         )
         .ok()
         .flatten()?;
-        let failures = restore_items(
+        let run = restore_items(
             &NextcloudApi::new(),
             &account.server_url,
             &account.login_name,
             &password,
             &items,
         );
-        Some((items.len(), failures))
+        Some((items.len(), run))
     });
     glib::spawn_future_local(async move {
         let Ok(outcome) = restore.await else {
@@ -423,19 +475,26 @@ mod tests {
         assert!(!trash_supported(&opencloud));
     }
 
+    fn run(failures: &[ApiError], not_tried: usize) -> RestoreRun {
+        RestoreRun {
+            failures: failures.to_vec(),
+            not_tried,
+        }
+    }
+
     #[test]
     fn restore_report_names_each_cause_once() {
         crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
         let stays = "Items that could not be restored stay in the server trash.";
         assert_eq!(
-            restore_report(2, &[]),
+            restore_report(2, &run(&[], 0)),
             (
                 "2 of 2 items were restored from the server trash.".to_string(),
                 String::new()
             )
         );
         let http = |status| ApiError::Http { status };
-        let (title, detail) = restore_report(3, &[http(507), http(507)]);
+        let (title, detail) = restore_report(3, &run(&[http(507), http(507)], 0));
         assert_eq!(title, "1 of 3 items were restored from the server trash.");
         assert_eq!(
             detail,
@@ -443,7 +502,7 @@ mod tests {
         );
         // Gone from the trash: nothing to say it stays there.
         assert_eq!(
-            restore_report(1, &[http(404)]).1,
+            restore_report(1, &run(&[http(404)], 0)).1,
             "Already restored or removed from the server trash."
         );
         for (error, cause) in [
@@ -459,12 +518,29 @@ mod tests {
             (http(409), "The server returned HTTP 409."),
             (ApiError::Transport, "Network error."),
         ] {
-            assert_eq!(restore_report(1, &[error]).1, format!("{cause}\n{stays}"));
+            assert_eq!(
+                restore_report(1, &run(&[error], 0)).1,
+                format!("{cause}\n{stays}")
+            );
         }
         crate::util::i18n::reset_locale();
     }
 
-    /// Answers the user endpoint, then one status per `MOVE`.
+    #[test]
+    fn restore_report_says_how_many_were_not_tried() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let (title, detail) = restore_report(9, &run(&[ApiError::AuthRejected], 6));
+        assert_eq!(title, "2 of 9 items were restored from the server trash.");
+        assert_eq!(
+            detail,
+            "The server rejected the account credentials.\n6 items were not tried.\n\
+             Items that could not be restored stay in the server trash."
+        );
+        crate::util::i18n::reset_locale();
+    }
+
+    /// Answers the user endpoint, then one status per `MOVE` (0: the network
+    /// fails). A `MOVE` past the last status panics.
     struct Statuses(std::cell::RefCell<Vec<u16>>);
 
     impl crate::nextcloud::api::HttpClient for Statuses {
@@ -476,7 +552,10 @@ mod tests {
             _body: Option<&[u8]>,
         ) -> Result<crate::nextcloud::api::HttpResponse, ApiError> {
             let (status, body) = if method == "MOVE" {
-                (self.0.borrow_mut().remove(0), "")
+                match self.0.borrow_mut().remove(0) {
+                    0 => return Err(ApiError::Transport),
+                    status => (status, ""),
+                }
             } else {
                 (200, r#"{"ocs":{"data":{"id":"alice"}}}"#)
             };
@@ -487,24 +566,39 @@ mod tests {
         }
     }
 
+    /// `restore_items` over `count` items against these answers.
+    fn restore_against(statuses: &[u16], count: usize) -> RestoreRun {
+        let api = NextcloudApi::with_http(Box::new(Statuses(statuses.to_vec().into())));
+        let items: Vec<TrashItem> = (0..count)
+            .map(|n| item(&format!("f{n}.d1"), None, None))
+            .collect();
+        restore_items(&api, "https://many.example.com", "alice", "pw", &items)
+    }
+
     #[test]
     fn restore_items_goes_on_after_a_failure() {
-        let api = NextcloudApi::with_http(Box::new(Statuses(vec![201, 404, 201, 409, 507].into())));
-        let items = [
-            item("a.d1", None, None),
-            item("b.d1", None, None),
-            item("c.d1", None, None),
-            item("d.d1", None, None),
-            item("e.d1", None, None),
-        ];
-        assert_eq!(
-            restore_items(&api, "https://many.example.com", "alice", "pw", &items),
-            vec![
-                ApiError::Http { status: 404 },
-                ApiError::Http { status: 409 },
-                ApiError::Http { status: 507 }
-            ]
-        );
+        let done = restore_against(&[201, 404, 201, 409, 507], 5);
+        let http = |status| ApiError::Http { status };
+        assert_eq!(done.failures, vec![http(404), http(409), http(507)]);
+        assert_eq!(done.not_tried, 0);
+    }
+
+    #[test]
+    fn restore_items_stops_at_rejected_credentials() {
+        let done = restore_against(&[201, 401], 6);
+        assert_eq!(done.failures, vec![ApiError::AuthRejected]);
+        assert_eq!(done.not_tried, 4);
+    }
+
+    #[test]
+    fn restore_items_gives_up_after_network_failures_in_a_row() {
+        // Two, an answer, two more: never three in a row.
+        let done = restore_against(&[0, 0, 201, 0, 0, 404, 0, 201], 8);
+        assert_eq!(done.failures.len(), 6);
+        assert_eq!(done.not_tried, 0);
+        let done = restore_against(&[201, 0, 0, 0], 10);
+        assert_eq!(done.failures, vec![ApiError::Transport; 3]);
+        assert_eq!(done.not_tried, 6);
     }
 
     #[test]
@@ -513,8 +607,8 @@ mod tests {
             let window = gtk4::Window::new();
             let parent = window.upcast_ref::<gtk4::Widget>();
             for (outcome, refreshes) in [
-                (Some((2, vec![])), 0),
-                (Some((2, vec![ApiError::Http { status: 409 }])), 1),
+                (Some((2, run(&[], 0))), 0),
+                (Some((2, run(&[ApiError::Http { status: 409 }], 0))), 1),
                 (None, 0),
             ] {
                 let count = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -546,7 +640,7 @@ mod tests {
                         NextcloudApi::with_http(Box::new(Statuses(vec![201; items.len()].into())));
                     let failures =
                         restore_items(&api, "https://ask.example.com", "alice", "pw", &items);
-                    seen.set(seen.get() + items.len() - failures.len());
+                    seen.set(seen.get() + items.len() - failures.failures.len());
                 });
                 list.emit_by_name::<()>("response", &[&"restore"]);
                 window
@@ -571,6 +665,19 @@ mod tests {
             let confirm = ask();
             confirm.emit_by_name::<()>("response", &[&"restore"]);
             assert_eq!(moves.get(), total);
+            confirm.force_close();
+
+            // With every item on screen there is nothing hidden to mention.
+            let list = present_trash_list(&items[..2], window.upcast_ref(), |_| {});
+            list.emit_by_name::<()>("response", &[&"restore"]);
+            let confirm = window
+                .visible_dialog()
+                .and_downcast::<libadwaita::AlertDialog>()
+                .expect("the confirmation is on screen");
+            assert_eq!(
+                confirm.body(),
+                "2 items in the server trash will be restored."
+            );
             confirm.force_close();
             crate::util::i18n::reset_locale();
         });

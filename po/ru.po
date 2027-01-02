@@ -2362,6 +2362,12 @@ msgstr "Из корзины сервера восстановлено элеме
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Элементы, которые не удалось восстановить, остаются в корзине сервера."
 
+msgid "{count} item was not tried."
+msgstr "Не обработано элементов: {count}."
+
+msgid "{count} items were not tried."
+msgstr "Элементов не обработано: {count}."
+
 msgid "Restore from the server trash?"
 msgstr "Восстановить из корзины сервера?"
 

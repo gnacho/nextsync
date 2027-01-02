@@ -2299,6 +2299,12 @@ msgstr "{count} di {total} elementi ripristinati dal cestino del server."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Gli elementi non ripristinati restano nel cestino del server."
 
+msgid "{count} item was not tried."
+msgstr "{count} elemento non è stato tentato."
+
+msgid "{count} items were not tried."
+msgstr "{count} elementi non sono stati tentati."
+
 msgid "Restore from the server trash?"
 msgstr "Ripristinare dal cestino del server?"
 
