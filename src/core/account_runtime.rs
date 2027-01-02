@@ -3593,6 +3593,83 @@ mod tests {
         assert_eq!(recorder.hidden_files_updates.borrow().as_slice(), &[true]);
     }
 
+    /// Issue #384: the guard leaves out what the folder leaves out now, from the
+    /// start and after a change in Settings.
+    #[test]
+    fn the_deletion_guard_follows_the_filters_of_the_account() {
+        use crate::core::delete_guard::{DeleteGuardManifest, ManifestFile};
+
+        let _env = crate::util::test_env::lock();
+        let state = tempfile::tempdir().unwrap();
+        let previous = std::env::var_os("XDG_STATE_HOME");
+        std::env::set_var("XDG_STATE_HOME", state.path());
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("a"), "x").unwrap();
+        let filtered = |hidden: bool, patterns: &[&str]| {
+            let mut account = sample_account(true);
+            account.folders[0].local_root = root.path().to_string_lossy().into_owned();
+            account.sync.sync_hidden_files = hidden;
+            account.sync.exclude_patterns = patterns.iter().map(|p| p.to_string()).collect();
+            account.sync.exclude_patterns_enabled = true;
+            account.delete_guard.enabled = true;
+            account.delete_guard.count_threshold = 1;
+            account.delete_guard.percent_threshold = 1;
+            account
+        };
+        let out = filtered(false, &["*.own"]);
+        let inside = filtered(true, &[]);
+        let folder = out.folders[0].clone();
+        let server = (&out.server_url, &out.login_name);
+        let pair = (&folder.local_root, &folder.remote_path);
+        let gone = |path: &str| ManifestFile {
+            path: path.to_string(),
+            size: 1,
+            mtime: 1,
+        };
+        DeleteGuardManifest::for_folder(server.0, server.1, pair.0, pair.1)
+            .save(
+                &crate::storage::config::folder_fingerprint(server.0, server.1, pair.0, pair.1),
+                root.path(),
+                &[gone("a"), gone(".hidden"), gone("b.own")],
+            )
+            .unwrap();
+
+        let missing = |at_start: &AccountConfig, in_settings: Option<&AccountConfig>| {
+            let source = fake_source();
+            let runtime = FolderRuntime::new(
+                at_start,
+                folder.clone(),
+                &NetworkConfig::default(),
+                Box::new(SyncConfigRecorder::default()),
+                source.clone(),
+                None,
+                None,
+            );
+            if let Some(account) = in_settings {
+                runtime.set_guard_enabled(true, account);
+            }
+            runtime.sync_now();
+            let timers = source.borrow().ids();
+            for id in timers {
+                crate::core::debounce::fire_timer(&source, id);
+            }
+            let alert = runtime.scheduler().delete_alert();
+            alert.map(|alert| alert.missing_paths)
+        };
+        let both = Some(vec![".hidden".to_string(), "b.own".to_string()]);
+        let results = [
+            missing(&out, None),
+            missing(&inside, None),
+            missing(&inside, Some(&out)),
+            missing(&out, Some(&inside)),
+        ];
+        match previous {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
+        assert_eq!(results, [None, both.clone(), None, both]);
+    }
+
     // ---- issue #399: settings changed while the app runs -------------------
 
     #[derive(Default)]
