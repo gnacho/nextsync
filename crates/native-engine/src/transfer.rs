@@ -732,7 +732,7 @@ fn sha1_hex(path: &Path) -> Result<String> {
 /// The quoted ETag for an `If-Match` precondition, `None` when it is empty or
 /// unknown. The official clients never send the header for an empty ETag
 /// (nextcloud-desktop `propagateupload.cpp`, `empty_etag`) (#414).
-fn quoted_etag(etag: Option<&str>) -> Option<String> {
+pub(crate) fn quoted_etag(etag: Option<&str>) -> Option<String> {
     etag.filter(|etag| !etag.is_empty())
         .map(|etag| format!("\"{etag}\""))
 }
@@ -1008,6 +1008,12 @@ fn tus(
                 continue;
             }
         };
+        // Past the end there is nothing left to send, which would pass for done.
+        if offset > size {
+            return Err(Error::Response(format!(
+                "upload offset {offset} is past the {size} bytes of the file"
+            )));
+        }
         let mut f = std::fs::File::open(local)?;
         if offset > 0 {
             std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(offset))?;

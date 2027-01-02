@@ -44,6 +44,15 @@ pub fn unseen<'a>(
         .collect()
 }
 
+/// The server's list, or `None` when there is no password to ask with. That is
+/// not an empty list: taken as one, every old notification would look new.
+fn fetch<E>(
+    password: Option<String>,
+    ask: impl FnOnce(&str) -> Result<Vec<ServerNotification>, E>,
+) -> Result<Option<Vec<ServerNotification>>, E> {
+    password.map(|password| ask(&password)).transpose()
+}
+
 /// Polls the server notifications endpoint and raises desktop notifications.
 pub struct ServerNotificationWatcher {
     store: ConfigStore,
@@ -141,16 +150,17 @@ impl ServerNotificationWatcher {
             let password = CredentialsStore::get_for_account(&account_id, &server, &login)
                 .ok()
                 .flatten();
-            match password {
-                Some(password) => NextcloudApi::new().notifications(&server, &login, &password),
-                None => Ok(Vec::new()),
-            }
+            fetch(password, |password| {
+                NextcloudApi::new().notifications(&server, &login, password)
+            })
         });
         glib::spawn_future_local(async move {
             // `task.await` yields the blocking closure's own `Result` inside
             // the join-handle result (the outer layer reports panics).
             match task.await {
-                Ok(Ok(notifications)) => {
+                // No password, no answer: the baseline waits (issue #397).
+                Ok(Ok(None)) => {}
+                Ok(Ok(Some(notifications))) => {
                     if !*seeded.borrow() {
                         // First run: seed the baseline so enabling the option
                         // does not replay a backlog of old notifications. The
@@ -231,6 +241,13 @@ mod tests {
         let items = vec![sample(1, "one")];
         let seen = HashSet::from([1i64]);
         assert!(unseen(&seen, &items).is_empty());
+    }
+
+    #[test]
+    fn no_password_is_not_an_empty_list() {
+        let ask = |_: &str| Ok::<_, ()>(Vec::new());
+        assert_eq!(fetch(None, ask), Ok(None));
+        assert_eq!(fetch(Some("secret".into()), ask), Ok(Some(Vec::new())));
     }
 
     #[test]

@@ -117,7 +117,12 @@ pub fn failure_notification(outcome: &crate::core::scheduler::SyncOutcome) -> Op
         SyncOutcome::AuthFailed => Some(crate::util::i18n::t(
             "The server rejected the account credentials.",
         )),
-        SyncOutcome::KeyringLocked => Some(crate::util::i18n::t("The password keyring is locked.")),
+        SyncOutcome::KeyringLocked => Some(crate::util::i18n::t(
+            "Password keyring is locked. Unlock it to synchronize.",
+        )),
+        SyncOutcome::KeyringUnavailable => Some(crate::util::i18n::t(
+            "No password keyring service. Install or start one to synchronize.",
+        )),
         SyncOutcome::NoCredentials => Some(crate::util::i18n::t(
             "No credentials are saved for this account.",
         )),

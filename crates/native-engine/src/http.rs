@@ -1,7 +1,7 @@
 //! Thin synchronous WebDAV client on top of ureq.
 
 use crate::{Error, Result};
-use roxmltree::Document;
+use roxmltree::{Document, ParsingOptions};
 use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -135,8 +135,15 @@ impl HttpClient {
         req: ureq::http::Request<S>,
     ) -> Result<ureq::http::Response<ureq::Body>> {
         let method = req.method().as_str().to_string();
+        let full_listing =
+            method == "PROPFIND" && req.headers().get("Depth").is_some_and(|depth| depth != "0");
         let config = self.agent.configure_request(req);
         let req = match method.as_str() {
+            // A large folder is a transfer like any other (#388).
+            _ if full_listing => config
+                .timeout_global(None)
+                .timeout_connect(Some(self.timeout))
+                .build(),
             "GET" => config
                 .timeout_global(None)
                 .timeout_connect(Some(self.timeout))
@@ -219,12 +226,17 @@ impl HttpClient {
             Some(BODY.as_bytes()),
         )?;
         self.check(&resp, url)?;
-        let body = resp
-            .body_mut()
-            .read_to_vec()
-            .map_err(|e| Error::Transport(e.to_string()))?;
-        let text = String::from_utf8_lossy(&body).to_string();
-        parse_multistatus(&text, if depth == "0" { "" } else { url })
+        let body = read_listing(resp.body_mut())
+            .map_err(|e| Error::Transport(e.to_string()))?
+            .ok_or_else(|| {
+                Error::Response(format!(
+                    "the listing of {url} is larger than {} MiB",
+                    MAX_LISTING_BYTES >> 20
+                ))
+            })?;
+        let text = std::str::from_utf8(&body)
+            .map_err(|_| Error::Response(format!("the listing of {url} is not UTF-8")))?;
+        parse_multistatus(text, if depth == "0" { "" } else { url })
     }
 
     pub fn get_reader(&self, url: &str) -> Result<Box<dyn Read + Send>> {
@@ -254,6 +266,20 @@ impl HttpClient {
             status,
             etag,
         })
+    }
+
+    /// The description of the signed-in user, `None` when it cannot be read.
+    pub(crate) fn current_user(&self, base: &str) -> Option<Vec<u8>> {
+        let url = format!("{base}{}", crate::user_id::ENDPOINT);
+        let answer = self.fetch(&url, &[("OCS-APIRequest", "true")]);
+        let mut body = Vec::new();
+        match answer.and_then(|mut a| Ok(a.reader.read_to_end(&mut body)?)) {
+            Ok(_) => Some(body),
+            Err(e) => {
+                log::warn!("user id lookup failed, using the login name: {e}");
+                None
+            }
+        }
     }
 
     /// GET that may resume: sends `Range: bytes=<offset>-` when `offset > 0`.
@@ -337,14 +363,13 @@ impl HttpClient {
         }
     }
 
-    pub fn move_to(&self, from: &str, to: &str, overwrite: bool) -> Result<u16> {
-        let ov = if overwrite { "T" } else { "F" };
-        let resp = self.request(
-            "MOVE",
-            from,
-            &[("Destination", to), ("Overwrite", ov)],
-            None,
-        )?;
+    /// Renames `from` to `to`, never replacing what already has that name. With
+    /// `if_match`, only while `from` is still at that (quoted) ETag; not every
+    /// server looks at it on a MOVE.
+    pub fn move_to(&self, from: &str, to: &str, if_match: Option<&str>) -> Result<u16> {
+        let mut headers = vec![("Destination", to), ("Overwrite", "F")];
+        headers.extend(if_match.map(|etag| ("If-Match", etag)));
+        let resp = self.request("MOVE", from, &headers, None)?;
         self.check(&resp, from)
     }
 
@@ -359,22 +384,123 @@ impl HttpClient {
     }
 }
 
-pub fn parse_multistatus(xml: &str, request_url: &str) -> Result<Vec<RemoteEntry>> {
-    let doc = Document::parse(xml).map_err(|e| Error::Xml(e.to_string()))?;
-    let prefix = url_prefix(request_url);
+/// Largest listing accepted, after decompression. An entry takes up to about
+/// 1.2 KB, so 200,000 of them fit in one folder (#388).
+pub const MAX_LISTING_BYTES: u64 = 256 << 20;
+/// An entry is about 45 nodes. These bound the memory taken by a document full
+/// of tiny elements or attributes; a real listing has hardly any attributes.
+const MAX_XML_NODES: u32 = 12_000_000;
+const MAX_XML_ATTRIBUTES: usize = 2_000_000;
+const MAX_XML_DEPTH: usize = 64;
+
+/// The whole body, or `None` when it is over [`MAX_LISTING_BYTES`]. The limit
+/// of `ureq` itself counts compressed bytes, so it cannot be used for this.
+pub fn read_listing(body: &mut ureq::Body) -> std::io::Result<Option<Vec<u8>>> {
     let mut out = Vec::new();
+    body.as_reader()
+        .take(MAX_LISTING_BYTES + 1)
+        .read_to_end(&mut out)?;
+    Ok((out.len() as u64 <= MAX_LISTING_BYTES).then_some(out))
+}
+
+/// Parse XML that came from a server.
+pub fn parse_xml(xml: &str) -> std::result::Result<Document<'_>, String> {
+    let (depth, attributes) = shape(xml);
+    if depth > MAX_XML_DEPTH {
+        return Err("elements are nested too deeply".into());
+    }
+    // The parser's node limit does not count them.
+    if attributes > MAX_XML_ATTRIBUTES {
+        return Err("too many attributes".into());
+    }
+    let options = ParsingOptions {
+        nodes_limit: MAX_XML_NODES,
+        ..Default::default()
+    };
+    Document::parse_with_options(xml, options).map_err(|e| e.to_string())
+}
+
+/// Deepest element nesting and number of attributes. The parser recurses once
+/// per level, so a hostile document would overflow the stack (#389).
+fn shape(xml: &str) -> (usize, usize) {
+    let bytes = xml.as_bytes();
+    let past = |from: usize, end: &str| {
+        xml[from..]
+            .find(end)
+            .map_or(xml.len(), |at| from + at + end.len())
+    };
+    let (mut i, mut depth, mut deepest, mut attributes) = (0, 0usize, 0, 0);
+    while let Some(at) = xml[i..].find('<') {
+        i += at;
+        let rest = &xml[i..];
+        i = if rest.starts_with("<!--") {
+            past(i + 4, "-->")
+        } else if rest.starts_with("<![CDATA[") {
+            past(i + 9, "]]>")
+        } else if rest.starts_with("<?") {
+            past(i + 2, "?>")
+        } else if rest.starts_with("<!") {
+            past(i + 2, ">")
+        } else if rest.starts_with("</") {
+            depth = depth.saturating_sub(1);
+            past(i + 2, ">")
+        } else {
+            // A `>` inside an attribute value does not end the tag.
+            let mut quote = None;
+            let mut end = i + 1;
+            while let Some(&b) = bytes.get(end) {
+                match quote {
+                    Some(q) if b == q => quote = None,
+                    Some(_) => {}
+                    None if b == b'"' || b == b'\'' => quote = Some(b),
+                    None if b == b'>' => break,
+                    None if b == b'=' => attributes += 1,
+                    None => {}
+                }
+                end += 1;
+            }
+            deepest = deepest.max(depth + 1);
+            if bytes.get(end - 1) != Some(&b'/') {
+                depth += 1;
+            }
+            xml.len().min(end + 1)
+        };
+    }
+    (deepest, attributes)
+}
+
+/// Entries of a listing. With a `request_url`, every entry has to be inside it
+/// and the paths are relative to it. An answer that cannot be trusted as a whole
+/// is an error: an entry left out would read as deleted on the server.
+pub fn parse_multistatus(xml: &str, request_url: &str) -> Result<Vec<RemoteEntry>> {
+    let doc = parse_xml(xml).map_err(Error::Xml)?;
+    let broken = |what: &str| Error::Response(format!("{what} ({request_url})"));
+    if !doc.root_element().has_tag_name(("DAV:", "multistatus")) {
+        return Err(broken("the answer is not a WebDAV listing"));
+    }
+    let prefix = url_prefix(request_url);
+    let prefix = prefix.trim_end_matches('/');
+    let mut out = Vec::new();
+    let mut responses = 0usize;
     for resp in doc
         .descendants()
         .filter(|n| n.has_tag_name(("DAV:", "response")))
     {
+        responses += 1;
         let href = resp
             .descendants()
             .find(|n| n.has_tag_name(("DAV:", "href")))
             .and_then(|n| n.text())
-            .unwrap_or_default();
-        let mut path = percent_decode(href.trim());
-        if let Some(rest) = path.strip_prefix(&prefix) {
-            path = rest.to_string();
+            .map(str::trim)
+            .filter(|href| !href.is_empty())
+            .ok_or_else(|| broken("a listing entry has no address"))?;
+        // `url_prefix` also takes the host off an absolute address.
+        let mut path = url_prefix(href);
+        if !request_url.is_empty() {
+            path = match path.strip_prefix(prefix) {
+                Some(rest) if rest.is_empty() || rest.starts_with('/') => rest.to_string(),
+                _ => return Err(broken("a listing entry is outside the folder asked for")),
+            };
         }
         path = path.trim_start_matches('/').to_string();
         if path.ends_with('/') && !path.is_empty() {
@@ -450,6 +576,10 @@ pub fn parse_multistatus(xml: &str, request_url: &str) -> Result<Vec<RemoteEntry
             mtime,
         });
     }
+    // A listing of a folder names at least the folder itself.
+    if responses == 0 && !request_url.is_empty() {
+        return Err(broken("the listing is empty"));
+    }
     Ok(out)
 }
 
@@ -465,12 +595,13 @@ fn url_prefix(url: &str) -> String {
 
 pub fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
+    let hex = |at: usize| bytes.get(at).and_then(|&b| (b as char).to_digit(16));
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&value[i + 1..i + 3], 16) {
-                out.push(b);
+        if bytes[i] == b'%' {
+            if let (Some(high), Some(low)) = (hex(i + 1), hex(i + 2)) {
+                out.push((high * 16 + low) as u8);
                 i += 3;
                 continue;
             }
@@ -541,6 +672,15 @@ pub fn parse_http_date(value: &str) -> Option<i64> {
     let h: i64 = hms.first()?.parse().ok()?;
     let m: i64 = hms.get(1)?.parse().ok()?;
     let s: i64 = hms.get(2)?.parse().ok()?;
+    // Far outside these the arithmetic below overflows.
+    let valid = (1..=9999).contains(&year)
+        && (1..=31).contains(&day)
+        && (0..24).contains(&h)
+        && (0..60).contains(&m)
+        && (0..=60).contains(&s);
+    if !valid {
+        return None;
+    }
     Some(days_from_civil(year, mon, day) * 86400 + h * 3600 + m * 60 + s)
 }
 

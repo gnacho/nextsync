@@ -1996,10 +1996,6 @@ msgid "Could not save credentials."
 msgstr "Impossibile salvare le credenziali."
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "Impossibile aggiornare l'account."
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Accesso effettuato."
 
@@ -2168,10 +2164,6 @@ msgstr "Notifiche"
 #: src/core/notifications.rs
 msgid "The server rejected the account credentials."
 msgstr "Il server ha rifiutato le credenziali dell'account."
-
-#: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "Il portachiavi delle password è bloccato."
 
 #: src/core/notifications.rs
 msgid "A synchronization failed."
@@ -3002,6 +2994,46 @@ msgstr "Impossibile caricare la configurazione"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Non è in corso alcuna sincronizzazione. Il file non è stato modificato: correggilo o spostalo, poi riapri NextSync."
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "non sincronizzati, il nome non può essere usato su questo sistema"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Alcune eliminazioni non vengono applicate finché esistono questi nomi:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "impossibile elencare:"
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "Il portachiavi delle password è bloccato. Sbloccalo per sincronizzare."
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "Nessun servizio di portachiavi. Installane o avviane uno per sincronizzare."
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "Portachiavi password non disponibile"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "Il portachiavi delle password non è disponibile"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "Sincronizzazione bloccata: il portachiavi delle password non è disponibile"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "Per usare un altro nome utente, aggiungilo come nuovo account."
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "Questo nome utente ora appartiene a un'altra persona. Non è stato salvato nulla. Rimuovi l'account e aggiungilo di nuovo."
 
 #: src/ui/settings.rs
 msgid "Changes here apply after you restart NextSync."

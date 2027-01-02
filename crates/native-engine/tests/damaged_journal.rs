@@ -464,6 +464,85 @@ fn a_folder_deleted_here_keeps_what_only_the_server_has() {
         assert!(!synced.server.exists("docs/small/deep/b.txt"));
         assert!(synced.root.path().join("small/deep").is_dir());
         assert_eq!(moved(&synced.sync()), [0; 6]);
+
+        // Deleted again with a journal that is whole, they stay too (#421).
+        std::fs::remove_dir_all(synced.root.path().join("small")).unwrap();
+        for _ in 0..3 {
+            assert_eq!(synced.sync().errors, 0);
+            assert!(synced.server.exists("docs/small/.private"));
+            assert!(synced.server.exists("docs/small/deep/.private"));
+        }
+    }
+}
+
+/// A lost row says nothing about where its file went. What was renamed here
+/// without one is new, and its old name comes back; the rest is moved (#421).
+#[test]
+fn a_lost_row_is_never_the_start_of_a_rename() {
+    let synced = Synced::new();
+    repeat(&synced.journal(), 0..1);
+    std::fs::rename(
+        synced.root.path().join("sub"),
+        synced.root.path().join("new"),
+    )
+    .unwrap();
+
+    let summary = synced.sync();
+
+    let log = synced.transfers();
+    let count = |method: &str| log.iter().filter(|l| l.starts_with(method)).count();
+    assert_eq!(
+        (count("MOVE"), count("PUT"), count("GET"), count("DELETE")),
+        (FILES - 1, 1, 1, 0)
+    );
+    assert!(!log.contains(&format!("MOVE {}", path_on_server(0))));
+    assert_eq!((summary.errors, summary.deleted_remote), (0, 0));
+    for n in 0..FILES {
+        let there = path_on_server(n).replace("/sub/", "/new/");
+        let text = format!("version one of {n}");
+        assert_eq!(synced.server.read(&there), Some(text), "{n}");
+    }
+    assert!(synced.server.exists(&path_on_server(0)) && synced.local(0).is_file());
+    assert_eq!(moved(&synced.sync()), [0; 6]);
+    assert_eq!(synced.transfers(), Vec::<String>::new());
+}
+
+/// The new name was another file that the journal forgot. It is still on the
+/// server, so the rename must not take its place there.
+#[test]
+fn a_rename_onto_a_file_without_its_row_replaces_nothing() {
+    for policy in [ConflictPolicy::KeepBoth, ConflictPolicy::KeepNewest] {
+        let synced = Synced::new();
+        // Of another size: with the same one and the same date, a file without
+        // its row is taken for the server's.
+        synced
+            .server
+            .write(&path_on_server(0), "a longer version of 0");
+        assert_eq!(synced.sync().downloaded, 1);
+        synced.server.take_log();
+        repeat(&synced.journal(), 1..2);
+        std::fs::rename(synced.local(0), synced.local(1)).unwrap();
+
+        for _ in 0..3 {
+            let summary = synced
+                .run_newest(|cfg| cfg.conflict_policy = policy)
+                .unwrap();
+            assert_eq!(summary.errors, 0);
+        }
+
+        assert_eq!(
+            synced.server.read(&path_on_server(1)).as_deref(),
+            Some("version one of 1")
+        );
+        assert!(synced.holds("a longer version of 0") && synced.holds("version one of 1"));
+        // Ours follows as the conflict copy, still the same file there.
+        let log = synced.transfers();
+        assert!(
+            log.contains(&format!("MOVE {}", path_on_server(0))),
+            "{log:?}"
+        );
+        assert!(!log.iter().any(|l| l.starts_with("DELETE")), "{log:?}");
+        assert_eq!(moved(&synced.sync()), [0; 6]);
     }
 }
 
