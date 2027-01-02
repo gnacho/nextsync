@@ -65,7 +65,7 @@ pub fn parse_sse_capability(payload: &Value) -> Result<bool, String> {
 /// A proxy that answers the subscribe request with HTML, or with a 200 and the
 /// wrong content type, would otherwise be parsed as an eternally silent stream.
 pub fn validate_sse_response(head: &HttpHead) -> Result<(), String> {
-    if head.status == 401 || head.status == 403 {
+    if head.status == 401 {
         return Err(format!(
             "The server rejected the credentials (HTTP {}).",
             head.status
@@ -107,7 +107,6 @@ pub enum SseFrame {
 /// lone `\r`; the server uses `\n`, but the spec allows all three and a proxy
 /// is free to rewrite them.
 pub fn take_sse_frames(buffer: &mut Vec<u8>) -> Vec<SseFrame> {
-    let text = String::from_utf8_lossy(buffer).into_owned();
     let mut frames = Vec::new();
     let mut consumed = 0usize;
     let mut comments: Vec<String> = Vec::new();
@@ -115,10 +114,11 @@ pub fn take_sse_frames(buffer: &mut Vec<u8>) -> Vec<SseFrame> {
     let mut name: Option<String> = None;
     let mut seen_field = false;
 
-    let mut rest = text.as_str();
     let mut offset = 0usize;
-    while let Some((line, line_len)) = next_line(rest) {
-        rest = &rest[line_len..];
+    // The lines are cut on the received bytes. Invalid UTF-8 changes length
+    // when converted, so the offsets of the text would not match the buffer.
+    while let Some((line, line_len)) = next_line(&buffer[offset..]) {
+        let line = String::from_utf8_lossy(line).into_owned();
         offset += line_len;
         if line.is_empty() {
             // End of frame: emit what the fields built, then reset.
@@ -148,7 +148,7 @@ pub fn take_sse_frames(buffer: &mut Vec<u8>) -> Vec<SseFrame> {
         let (field, value) = match line.split_once(':') {
             Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
             // A line with no colon is a field with an empty value.
-            None => (line, ""),
+            None => (line.as_str(), ""),
         };
         match field {
             "event" => name = Some(value.to_string()),
@@ -166,10 +166,12 @@ pub fn take_sse_frames(buffer: &mut Vec<u8>) -> Vec<SseFrame> {
 /// Split off the first line, returning it without its terminator plus the
 /// number of bytes it occupied. `None` when no terminator has arrived yet, so
 /// a half-received line is never parsed as a whole one.
-fn next_line(text: &str) -> Option<(&str, usize)> {
-    let position = text.find(['\n', '\r'])?;
-    let line = &text[..position];
-    let terminator = if text[position..].starts_with("\r\n") {
+fn next_line(bytes: &[u8]) -> Option<(&[u8], usize)> {
+    let position = bytes
+        .iter()
+        .position(|byte| matches!(byte, b'\n' | b'\r'))?;
+    let line = &bytes[..position];
+    let terminator = if bytes[position..].starts_with(b"\r\n") {
         2
     } else {
         1
@@ -429,6 +431,33 @@ mod tests {
                 .map(|(name, value)| (name.to_ascii_lowercase(), value.to_string()))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn invalid_utf8_does_not_move_the_frame_boundaries() {
+        // Each invalid byte becomes three in the converted text.
+        let mut buffer = b"data: \xff\xff\xff\n\nevent: item-moved\ndata: {}\n\nda".to_vec();
+        let frames = take_sse_frames(&mut buffer);
+        assert_eq!(frames.len(), 2, "{frames:?}");
+        assert!(
+            matches!(&frames[1], SseFrame::Event { name: Some(name), .. } if name == "item-moved")
+        );
+        assert_eq!(buffer, b"da");
+    }
+
+    #[test]
+    fn a_character_cut_by_a_packet_is_kept_whole() {
+        let bytes = "data: año\n\n".as_bytes();
+        let mut buffer = bytes[..8].to_vec();
+        assert!(take_sse_frames(&mut buffer).is_empty());
+        buffer.extend_from_slice(&bytes[8..]);
+        assert_eq!(
+            take_sse_frames(&mut buffer),
+            [SseFrame::Event {
+                name: None,
+                data: "año".to_string()
+            }]
+        );
     }
 
     #[test]
