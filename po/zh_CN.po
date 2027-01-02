@@ -2187,6 +2187,39 @@ msgstr "已从服务器回收站恢复 {total} 个项目中的 {count} 个。"
 msgid "Items that could not be restored stay in the server trash."
 msgstr "无法恢复的项目将保留在服务器回收站中。"
 
+msgid "{count} item was not tried."
+msgstr "有 {count} 个项目未尝试恢复。"
+
+msgid "{count} items were not tried."
+msgstr "有 {count} 个项目均未尝试恢复。"
+
+msgid "Restore from the server trash?"
+msgstr "从服务器回收站恢复？"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "将恢复服务器回收站中的 {count} 个项目。"
+
+msgid "{count} items in the server trash will be restored."
+msgstr "将恢复服务器回收站中的全部 {count} 个项目。"
+
+msgid "This includes items that are not shown in the list."
+msgstr "其中包括列表中未显示的项目。"
+
+msgid "The server did not allow the restore."
+msgstr "服务器不允许恢复。"
+
+msgid "Already restored or removed from the server trash."
+msgstr "已恢复或已从服务器回收站中移除。"
+
+msgid "The file is locked on the server. Try again later."
+msgstr "文件在服务器上已被锁定。请稍后重试。"
+
+msgid "Not enough free space on the server."
+msgstr "服务器上的可用空间不足。"
+
+msgid "The server returned HTTP {status}."
+msgstr "服务器返回了 HTTP {status}。"
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "从服务器回收站恢复…"
@@ -2794,6 +2827,10 @@ msgstr "对 {folder} 的更改监视已中断：{reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} 和 {other} 是同一个本地文件夹，或者其中一个包含另一个。请选择互相独立的文件夹。"
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} 和 {other} 是同一个本地文件夹，或者其中一个包含另一个。请编辑该文件，使它们成为互相独立的文件夹，然后重新导入。"
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "无法将此文件夹移到回收站，因为它与同样在同步的 {folder} 重叠。"
@@ -2819,6 +2856,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "您的账户、文件夹和偏好设置将被文件中的内容替换。当前配置将保存为 {file}。"
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "将移除以下账户：{accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "导入不会删除任何文件。"
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "替换"
 
@@ -2829,6 +2874,18 @@ msgstr "无法加载配置"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "当前没有进行任何同步。该文件未被更改：请修复或移走它，然后重新打开 NextSync。"
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "项未同步，此系统无法使用该名称"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "只要这些名称存在，部分删除就不会应用："
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "无法列出："
 
 #: src/core/scheduler.rs
 msgid "Password keyring is locked. Unlock it to synchronize."

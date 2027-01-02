@@ -646,9 +646,9 @@ fn build_conflict_row(conflict: &ConflictFile, target: &ReloadTarget) -> gtk4::L
     let conflict_open = conflict.clone();
     let open_button = gtk4::Button::builder().icon_name("folder-symbolic").build();
     open_button.set_tooltip_text(Some(t("Open in Files")));
-    open_button.connect_clicked(move |_| {
-        let file = gio::File::for_path(&conflict_open.path);
-        let _ = gio::AppInfo::launch_default_for_uri(&file.uri(), None::<&gio::AppLaunchContext>);
+    open_button.connect_clicked(move |button| {
+        let window = crate::ui::open::window_of(button);
+        crate::ui::open::open_path(window.as_ref(), &conflict_open.path);
     });
     actions.append(&open_button);
 
@@ -748,6 +748,62 @@ mod tests {
         fn recent_lines(&self, max: usize) -> Vec<String> {
             self.0.iter().rev().take(max).rev().cloned().collect()
         }
+    }
+
+    fn find_by_tooltip(widget: &gtk4::Widget, tooltip: &str) -> Option<gtk4::Button> {
+        if let Ok(button) = widget.clone().downcast::<gtk4::Button>() {
+            if button.tooltip_text().as_deref() == Some(tooltip) {
+                return Some(button);
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if let Some(button) = find_by_tooltip(&widget, tooltip) {
+                return Some(button);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
+    /// Issue #468.
+    #[test]
+    fn open_in_files_passes_the_resolver_window() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let app = libadwaita::Application::builder()
+                .application_id("io.github.gnacho.nextsync")
+                .build();
+            let dir = tempfile::tempdir().unwrap();
+            let copy = dir
+                .path()
+                .join("notes (conflicted copy 2026-01-01 120000).txt");
+            std::fs::write(&copy, "x").unwrap();
+            let window = ConflictResolverWindow::new(
+                &app,
+                dir.path(),
+                ExclusionMatcher::defaults(),
+                Rc::new(FakeLog(Vec::new())),
+                None,
+                None,
+            );
+            let button = find_by_tooltip(window.window().upcast_ref(), "Open in Files")
+                .expect("the copy is listed");
+            crate::ui::open::recorded::take();
+
+            button.emit_clicked();
+
+            let opened = crate::ui::open::recorded::take();
+            assert_eq!(
+                opened,
+                vec![(
+                    gio::File::for_path(&copy).uri().to_string(),
+                    Some(window.window().clone().upcast())
+                )]
+            );
+            window.window().close();
+            reset_locale();
+        });
     }
 
     #[test]

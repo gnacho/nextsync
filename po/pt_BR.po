@@ -2276,6 +2276,39 @@ msgstr "{count} de {total} itens foram restaurados da lixeira do servidor."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Os itens que não puderam ser restaurados permanecem na lixeira do servidor."
 
+msgid "{count} item was not tried."
+msgstr "{count} item não foi tentado."
+
+msgid "{count} items were not tried."
+msgstr "{count} itens não foram tentados."
+
+msgid "Restore from the server trash?"
+msgstr "Restaurar da lixeira do servidor?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "{count} item da lixeira do servidor será restaurado."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "{count} itens da lixeira do servidor serão restaurados."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Isso inclui itens que não aparecem na lista."
+
+msgid "The server did not allow the restore."
+msgstr "O servidor não permitiu a restauração."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Já foi restaurado ou removido da lixeira do servidor."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "O arquivo está bloqueado no servidor. Tente novamente mais tarde."
+
+msgid "Not enough free space on the server."
+msgstr "Não há espaço livre suficiente no servidor."
+
+msgid "The server returned HTTP {status}."
+msgstr "O servidor retornou HTTP {status}."
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "Restaurar da lixeira do servidor…"
@@ -2883,6 +2916,10 @@ msgstr "O monitoramento de alterações foi interrompido para {folder}: {reason}
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} e {other} são a mesma pasta local, ou uma contém a outra. Escolha pastas separadas."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} e {other} são a mesma pasta local, ou uma contém a outra. Edite o arquivo para que sejam pastas separadas e importe-o novamente."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Esta pasta não pode ser movida para a lixeira porque se sobrepõe a {folder}, que também é sincronizada."
@@ -2908,6 +2945,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "Suas contas, pastas e preferências serão substituídas pelas do arquivo. A configuração atual será salva em {file}."
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Estas contas serão removidas: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "A importação não exclui nenhum arquivo."
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "Substituir"
 
@@ -2918,6 +2963,18 @@ msgstr "Não foi possível carregar a configuração"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nada está sendo sincronizado. O arquivo não foi alterado: corrija-o ou mova-o e abra o NextSync novamente."
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "não sincronizados, o nome não pode ser usado neste sistema"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Algumas exclusões não são aplicadas enquanto esses nomes existirem:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "não foi possível listar:"
 
 #: src/core/scheduler.rs
 msgid "Password keyring is locked. Unlock it to synchronize."

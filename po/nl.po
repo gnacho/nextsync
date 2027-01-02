@@ -2105,6 +2105,39 @@ msgstr "{count} van {total} items zijn hersteld uit de prullenbak van de server.
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Items die niet konden worden hersteld, blijven in de prullenbak van de server."
 
+msgid "{count} item was not tried."
+msgstr "{count} item is niet geprobeerd."
+
+msgid "{count} items were not tried."
+msgstr "{count} items zijn niet geprobeerd."
+
+msgid "Restore from the server trash?"
+msgstr "Herstellen uit de prullenbak op de server?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "{count} item in de prullenbak op de server wordt hersteld."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "{count} items in de prullenbak op de server worden hersteld."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Dit omvat ook items die niet in de lijst staan."
+
+msgid "The server did not allow the restore."
+msgstr "De server heeft het herstellen niet toegestaan."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Al hersteld of verwijderd uit de prullenbak op de server."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "Het bestand is vergrendeld op de server. Probeer het later opnieuw."
+
+msgid "Not enough free space on the server."
+msgstr "Niet genoeg vrije ruimte op de server."
+
+msgid "The server returned HTTP {status}."
+msgstr "De server gaf HTTP {status} terug."
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "Herstellen uit prullenbak van server…"
@@ -2712,6 +2745,10 @@ msgstr "Het volgen van wijzigingen is onderbroken voor {folder}: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} en {other} zijn dezelfde lokale map, of de ene bevat de andere. Kies afzonderlijke mappen."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} en {other} zijn dezelfde lokale map, of de ene bevat de andere. Bewerk het bestand zodat het afzonderlijke mappen zijn en importeer het opnieuw."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Deze map kan niet naar de prullenbak worden verplaatst, omdat deze overlapt met {folder}, die ook wordt gesynchroniseerd."
@@ -2737,6 +2774,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "Je accounts, mappen en voorkeuren worden vervangen door die uit het bestand. De huidige configuratie wordt opgeslagen als {file}."
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Deze accounts worden verwijderd: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "Bij het importeren worden geen bestanden verwijderd."
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "Vervangen"
 
@@ -2747,6 +2792,18 @@ msgstr "Kan de configuratie niet laden"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Er wordt niets gesynchroniseerd. Het bestand is niet gewijzigd: herstel of verplaats het en open NextSync opnieuw."
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "niet gesynchroniseerd, de naam kan niet op dit systeem worden gebruikt"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Sommige verwijderingen worden niet toegepast zolang deze namen bestaan:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "kon niet worden opgevraagd:"
 
 #: src/core/scheduler.rs
 msgid "Password keyring is locked. Unlock it to synchronize."

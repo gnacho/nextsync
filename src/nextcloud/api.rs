@@ -67,7 +67,8 @@ use std::time::Duration;
 
 use crate::nextcloud::provider::Provider;
 use data_encoding::BASE64;
-use roxmltree::{Document, Node};
+use native_engine::http::{parse_xml, read_listing, MAX_LISTING_BYTES};
+use roxmltree::Node;
 
 /// PROPFIND body requesting `resourcetype` and `getcontentlength` (no file
 /// bodies are ever downloaded).
@@ -103,6 +104,8 @@ pub enum ApiError {
     InvalidResponse,
     /// Transport-level failure (connection, DNS, TLS, timeout).
     Transport,
+    /// A listing over [`MAX_LISTING_BYTES`].
+    TooLarge,
 }
 
 impl fmt::Display for ApiError {
@@ -112,6 +115,11 @@ impl fmt::Display for ApiError {
             Self::Http { status } => write!(f, "Nextcloud returned HTTP {status}."),
             Self::InvalidResponse => f.write_str("Invalid Nextcloud response."),
             Self::Transport => f.write_str("Network error."),
+            Self::TooLarge => write!(
+                f,
+                "The server listing is larger than {} MiB.",
+                MAX_LISTING_BYTES >> 20
+            ),
         }
     }
 }
@@ -274,8 +282,11 @@ struct PropfindEntry {
 /// One item in the user's server-side trashbin (issue #38).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrashItem {
-    /// Trashbin name (`nc:trashbin-filename`, e.g. `a.txt.d1678901234`).
+    /// Original name (`nc:trashbin-filename`, e.g. `a.txt`), for display.
     pub filename: String,
+    /// Name of the item inside the `trash` collection, decoded from its href
+    /// (e.g. `a.txt.d1678901234`). The server only finds it by this name.
+    pub trash_name: String,
     /// Original path relative to the account root
     /// (`nc:trashbin-original-location`), when the server reports it.
     pub original_location: Option<String>,
@@ -755,7 +766,7 @@ impl NextcloudApi {
             .iter()
             .filter(|entry| !entry.is_collection)
             .filter_map(|entry| entry.content_length)
-            .sum();
+            .fold(0, u64::saturating_add);
         Ok(Some(total))
     }
 
@@ -1121,9 +1132,9 @@ impl NextcloudApi {
             .http
             .request("PROPFIND", &url, &headers, Some(TRASH_PROPFIND_BODY))?;
         map_status(response.status)?;
-        let trash_path = href_path_of(&url).to_owned();
+        let trash_path = comparable_href(href_path_of(&url));
         let text = std::str::from_utf8(&response.body).map_err(|_| ApiError::InvalidResponse)?;
-        let doc = Document::parse(text).map_err(|_| ApiError::InvalidResponse)?;
+        let doc = parse_xml(text).map_err(|_| ApiError::InvalidResponse)?;
         let mut items = Vec::new();
         for response in doc
             .descendants()
@@ -1134,10 +1145,13 @@ impl NextcloudApi {
                 .find(|node| node.has_tag_name((DAV_NS, "href")))
                 .and_then(|node| node.text())
                 .unwrap_or("");
-            let href_path = href_path_of(href);
-            if href_path == trash_path {
+            if comparable_href(href_path_of(href)) == trash_path {
                 continue;
             }
+            let Some(trash_name) = trash_item_name(href, &url) else {
+                eprintln!("nextsync: ignoring a server trash entry outside the trash: {href:?}");
+                continue;
+            };
             let prop = find_prop(response);
             let is_collection = prop
                 .and_then(|prop| {
@@ -1160,12 +1174,12 @@ impl NextcloudApi {
                 .filter(|text| !text.is_empty())
                 .map(str::to_owned)
             };
-            let filename = property("trashbin-filename")
-                .unwrap_or_else(|| href_path.rsplit('/').next().unwrap_or_default().to_owned());
+            let filename = property("trashbin-filename").unwrap_or_else(|| trash_name.clone());
             let deletion_time =
                 property("trashbin-deletion-time").and_then(|text| text.parse::<i64>().ok());
             items.push(TrashItem {
                 filename,
+                trash_name,
                 original_location: property("trashbin-original-location"),
                 deletion_time,
                 is_collection,
@@ -1177,21 +1191,23 @@ impl NextcloudApi {
 
     /// Restore one trashbin item to its original location (issue #38).
     ///
-    /// A `MOVE` of `trashbin/{user}/trash/{filename}` into the special
-    /// `trashbin/{user}/restore` folder restores it where it came from
-    /// (verified against the WebDAV trashbin developer documentation).
+    /// A `MOVE` of `trashbin/{user}/trash/{name}` to
+    /// `trashbin/{user}/restore/{name}`, as the Nextcloud web page does: the
+    /// server picks the place itself, but the `restore` collection cannot be
+    /// the destination. A 403 is the server refusing this restore, not
+    /// rejected credentials.
     pub fn restore_trash_item(
         &self,
         server: &str,
         username: &str,
         password: &str,
-        filename: &str,
+        item: &TrashItem,
     ) -> Result<(), ApiError> {
         let base = server.trim_end_matches('/');
-        let encoded = percent_encode_path(filename);
+        let encoded = percent_encode_path(&item.trash_name);
         let user = self.user_segment(server, username, password);
         let url = format!("{base}/remote.php/dav/trashbin/{user}/trash/{encoded}");
-        let destination = format!("{base}/remote.php/dav/trashbin/{user}/restore");
+        let destination = format!("{base}/remote.php/dav/trashbin/{user}/restore/{encoded}");
         let authorization = basic_authorization(username, password);
         let headers = [
             ("Destination", destination.as_str()),
@@ -1200,7 +1216,7 @@ impl NextcloudApi {
         let response = self.http.request("MOVE", &url, &headers, None)?;
         match response.status {
             201 | 204 => Ok(()),
-            401 | 403 => Err(ApiError::AuthRejected),
+            401 => Err(ApiError::AuthRejected),
             status => Err(ApiError::Http { status }),
         }
     }
@@ -1335,23 +1351,7 @@ fn percent_encode_path(value: &str) -> String {
 /// the engine re-encodes when it builds URLs, keeping a single encoding
 /// end-to-end.
 fn percent_decode_path(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            // Two hex digits must follow the percent sign; anything else is
-            // kept literally.
-            if let Ok(byte) = u8::from_str_radix(&value[i + 1..i + 3], 16) {
-                decoded.push(byte);
-                i += 3;
-                continue;
-            }
-        }
-        decoded.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&decoded).into_owned()
+    native_engine::http::percent_decode(value)
 }
 
 /// An href reduced to a form that can be compared with another href.
@@ -1365,6 +1365,32 @@ fn percent_decode_path(value: &str) -> String {
 /// sides and dropping the trailing slash compares what the server meant.
 fn comparable_href(path: &str) -> String {
     percent_decode_path(path.trim_end_matches('/'))
+}
+
+/// The decoded name of the item a trash listing `href` points to, only when it
+/// sits directly in the collection at `trash_url`: same host if the href names
+/// one, and a single path segment that cannot climb out. It becomes the source
+/// of a `MOVE`.
+fn trash_item_name(href: &str, trash_url: &str) -> Option<String> {
+    let authority = |value: &str| {
+        let (_, rest) = value.split_once("://")?;
+        let authority = rest.split('/').next()?.to_ascii_lowercase();
+        Some(
+            authority
+                .trim_end_matches(":443")
+                .trim_end_matches(":80")
+                .to_owned(),
+        )
+    };
+    if authority(href).is_some_and(|host| Some(host) != authority(trash_url)) {
+        return None;
+    }
+    let (parent, name) = href_path_of(href).rsplit_once('/')?;
+    if comparable_href(parent) != comparable_href(href_path_of(trash_url)) {
+        return None;
+    }
+    let name = percent_decode_path(name);
+    (!matches!(name.as_str(), "" | "." | "..") && !name.contains('/')).then_some(name)
 }
 
 /// Top-level folder paths of a Depth-1 listing of one WebDAV root.
@@ -1457,7 +1483,7 @@ fn href_path_of(value: &str) -> &str {
 /// An absent or empty value yields `None` (the folder reports no ETag).
 fn parse_root_etag(body: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(body).ok()?;
-    let doc = Document::parse(text).ok()?;
+    let doc = parse_xml(text).ok()?;
     doc.descendants()
         .find(|node| node.has_tag_name((DAV_NS, "getetag")))
         .and_then(|node| node.text())
@@ -1468,7 +1494,7 @@ fn parse_root_etag(body: &[u8]) -> Option<String> {
 /// Parse a PROPFIND multistatus body into normalized entries.
 fn parse_multistatus(body: &[u8]) -> Result<Vec<PropfindEntry>, ApiError> {
     let text = std::str::from_utf8(body).map_err(|_| ApiError::InvalidResponse)?;
-    let doc = Document::parse(text).map_err(|_| ApiError::InvalidResponse)?;
+    let doc = parse_xml(text).map_err(|_| ApiError::InvalidResponse)?;
     let mut entries = Vec::new();
     for response in doc
         .descendants()
@@ -1574,6 +1600,7 @@ impl HttpClient for UreqHttpClient {
     ) -> Result<HttpResponse, ApiError> {
         let method =
             ureq::http::Method::from_bytes(method.as_bytes()).map_err(|_| ApiError::Transport)?;
+        let listing = method.as_str() == "PROPFIND";
         let mut builder = ureq::http::Request::builder().method(method).uri(url);
         for (key, value) in headers {
             builder = builder.header(*key, *value);
@@ -1592,10 +1619,16 @@ impl HttpClient for UreqHttpClient {
         }
         .map_err(|_| ApiError::Transport)?;
         let status = response.status().as_u16();
-        let body = response
-            .body_mut()
-            .read_to_vec()
-            .map_err(|_| ApiError::Transport)?;
+        let body = if listing {
+            read_listing(response.body_mut())
+                .map_err(|_| ApiError::Transport)?
+                .ok_or(ApiError::TooLarge)?
+        } else {
+            response
+                .body_mut()
+                .read_to_vec()
+                .map_err(|_| ApiError::Transport)?
+        };
         Ok(HttpResponse { status, body })
     }
 }
@@ -1892,7 +1925,7 @@ mod tests {
         let _ = api.remote_size(server, login, "pw", "");
         let _ = api.ensure_remote_folder(server, login, "pw", "/new");
         let _ = api.list_trash(server, login, "pw");
-        let _ = api.restore_trash_item(server, login, "pw", "f.d1");
+        let _ = api.restore_trash_item(server, login, "pw", &trash_item("f.d1"));
         let _ = api.fetch_avatar(provider, server, login, "pw");
         let base = format!("{server}/");
         requests
@@ -1912,7 +1945,7 @@ mod tests {
             format!("PROPFIND {dav}/files/{user}/"),
             format!("MKCOL {dav}/files/{user}/new"),
             format!("PROPFIND {dav}/trashbin/{user}/trash"),
-            format!("MOVE {dav}/trashbin/{user}/trash/f.d1 -> {dav}/trashbin/{user}/restore"),
+            format!("MOVE {dav}/trashbin/{user}/trash/f.d1 -> {dav}/trashbin/{user}/restore/f.d1"),
             format!("GET avatar/{user}/64"),
         ]
     }
@@ -1950,6 +1983,24 @@ mod tests {
         let mut requests = user_paths("https://id.example.com", "no body/x", rejected);
         requests.retain(|request| !request.contains("/cloud/user"));
         assert_eq!(requests, expected_user_paths("no%20body%2Fx"));
+    }
+
+    /// Nextcloud refuses an OCS request without the header.
+    #[test]
+    fn the_user_id_lookup_is_an_ocs_request() {
+        let http = FakeHttp::new(200, USER_JSON);
+        let requests = http.requests.clone();
+        let api = NextcloudApi::with_http(Box::new(http));
+
+        api.user_segment(
+            "https://cloud.example.com/ocs-header",
+            "a@example.com",
+            "pw",
+        );
+
+        let requests = requests.borrow();
+        assert!(requests[0].url.ends_with(native_engine::user_id::ENDPOINT));
+        assert_eq!(header_value(&requests[0], "OCS-APIREQUEST"), Some("true"));
     }
 
     #[test]
@@ -2436,6 +2487,117 @@ mod tests {
 
     // ---- server trash (issue #38) --------------------------------------------
 
+    /// A trashbin that answers like the Nextcloud server: hrefs carry the
+    /// trash name (`.d<timestamp>` suffix) while `trashbin-filename` is the
+    /// original name, a `MOVE` needs an existing trash name as source, and the
+    /// `restore` collection itself cannot be replaced as a destination.
+    struct TrashServer {
+        /// (trash name as in the href, original name).
+        items: Rc<RefCell<Vec<(String, String)>>>,
+    }
+
+    impl HttpClient for TrashServer {
+        fn request(
+            &self,
+            method: &str,
+            url: &str,
+            headers: &[(&str, &str)],
+            _body: Option<&[u8]>,
+        ) -> Result<HttpResponse, ApiError> {
+            let root = "https://trash.example.com/remote.php/dav/trashbin/alice";
+            let answer = |status, body: String| {
+                Ok(HttpResponse {
+                    status,
+                    body: body.into_bytes(),
+                })
+            };
+            if url.contains("/cloud/user") {
+                return answer(200, r#"{"ocs":{"data":{"id":"alice"}}}"#.to_string());
+            }
+            if method == "PROPFIND" {
+                let mut body = String::from(
+                    r#"<d:multistatus xmlns:d="DAV:" xmlns:nc="http://nextcloud.org/ns"><d:response><d:href>/remote.php/dav/trashbin/alice/trash/</d:href></d:response>"#,
+                );
+                for (href_name, original) in self.items.borrow().iter() {
+                    body.push_str(&format!(
+                        "<d:response><d:href>/remote.php/dav/trashbin/alice/trash/{href_name}</d:href><d:propstat><d:prop><nc:trashbin-filename>{original}</nc:trashbin-filename></d:prop></d:propstat></d:response>"
+                    ));
+                }
+                body.push_str("</d:multistatus>");
+                return answer(207, body);
+            }
+            assert_eq!(method, "MOVE");
+            let destination = headers
+                .iter()
+                .find(|(name, _)| *name == "Destination")
+                .map(|(_, value)| *value)
+                .unwrap_or_default();
+            if destination.trim_end_matches('/') == format!("{root}/restore") {
+                return answer(403, String::new());
+            }
+            let Some(target) = destination.strip_prefix(&format!("{root}/restore/")) else {
+                return answer(409, String::new());
+            };
+            let source = url
+                .strip_prefix(&format!("{root}/trash/"))
+                .map(percent_decode_path);
+            let mut items = self.items.borrow_mut();
+            let Some(index) = items
+                .iter()
+                .position(|(name, _)| Some(percent_decode_path(name)) == source)
+            else {
+                return answer(404, String::new());
+            };
+            if source != Some(percent_decode_path(target)) {
+                return answer(409, String::new());
+            }
+            items.remove(index);
+            answer(201, String::new())
+        }
+    }
+
+    fn trash_item(trash_name: &str) -> TrashItem {
+        TrashItem {
+            filename: trash_name.to_string(),
+            trash_name: trash_name.to_string(),
+            original_location: None,
+            deletion_time: None,
+            is_collection: false,
+        }
+    }
+
+    #[test]
+    fn restore_trash_item_restores_what_the_listing_returned() {
+        // Hrefs as sabre/dav writes them: `()` and `@` stay literal.
+        let items = Rc::new(RefCell::new(
+            [
+                ("report.pdf.d1700000000", "report.pdf"),
+                (
+                    "a%20b%20%23%201%25%20%3F%20(x)%40%2B.txt.d1700000001",
+                    "a b # 1% ? (x)@+.txt",
+                ),
+                ("jos%C3%A9.d1700000002", "josé"),
+            ]
+            .map(|(href, name)| (href.to_string(), name.to_string()))
+            .to_vec(),
+        ));
+        let api = NextcloudApi::with_http(Box::new(TrashServer {
+            items: items.clone(),
+        }));
+        let server = "https://trash.example.com";
+        let listed = api.list_trash(server, "alice", "pw").unwrap();
+        assert_eq!(listed.len(), 3);
+        for item in &listed {
+            assert_eq!(
+                api.restore_trash_item(server, "alice", "pw", item),
+                Ok(()),
+                "{}",
+                item.filename
+            );
+        }
+        assert!(items.borrow().is_empty());
+    }
+
     const TRASH_PROPFIND: &[u8] = br#"<?xml version="1.0"?>
 <d:multistatus xmlns:d="DAV:" xmlns:nc="http://nextcloud.org/ns">
   <d:response>
@@ -2446,7 +2608,7 @@ mod tests {
     <d:href>/remote.php/dav/trashbin/alice/trash/report.pdf.d1699999999</d:href>
     <d:propstat><d:prop>
       <d:resourcetype/>
-      <nc:trashbin-filename>report.pdf.d1699999999</nc:trashbin-filename>
+      <nc:trashbin-filename>report.pdf</nc:trashbin-filename>
       <nc:trashbin-original-location>Documents/report.pdf</nc:trashbin-original-location>
       <nc:trashbin-deletion-time>1712345678</nc:trashbin-deletion-time>
     </d:prop></d:propstat>
@@ -2455,7 +2617,7 @@ mod tests {
     <d:href>/remote.php/dav/trashbin/alice/trash/photos.d1699990000</d:href>
     <d:propstat><d:prop>
       <d:resourcetype><d:collection/></d:resourcetype>
-      <nc:trashbin-filename>photos.d1699990000</nc:trashbin-filename>
+      <nc:trashbin-filename>photos</nc:trashbin-filename>
       <nc:trashbin-original-location>Photos</nc:trashbin-original-location>
       <nc:trashbin-deletion-time>1712000000</nc:trashbin-deletion-time>
     </d:prop></d:propstat>
@@ -2477,7 +2639,8 @@ mod tests {
             .unwrap();
         // Newest first; the trash root itself is skipped.
         assert_eq!(items.len(), 3);
-        assert_eq!(items[0].filename, "report.pdf.d1699999999");
+        assert_eq!(items[0].filename, "report.pdf");
+        assert_eq!(items[0].trash_name, "report.pdf.d1699999999");
         assert_eq!(
             items[0].original_location.as_deref(),
             Some("Documents/report.pdf")
@@ -2517,19 +2680,90 @@ mod tests {
     }
 
     #[test]
+    fn list_trash_skips_its_root_whatever_the_server_escapes() {
+        let server = "https://at.example.com";
+        native_engine::user_id::path_segment(server, "a@b", || {
+            Some(br#"{"ocs":{"data":{"id":"a@b"}}}"#.to_vec())
+        });
+        let http = FakeHttp::new(
+            207,
+            br#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/remote.php/dav/trashbin/a@b/trash/</d:href></d:response></d:multistatus>"#,
+        );
+        let api = NextcloudApi::with_http(Box::new(http));
+        assert_eq!(api.list_trash(server, "a@b", "pw"), Ok(Vec::new()));
+    }
+
+    /// The names listed from a trash whose entries have these hrefs.
+    fn listed_trash_names(server: &str, hrefs: &[&str]) -> Vec<String> {
+        native_engine::user_id::path_segment(server, "alice", || Some(USER_JSON.to_vec()));
+        let responses: String = hrefs
+            .iter()
+            .map(|href| format!("<d:response><d:href>{href}</d:href></d:response>"))
+            .collect();
+        let body = format!(r#"<d:multistatus xmlns:d="DAV:">{responses}</d:multistatus>"#);
+        let api = NextcloudApi::with_http(Box::new(FakeHttp::new(207, body.as_bytes())));
+        let items = api.list_trash(server, "alice", "pw").unwrap();
+        items.into_iter().map(|item| item.trash_name).collect()
+    }
+
+    #[test]
+    fn list_trash_drops_entries_outside_this_users_trash() {
+        let trash = "/remote.php/dav/trashbin/alice/trash";
+        let hostile = [
+            format!("{trash}/..%2F..%2Ffiles%2Falice%2Fdocs"),
+            format!("{trash}/%2e%2e"),
+            format!("{trash}/%2E"),
+            format!("{trash}/.."),
+            format!("{trash}/%2e%2e/x.d1"),
+            format!("{trash}/folder.d1/x"),
+            "/remote.php/dav/trashbin/bob/trash/x.d1".to_string(),
+            "/remote.php/dav/files/alice/x.d1".to_string(),
+            format!("https://other.example.com{trash}/x.d1"),
+            format!("//other.example.com{trash}/x.d1"),
+            String::new(),
+        ];
+        let hostile: Vec<&str> = hostile.iter().map(String::as_str).collect();
+        assert_eq!(
+            listed_trash_names("https://hrefs.example.com", &hostile),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn list_trash_keeps_absolute_hrefs_and_subdirectory_servers() {
+        let trash = "/nextcloud/remote.php/dav/trashbin/alice/trash";
+        let hrefs = [
+            format!("https://Sub.example.com:443{trash}/a.d1"),
+            format!("{trash}/b%20c.d2/"),
+            // A deleted item that is itself called like the collection.
+            format!("{trash}/trash"),
+        ];
+        let hrefs: Vec<&str> = hrefs.iter().map(String::as_str).collect();
+        assert_eq!(
+            listed_trash_names("https://sub.example.com/nextcloud/", &hrefs),
+            ["a.d1", "b c.d2", "trash"]
+        );
+    }
+
+    #[test]
     fn restore_trash_item_moves_into_the_restore_folder() {
         know_alice("https://cloud.example.com");
         let http = FakeHttp::new(201, b"");
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
-        api.restore_trash_item("https://cloud.example.com", "alice", "secret", "my file.d1")
-            .unwrap();
+        api.restore_trash_item(
+            "https://cloud.example.com",
+            "alice",
+            "secret",
+            &trash_item("my file.d1"),
+        )
+        .unwrap();
         let request = &requests.borrow()[0];
         assert_eq!(request.method, "MOVE");
         assert!(request.url.ends_with("/trashbin/alice/trash/my%20file.d1"));
         assert_eq!(
             header_value(request, "Destination").unwrap(),
-            "https://cloud.example.com/remote.php/dav/trashbin/alice/restore"
+            "https://cloud.example.com/remote.php/dav/trashbin/alice/restore/my%20file.d1"
         );
     }
 
@@ -2538,14 +2772,35 @@ mod tests {
         let http = FakeHttp::new(404, b"");
         let api = NextcloudApi::with_http(Box::new(http));
         assert_eq!(
-            api.restore_trash_item("https://cloud.example.com", "alice", "secret", "gone.d1"),
+            api.restore_trash_item(
+                "https://cloud.example.com",
+                "alice",
+                "secret",
+                &trash_item("gone.d1")
+            ),
             Err(ApiError::Http { status: 404 })
+        );
+        let http = FakeHttp::new(401, b"");
+        let api = NextcloudApi::with_http(Box::new(http));
+        assert_eq!(
+            api.restore_trash_item(
+                "https://cloud.example.com",
+                "alice",
+                "secret",
+                &trash_item("x.d1")
+            ),
+            Err(ApiError::AuthRejected)
         );
         let http = FakeHttp::new(403, b"");
         let api = NextcloudApi::with_http(Box::new(http));
         assert_eq!(
-            api.restore_trash_item("https://cloud.example.com", "alice", "secret", "x.d1"),
-            Err(ApiError::AuthRejected)
+            api.restore_trash_item(
+                "https://cloud.example.com",
+                "alice",
+                "secret",
+                &trash_item("x.d1")
+            ),
+            Err(ApiError::Http { status: 403 })
         );
     }
 
@@ -2581,6 +2836,26 @@ mod tests {
             .list_remote_folders("https://cloud.example.com", "alice", "secret")
             .unwrap();
         assert_eq!(folders, ["/Documents", "/Música Albums", "/Photos"]);
+    }
+
+    #[test]
+    fn broken_server_listings_are_errors_and_not_crashes() {
+        let nested = format!("{}{}", "<a>".repeat(50_000), "</a>".repeat(50_000));
+        assert!(matches!(
+            parse_multistatus(nested.as_bytes()),
+            Err(ApiError::InvalidResponse)
+        ));
+        assert_eq!(parse_root_etag(nested.as_bytes()), None);
+        assert_eq!(percent_decode_path("/x/%a\u{e9}"), "/x/%a\u{e9}");
+    }
+
+    #[test]
+    fn absurd_file_sizes_do_not_overflow_the_total() {
+        let file = "<d:response><d:href>/f</d:href><d:propstat><d:prop><d:getcontentlength>18446744073709551615</d:getcontentlength></d:prop></d:propstat></d:response>";
+        let body = format!("<d:multistatus xmlns:d=\"DAV:\">{file}{file}</d:multistatus>");
+        let api = NextcloudApi::with_http(Box::new(FakeHttp::new(207, body.as_bytes())));
+        let size = api.remote_size("https://cloud.example.com", "alice", "secret", "");
+        assert_eq!(size, Ok(Some(u64::MAX)));
     }
 
     #[test]
