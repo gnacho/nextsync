@@ -79,6 +79,10 @@ pub fn trash_stale_artifacts(root: &Path) -> usize {
             trashed += 1;
         }
     }
+    let journal = native_engine::journal_path(root);
+    if let Err(error) = native_engine::db::forget_synced(&journal) {
+        eprintln!("{}: {error}", journal.display());
+    }
     trashed
 }
 
@@ -345,5 +349,28 @@ mod tests {
         assert!(!dir.path().join(".nextsync/state.db").exists());
         assert!(dir.path().join("keep.txt").is_file());
         assert!(stale_artifact_names(dir.path()).is_empty());
+    }
+
+    /// Issue #485: after a fresh start the engine must not miss the journal,
+    /// whether it went to the trash or was already gone.
+    #[test]
+    fn a_fresh_start_forgets_that_the_folder_was_synchronized() {
+        for journal in [true, false] {
+            let dir = tempdir().expect("tempdir");
+            let state = dir.path().join(".nextsync");
+            std::fs::create_dir(&state).expect("mkdir");
+            write(&state, "state.db");
+            let path = native_engine::journal_path(dir.path());
+            native_engine::StateDb::mark_synced(&path, "remote").expect("mark");
+            if !journal {
+                std::fs::remove_file(&path).expect("remove");
+            }
+            assert!(state.join("state.db.synced").is_file());
+
+            trash_stale_artifacts(dir.path());
+
+            assert!(!state.join("state.db").exists());
+            assert!(!state.join("state.db.synced").exists());
+        }
     }
 }

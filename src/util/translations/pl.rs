@@ -481,6 +481,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The local folder and all files inside it will remain untouched.", "Folder lokalny i wszystkie pliki w nim pozostaną nietknięte."),
     ("The local folder does not exist. Check that its disk is mounted and try again.", "Folder lokalny nie istnieje. Sprawdź, czy jego dysk jest zamontowany, i spróbuj ponownie."),
     ("The missing files could not be restored. Nothing was changed.", "Nie udało się przywrócić brakujących plików. Nic nie zostało zmienione."),
+    ("The missing files could not be restored. Nothing was changed. Try again in a moment.", "Nie udało się przywrócić brakujących plików. Nic nie zostało zmienione. Spróbuj ponownie za chwilę."),
     ("The package now confirms that the old instance has exited before replacing application files.", "Pakiet potwierdza teraz, że poprzednia instancja zakończyła działanie, przed zastąpieniem plików aplikacji."),
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "Nie można odłożyć poprzedniej historii synchronizacji tego folderu. Spróbuj ponownie za chwilę."),
     ("The remote folder could not be checked.", "Nie udało się sprawdzić folderu zdalnego."),

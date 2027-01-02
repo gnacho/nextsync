@@ -481,6 +481,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The local folder and all files inside it will remain untouched.", "本地文件夹及其中的所有文件将保持不变。"),
     ("The local folder does not exist. Check that its disk is mounted and try again.", "本地文件夹不存在。请检查其磁盘是否已挂载，然后重试。"),
     ("The missing files could not be restored. Nothing was changed.", "无法恢复缺失的文件。未进行任何更改。"),
+    ("The missing files could not be restored. Nothing was changed. Try again in a moment.", "无法恢复缺失的文件。未进行任何更改。请稍后重试。"),
     ("The package now confirms that the old instance has exited before replacing application files.", "软件包现在会在替换应用程序文件之前确认旧实例已退出。"),
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "无法暂存此文件夹先前的同步历史。请稍后重试。"),
     ("The remote folder could not be checked.", "无法检查远程文件夹。"),

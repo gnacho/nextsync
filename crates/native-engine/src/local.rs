@@ -27,6 +27,10 @@ pub fn scan_local(root: &Path, cfg: &EngineConfig) -> Result<Vec<LocalEntry>> {
 }
 
 pub(crate) fn scan_all(root: &Path, cfg: &EngineConfig) -> Result<Scan> {
+    #[cfg(test)]
+    if let Some(change) = tests::DURING_THE_SCAN.take() {
+        return scan(root, cfg, change);
+    }
     scan(root, cfg, |_| {})
 }
 
@@ -41,8 +45,8 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
     let db_path = cfg.db_path();
     let mut out = Vec::new();
     let mut unsynced: Vec<Unsynced> = Vec::new();
-    let names = match std::fs::read_dir(root) {
-        Ok(rd) => names_in(rd)?,
+    let top = match std::fs::metadata(root) {
+        Ok(meta) => identity(&meta),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Scan {
                 entries: out,
@@ -51,6 +55,7 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
         }
         Err(e) => return Err(Error::Io(e)),
     };
+    let names = names_in(std::fs::read_dir(root)?)?;
     // The folders from the root to the current one, with the names still to
     // visit. They hold no open directory, however deep the tree is. The last
     // part is true below a folder that is the last one in `unsynced`.
@@ -117,14 +122,15 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
         if is_dir {
             let names = names_in(std::fs::read_dir(&path)?)?;
             // Another folder may have taken the name since it was noted.
-            let now = std::fs::symlink_metadata(&path)?;
-            if (now.dev(), now.ino()) != (meta.dev(), meta.ino()) {
-                return Err(Error::Io(std::io::Error::other(format!(
-                    "{rel} was replaced during the scan"
-                ))));
+            if identity(&std::fs::symlink_metadata(&path)?) != identity(&meta) {
+                return Err(replaced(&rel));
             }
             open.push((path, names, left_out));
         }
+    }
+    // Nor may the root change, as when a disk is mounted on it or removed.
+    if identity(&std::fs::metadata(root)?) != top {
+        return Err(replaced("the local folder"));
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
     unsynced.sort_by(|a, b| a.shown.cmp(&b.shown));
@@ -132,6 +138,17 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
         entries: out,
         unsynced,
     })
+}
+
+/// What tells a folder from another one that takes its name.
+fn identity(meta: &std::fs::Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+fn replaced(what: &str) -> Error {
+    Error::Io(std::io::Error::other(format!(
+        "{what} was replaced during the scan"
+    )))
 }
 
 fn names_in(dir: std::fs::ReadDir) -> std::io::Result<std::vec::IntoIter<OsString>> {
@@ -227,6 +244,14 @@ mod tests {
 
     fn cfg(root: &Path) -> EngineConfig {
         EngineConfig::new(Provider::Nextcloud, "http://x", "u", "p", root, "")
+    }
+
+    type Change = Box<dyn FnMut(&str)>;
+
+    thread_local! {
+        /// What the next scan of a whole run does as it notes each entry.
+        pub(super) static DURING_THE_SCAN: std::cell::Cell<Option<Change>> =
+            const { std::cell::Cell::new(None) };
     }
 
     fn touch(path: &Path, body: &str) {
@@ -328,6 +353,99 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The roots of two file systems have the same inode.
+    #[test]
+    fn a_folder_of_another_disk_is_another_folder() {
+        let [a, b] = ["/proc", "/sys"].map(|dir| std::fs::metadata(dir).unwrap());
+        assert_eq!(a.ino(), b.ino());
+        assert_ne!(identity(&a), identity(&b));
+    }
+
+    /// Syncs a folder where a file got a name that cannot travel and another one
+    /// was deleted, while `change` puts something else in the place of the
+    /// folder that holds that name, or has it itself. `undo` takes it away.
+    fn change_around_a_bad_name(change: fn(&Path, &Path), undo: fn(&Path, &Path)) {
+        for folder_too in [false, true] {
+            let server = crate::support::Server::start();
+            server.mkdir("docs");
+            for file in ["docs/a.txt", "docs/b.txt", "gone.txt", "keep.txt"] {
+                server.write(file, file);
+            }
+            let (dir, away) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (root, away) = (dir.path().to_path_buf(), away.path().join("docs"));
+            let mut c = cfg(&root);
+            (c.base_url, c.max_retries) = (server.url.clone(), 0);
+            let run = || crate::Engine::new(c.clone()).run(&crate::NullSink, &Default::default());
+            let remembered = || {
+                let db = crate::StateDb::open(&c.db_path()).unwrap();
+                db.held_by_local_name().unwrap().text().unwrap()
+            };
+            let deletions = || {
+                let mut log = server.take_log();
+                log.retain(|line| line.starts_with("DELETE"));
+                log
+            };
+            run().unwrap();
+            let before = remembered();
+            std::fs::remove_file(root.join("gone.txt")).unwrap();
+            let mut docs = root.join("docs");
+            std::fs::rename(docs.join("a.txt"), docs.join("a\\o")).unwrap();
+            if folder_too {
+                docs = root.join("do\\cs");
+                std::fs::rename(root.join("docs"), &docs).unwrap();
+            }
+
+            let (place, moved) = (docs.clone(), away.clone());
+            let name = docs.file_name().unwrap().to_str().unwrap().to_string();
+            DURING_THE_SCAN.set(Some(Box::new(move |rel| {
+                if rel == name {
+                    change(&place, &moved);
+                }
+            })));
+            let error = run().unwrap_err().to_string();
+            assert!(error.contains("was replaced during the scan"), "{error}");
+            assert_eq!(deletions(), [""; 0]);
+            assert_eq!(remembered(), before);
+
+            undo(&docs, &away);
+            run().unwrap();
+            assert_eq!(deletions(), ["DELETE gone.txt"]);
+            assert!(server.exists("docs/a.txt") && server.exists("docs/b.txt"));
+            assert!(remembered().contains("docs/a.txt"));
+        }
+    }
+
+    #[test]
+    fn a_folder_replaced_around_a_bad_name_deletes_and_remembers_nothing() {
+        change_around_a_bad_name(
+            |docs, away| {
+                std::fs::rename(docs, away).unwrap();
+                std::fs::create_dir(docs).unwrap();
+            },
+            |docs, away| {
+                std::fs::remove_dir(docs).unwrap();
+                std::fs::rename(away, docs).unwrap();
+            },
+        );
+    }
+
+    #[test]
+    fn a_root_that_changes_fails_the_scan() {
+        for replace in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("root");
+            touch(&root.join("f"), "x");
+            let found = scan(&root, &cfg(&root), |_| {
+                std::fs::rename(&root, dir.path().join("moved")).unwrap();
+                if replace {
+                    std::fs::create_dir(&root).unwrap();
+                }
+            })
+            .map(|found| found.entries);
+            assert!(matches!(found, Err(Error::Io(_))), "{replace}: {found:?}");
         }
     }
 
