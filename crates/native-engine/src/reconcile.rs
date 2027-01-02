@@ -174,7 +174,9 @@ pub fn reconcile(
     }
 
     let mut actions: Vec<Action> = Vec::new();
-    let mut moved_remote_old: Vec<String> = Vec::new();
+    // Both ends of every `MoveLocal`, looked up once for each path below.
+    let mut moved_remote_old: HashSet<&str> = HashSet::new();
+    let mut moved_remote_new: HashSet<&str> = HashSet::new();
     // Local edits whose name is gone from the server and that cannot follow
     // the rename, with their parent directories: they are created again.
     let mut recreate: HashSet<&str> = HashSet::new();
@@ -226,7 +228,8 @@ pub fn reconcile(
                 from: old.path.clone(),
                 to: r.path.clone(),
             });
-            moved_remote_old.push(old.path.clone());
+            moved_remote_old.insert(old.path.as_str());
+            moved_remote_new.insert(r.path.as_str());
         }
     }
 
@@ -274,11 +277,7 @@ pub fn reconcile(
         let r = rem.get(key);
         let j = jr.get(key);
 
-        if let Some((from, to)) = actions.iter().find_map(|a| match a {
-            Action::MoveLocal { from, to } if to == key => Some((from.clone(), to.clone())),
-            _ => None,
-        }) {
-            let _ = (from, to);
+        if moved_remote_new.contains(key) {
             continue;
         }
 
@@ -341,7 +340,7 @@ pub fn reconcile(
                 }
             }
             (Some(l), None, Some(j)) => {
-                if !remote_scan_complete || moved_remote_old.iter().any(|o| o == key) {
+                if !remote_scan_complete || moved_remote_old.contains(key) {
                     continue;
                 }
                 let rel = key.to_string();
@@ -1428,5 +1427,244 @@ mod tests {
             Default::default(),
         );
         assert_eq!(actions, [upload("b.txt")]);
+    }
+
+    /// What `reconcile` plans, with server renames found and excluded by plain
+    /// searches: the reference its lookups have to agree with, order included.
+    fn slow_plan(
+        local: &[LocalEntry],
+        remote: &[RemoteEntry],
+        journal: &[DbEntry],
+        complete: bool,
+        policy: crate::ConflictPolicy,
+    ) -> Vec<Action> {
+        // Without file ids nothing counts as renamed on the server.
+        let mut anonymous = remote.to_vec();
+        anonymous.iter_mut().for_each(|r| r.fileid = None);
+        let mut actions = reconcile(local, &anonymous, journal, complete, policy);
+
+        let loc: BTreeMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
+        let (mut moves, mut recreate) = (Vec::new(), Vec::new());
+        for r in remote.iter().filter(|r| complete && !r.is_dir) {
+            let Some(old) = journal
+                .iter()
+                .rev()
+                .find(|j| r.fileid.is_some() && j.fileid == r.fileid)
+            else {
+                continue;
+            };
+            if old.path == r.path || remote.iter().any(|o| o.path == old.path) {
+                continue;
+            }
+            let Some(l) = local.iter().find(|l| l.rel == old.path) else {
+                continue;
+            };
+            if local.iter().any(|o| o.rel == r.path) || shadowed_by_local_file(&r.path, &loc) {
+                if l.is_dir || l.size != old.size || l.mtime != old.mtime {
+                    let mut path = old.path.as_str();
+                    recreate.push(path);
+                    while let Some((dir, _)) = path.rsplit_once('/') {
+                        recreate.push(dir);
+                        path = dir;
+                    }
+                }
+                continue;
+            }
+            moves.push((old.path.clone(), r.path.clone()));
+        }
+
+        actions.retain(|a| {
+            matches!(a, Action::MoveRemote { .. })
+                || !moves
+                    .iter()
+                    .any(|(from, to)| a.rel() == from || a.rel() == to)
+        });
+        for action in &mut actions {
+            if let Action::DeleteLocal { rel } = action {
+                if recreate.contains(&rel.as_str()) {
+                    let rel = rel.clone();
+                    *action = if local.iter().any(|l| l.rel == rel && l.is_dir) {
+                        Action::MkdirRemote { rel }
+                    } else {
+                        Action::Upload { rel }
+                    };
+                }
+            }
+        }
+        let mut planned: Vec<Action> = moves
+            .into_iter()
+            .map(|(from, to)| Action::MoveLocal { from, to })
+            .collect();
+        planned.append(&mut actions);
+        sort_plan(&mut planned);
+        planned
+    }
+
+    type Tree = (Vec<LocalEntry>, Vec<RemoteEntry>, Vec<DbEntry>);
+
+    /// A synchronized tree where each side then renames, edits, deletes and
+    /// adds files, taking names from a pool small enough to collide: chains,
+    /// swaps and renames onto names that are or were taken.
+    fn shuffled_tree(seed: u64) -> Tree {
+        const NAMES: [&str; 10] = [
+            "a", "b", "c", "d/a", "d/b", "d/s/c", "e/a", "e/b", "f/a", "f/s/b",
+        ];
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut roll = move |sides: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % sides
+        };
+        let mut local: BTreeMap<String, LocalEntry> = BTreeMap::new();
+        let mut remote: BTreeMap<String, RemoteEntry> = BTreeMap::new();
+        let mut journal: BTreeMap<String, DbEntry> = BTreeMap::new();
+        for (i, name) in NAMES.iter().enumerate() {
+            if roll(3) == 0 {
+                continue;
+            }
+            let (id, inode) = (format!("id{i}"), i as u64 + 1);
+            journal.insert(name.to_string(), {
+                let mut entry = db(name, 10, 100, &id, Some(&id));
+                entry.inode = inode;
+                entry
+            });
+            let here = match roll(5) {
+                0 => None,
+                1 => Some(loc(name, 11, 200, inode)),
+                2 => Some(loc(NAMES[roll(10) as usize], 10, 100, inode)),
+                _ => Some(loc(name, 10, 100, inode)),
+            };
+            if let Some(l) = here {
+                local.insert(l.rel.clone(), l);
+            }
+            let there = match roll(6) {
+                0 => None,
+                1 => Some(rem(name, "edited", Some(&id))),
+                2 | 3 => Some(rem(NAMES[roll(10) as usize], &id, Some(&id))),
+                4 => Some(rem(NAMES[roll(10) as usize], "edited", Some(&id))),
+                _ => Some(rem(name, &id, Some(&id))),
+            };
+            if let Some(r) = there {
+                remote.entry(r.path.clone()).or_insert(r);
+            }
+        }
+        for (i, name) in NAMES.iter().enumerate() {
+            if roll(10) == 0 {
+                local
+                    .entry(name.to_string())
+                    .or_insert_with(|| loc(name, 12, 300, 100 + i as u64));
+            }
+            if roll(10) == 0 {
+                remote
+                    .entry(name.to_string())
+                    .or_insert_with(|| rem(name, "new", Some(&format!("new{i}"))));
+            }
+        }
+        // The folders each side holds its files in.
+        let dirs_of = |paths: Vec<&String>| -> Vec<String> {
+            paths
+                .into_iter()
+                .flat_map(|p| p.match_indices('/').map(|(end, _)| p[..end].to_string()))
+                .collect()
+        };
+        for dir in dirs_of(journal.keys().collect()) {
+            let mut entry = db(&dir, 0, 0, "", None);
+            entry.is_dir = true;
+            journal.insert(dir.clone(), entry);
+            if roll(2) == 0 {
+                local.entry(dir.clone()).or_insert_with(|| ldir(&dir));
+            }
+        }
+        for dir in dirs_of(local.keys().collect()) {
+            local.insert(dir.clone(), ldir(&dir));
+        }
+        for dir in dirs_of(remote.keys().collect()) {
+            remote.insert(dir.clone(), rdir(&dir));
+        }
+        (
+            local.into_values().collect(),
+            remote.into_values().collect(),
+            journal.into_values().collect(),
+        )
+    }
+
+    #[test]
+    fn server_renames_are_planned_as_the_plain_search_does() {
+        let renamed = |from: &[&str], to: &[&str], here: &[&str]| -> Tree {
+            let id = |i: usize| format!("id{i}");
+            (
+                here.iter().map(|p| loc(p, 10, 100, 1)).collect(),
+                to.iter()
+                    .enumerate()
+                    .map(|(i, p)| rem(p, "e", Some(&id(i))))
+                    .collect(),
+                from.iter()
+                    .enumerate()
+                    .map(|(i, p)| db(p, 10, 100, "e", Some(&id(i))))
+                    .collect(),
+            )
+        };
+        let mut edited = renamed(&["a"], &["b"], &["a"]);
+        edited.0[0].size = 11;
+        let mut onto_taken = renamed(&["d/a"], &["b"], &["d/a", "b"]);
+        onto_taken.0[0].size = 11;
+        onto_taken.0.push(ldir("d"));
+        let mut cases = vec![
+            // A chain, a swap, a name that existed and a folder.
+            renamed(&["a", "b"], &["b", "c"], &["a", "b"]),
+            renamed(&["a", "b"], &["b", "a"], &["a", "b"]),
+            renamed(&["a", "b"], &["b"], &["a", "b"]),
+            renamed(&["d/a", "d/s/b"], &["e/a", "e/s/b"], &["d/a", "d/s/b"]),
+            edited,
+            onto_taken,
+        ];
+        cases.extend((0..5_000).map(shuffled_tree));
+
+        let (mut moved, mut kept) = (0, 0);
+        for (case, (local, remote, journal)) in cases.iter().enumerate() {
+            for complete in [true, false] {
+                for policy in [
+                    crate::ConflictPolicy::KeepBoth,
+                    crate::ConflictPolicy::KeepNewest,
+                ] {
+                    let plan = reconcile(local, remote, journal, complete, policy);
+                    assert_eq!(
+                        plan,
+                        slow_plan(local, remote, journal, complete, policy),
+                        "case {case}: {local:?} {remote:?} {journal:?}"
+                    );
+                    moved += plan
+                        .iter()
+                        .filter(|a| matches!(a, Action::MoveLocal { .. }))
+                        .count();
+                    kept +=
+                        usize::from(plan.iter().any(|a| matches!(a, Action::MoveRemote { .. })));
+                }
+            }
+        }
+        assert!(moved > 1_000 && kept > 100, "{moved} {kept}");
+    }
+
+    /// Looking each path up in the renames one by one took minutes at this
+    /// size. The limit is many times what the lookups need unoptimized.
+    #[test]
+    fn planning_many_server_renames_does_not_grow_with_their_square() {
+        const FILES: usize = 100_000;
+        let old: Vec<String> = (0..FILES).map(|n| format!("old{n}")).collect();
+        let local: Vec<_> = old.iter().map(|p| loc(p, 10, 100, 1)).collect();
+        let journal: Vec<_> = (old.iter().enumerate())
+            .map(|(n, p)| db(p, 10, 100, "e", Some(&n.to_string())))
+            .collect();
+        let remote: Vec<_> = (0..FILES)
+            .map(|n| rem(&format!("new{n}"), "e", Some(&n.to_string())))
+            .collect();
+
+        let started = std::time::Instant::now();
+        let actions = plan(&local, &remote, &journal);
+
+        let took = started.elapsed();
+        assert_eq!(actions.len(), FILES);
+        assert!(took.as_secs() < 60, "{took:?}");
     }
 }
