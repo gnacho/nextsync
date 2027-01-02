@@ -2266,7 +2266,9 @@ mod tests {
                     "{held:?}"
                 );
             }
-            let failed = run(SyncOutcome::Failed, &["docs/old disk"]);
+            run(SyncOutcome::Failed, &["docs/old disk"]);
+            scheduler.inner.borrow_mut().set_idle_state();
+            let failed = scheduler.state().snapshot();
             assert!(
                 !failed.message.contains("old disk"),
                 "the failure comes first"

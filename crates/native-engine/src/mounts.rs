@@ -734,13 +734,17 @@ mod tests {
     /// Another mount that changes says nothing about this one.
     #[test]
     fn a_deletion_next_to_a_changed_mount_is_a_deletion() {
-        let case = Case::synced(&["old/a", "old/b", "sub/c", "k"], &["old"]);
+        let case = Case::synced(&["old/a", "old/b", "old/c", "sub/d", "k"], &["old"]);
         case.swap("sub");
         case.mounts(&["old", "sub"]);
+        // Most of them, which would not be enough to end a hold.
         std::fs::remove_file(case.path("old/a")).unwrap();
+        std::fs::remove_file(case.path("old/b")).unwrap();
         assert_eq!(case.run().mounts_changed, ["sub"]);
-        assert_eq!(case.writes(), ["DELETE old/a"]);
-        assert!(case.server.exists("sub/c"));
+        let mut writes = case.writes();
+        writes.sort();
+        assert_eq!(writes, ["DELETE old/a", "DELETE old/b"]);
+        assert!(case.server.exists("sub/d"));
     }
 
     /// Without the question there are no mounts, and a deletion is one.
@@ -801,7 +805,9 @@ mod tests {
             .filter(|name| name != "proc")
             .chain(["proc/?*".to_string()])
             .collect();
-        let found = crate::local::scan_all(Path::new("/"), &only_dev).unwrap();
+        // A process that ends while its folder is looked at fails the scan.
+        let scan = |_| crate::local::scan_all(Path::new("/"), &only_dev).ok();
+        let found = (0..100).find_map(scan).unwrap();
         assert_eq!(found.mounts.iter().collect::<Vec<_>>(), ["proc"]);
     }
 }
