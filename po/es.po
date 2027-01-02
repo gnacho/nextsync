@@ -3008,3 +3008,19 @@ msgstr "El nombre de usuario pertenece a otro usuario"
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: the user name belongs to another user"
 msgstr "Sincronización bloqueada: el nombre de usuario pertenece a otro usuario"
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Los cambios de esta sección se aplican después de reiniciar NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "El servidor no ha podido guardar los cambios (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "El servidor ha informado de un error interno (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "El servidor no está disponible en este momento (HTTP {status})"

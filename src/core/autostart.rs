@@ -199,6 +199,16 @@ impl AutostartManager {
         fs::rename(&temporary, &self.path)
     }
 
+    /// Write the entry when the preference is on and there is none. It is on by
+    /// default, so a new installation has the preference before the entry
+    /// (#399). One that is there stays as it is: the desktop may have edited it.
+    pub fn ensure(&self, preferred: bool) -> io::Result<()> {
+        if !preferred || fs::symlink_metadata(&self.path).is_ok() {
+            return Ok(());
+        }
+        self.set_enabled(true)
+    }
+
     /// Whether the autostart entry currently exists.
     pub fn is_enabled(&self) -> bool {
         self.path.is_file()
@@ -236,6 +246,26 @@ mod tests {
             Some(value) => env::set_var("NEXTSYNC_LAUNCHER", value),
             None => env::remove_var("NEXTSYNC_LAUNCHER"),
         }
+    }
+
+    #[test]
+    fn ensure_writes_only_a_missing_entry_that_is_wanted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("autostart/entry.desktop");
+        let manager = AutostartManager::new(Some(path.clone()));
+
+        manager.ensure(false).unwrap();
+        assert!(!manager.is_enabled());
+
+        manager.ensure(true).unwrap();
+        assert!(manager.is_enabled());
+
+        fs::write(&path, "X-GNOME-Autostart-enabled=false\n").unwrap();
+        manager.ensure(true).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "X-GNOME-Autostart-enabled=false\n"
+        );
     }
 
     #[test]

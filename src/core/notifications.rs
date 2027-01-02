@@ -146,6 +146,27 @@ pub fn failure_notification(outcome: &crate::core::scheduler::SyncOutcome) -> Op
     }
 }
 
+/// Notify a finished run, naming the server error that made it fail (#478).
+pub fn notify_for_result(
+    notifier: &Rc<dyn DesktopNotifier>,
+    enabled: bool,
+    account_label: &str,
+    result: &crate::core::scheduler::SyncResult,
+) {
+    match result.server_failure {
+        Some(failure) if result.outcome == crate::core::scheduler::SyncOutcome::Failed => {
+            if enabled {
+                let body = crate::core::scheduler::server_failure_message(failure);
+                notifier.send(
+                    crate::util::i18n::t("NextSync"),
+                    &format!("{account_label}: {body}"),
+                );
+            }
+        }
+        _ => notify_for_outcome(notifier, enabled, account_label, &result.outcome),
+    }
+}
+
 /// Whether the outcome deserves a notification, resolved against the pure
 /// copy table (kept separate so tests do not need a desktop bus).
 pub fn notify_for_outcome(

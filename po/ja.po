@@ -2997,3 +2997,19 @@ msgstr "ユーザー名は別のユーザーのものです"
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: the user name belongs to another user"
 msgstr "同期がブロックされました: ユーザー名は別のユーザーのものです"
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "ここでの変更は NextSync の再起動後に適用されます。"
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "サーバーが変更を保存できませんでした (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "サーバーが内部エラーを報告しました (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "サーバーは現在利用できません (HTTP {status})"
