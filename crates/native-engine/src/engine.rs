@@ -2032,7 +2032,14 @@ impl Engine {
                 db.remove(rel)?;
                 Ok(false)
             }
-            Err(e) if known.is_dir && e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+            // A mount point cannot be removed, so it stays as well (#506).
+            Err(e)
+                if known.is_dir
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::ResourceBusy
+                    ) =>
+            {
                 // Only there because of a deletion that failed: keep the row,
                 // or the folder would be created on the server again before
                 // that deletion can be retried. Unless there is something new
