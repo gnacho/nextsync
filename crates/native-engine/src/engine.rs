@@ -537,6 +537,9 @@ pub struct SyncSummary {
     pub not_synced_local: Vec<String>,
     /// Files and folders the server has no room for (507, #391).
     pub over_quota: u32,
+    /// Partial downloads of files that are gone from the server, which could
+    /// not be proven to be the engine's and so were left (#452).
+    pub leftovers: Vec<String>,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -822,7 +825,7 @@ impl Engine {
             .filter(|entry| !crate::local::ignored(&entry.path, entry.is_dir, &self.cfg))
             .collect();
         let scan = scan_all(&self.cfg.local_root, &self.cfg)?;
-        let (local, unsynced) = (scan.entries, scan.unsynced);
+        let (local, unsynced, markers) = (scan.entries, scan.unsynced, scan.markers);
         let plan = reconcile(&local, &remote, &db_entries, complete, conflict_policy);
         let loc: BTreeMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
         let rem: BTreeMap<&str, &RemoteEntry> =
@@ -1017,6 +1020,23 @@ impl Engine {
                 }
             }
         }
+
+        // Only a complete listing says that a file is gone (#452).
+        let mut notice = None;
+        if complete {
+            let server = crate::leftovers::Server {
+                http: &http,
+                url: &|rel| self.url(&endpoints, rel),
+                listed: &rem,
+            };
+            let found = crate::leftovers::retire(&db, &self.cfg, &markers, &server)?;
+            for name in &found.names {
+                eprintln!("{name}: partial download left behind, not deleted");
+            }
+            summary.leftovers = found.names.clone();
+            notice = Some(found);
+        }
+        crate::leftovers::note(&db, &self.cfg.local_root, &plan, &rem)?;
 
         let mut processed = 0u32;
         // Directories whose remote content this run changed.
@@ -1485,6 +1505,9 @@ impl Engine {
             if now_told != told {
                 db.set_meta(TOLD_UNSYNCED, &now_told)?;
             }
+        }
+        if let Some(notice) = notice.filter(|_| !cancel.is_cancelled()) {
+            notice.remember(&db)?;
         }
         summary.not_synced_local = news.names;
         summary.deletions_held_by.extend(news.holding);
@@ -2050,7 +2073,8 @@ impl Engine {
         let removed = if known.is_dir && meta.is_dir() {
             // Never recursive: what is inside was either deleted before this
             // or has to stay. Unfinished downloads are of no use any more.
-            crate::transfer::discard_leftovers(&path).and_then(|()| std::fs::remove_dir(&path))
+            crate::leftovers::discard_in(db, &self.cfg.local_root, rel)?;
+            std::fs::remove_dir(&path)
         } else if !known.is_dir
             && meta.is_file()
             && meta.len() == known.size

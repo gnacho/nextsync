@@ -1833,12 +1833,6 @@ msgstr "Synchronisatie mislukt: inloggegevens geweigerd"
 msgid "Synchronization failed — view the log"
 msgstr "Synchronisatie mislukt - bekijk het logboek"
 
-#~ msgid "The local synchronization folder is missing or unavailable."
-#~ msgstr "La carpeta de sincronización local no existe o no está disponible."
-
-#~ msgid "A previously populated synchronization folder is now empty."
-#~ msgstr "Una carpeta de sincronización antes con contenido está ahora vacía."
-
 #~ msgid "Checking the local folder…"
 #~ msgstr "Comprobando la carpeta local…"
 
@@ -2579,28 +2573,28 @@ msgstr "Externe map: {folder}"
 msgid "Waiting to synchronize"
 msgstr "Wachten om te synchroniseren"
 
-msgid "checking the server · {count} folder"
-msgstr "server controleren · {count} map"
+msgid "Checking the server · {count} folder"
+msgstr "Server controleren · {count} map"
 
-msgid "checking the server · {count} folders"
-msgstr "server controleren · {count} mappen"
+msgid "Checking the server · {count} folders"
+msgstr "Server controleren · {count} mappen"
 
-msgid "checking {file}"
+msgid "Checking {file}"
 msgstr "{file} controleren"
 
-msgid "conflict on {file}"
-msgstr "conflict bij {file}"
+msgid "Conflict on {file}"
+msgstr "Conflict bij {file}"
 
-msgid "deleting {file}"
+msgid "Deleting {file}"
 msgstr "{file} verwijderen"
 
-msgid "downloading {file}"
+msgid "Downloading {file}"
 msgstr "{file} downloaden"
 
-msgid "processing {file}"
+msgid "Processing {file}"
 msgstr "{file} verwerken"
 
-msgid "uploading {file}"
+msgid "Uploading {file}"
 msgstr "{file} uploaden"
 
 msgid "{action} · {count}"
@@ -2885,6 +2879,9 @@ msgstr "niet gesynchroniseerd, hernoem ze zonder backslashes of onleesbare teken
 msgid "not uploaded, the storage on the server is full"
 msgstr "niet geüpload, de opslag op de server is vol"
 
+msgid "partial downloads of files no longer on the server, delete them if you do not need them"
+msgstr "onvolledige downloads van bestanden die niet meer op de server staan, verwijder ze als je ze niet nodig hebt"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "De standaard externe map zou overlappen met een map die u al synchroniseert. Kies een externe map."
 
@@ -2903,6 +2900,150 @@ msgstr "De server meldde een interne fout (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "De server is momenteel niet beschikbaar (HTTP {status})"
+
+#: src/core/server_notifications.rs
+msgid "New notifications from the server: {count}"
+msgstr "Nieuwe meldingen van de server: {count}"
+
+#: src/storage/config.rs
+msgid "Account not found."
+msgstr "Account niet gevonden."
+
+#: src/storage/config.rs
+msgid "Enter a complete HTTP or HTTPS Nextcloud URL."
+msgstr "Voer een volledige HTTP- of HTTPS-URL van Nextcloud in."
+
+#: src/storage/config.rs
+msgid "Credentials must not be included in the server URL."
+msgstr "De server-URL mag geen inloggegevens bevatten."
+
+#: src/storage/config.rs
+msgid "The remote folder may not contain backslashes or null bytes."
+msgstr "De externe map mag geen backslashes of nulbytes bevatten."
+
+#: src/storage/config.rs
+msgid "The remote folder must be a path, not a full URL."
+msgstr "De externe map moet een pad zijn, geen volledige URL."
+
+#: src/storage/config.rs
+msgid "The remote folder may not include query parameters or fragments."
+msgstr "De externe map mag geen queryparameters of fragmenten bevatten."
+
+#: src/storage/config.rs
+msgid "The remote folder may not contain parent directory references."
+msgstr "De externe map mag geen verwijzingen naar een bovenliggende map bevatten."
+
+#: src/storage/config.rs
+msgid "Pattern cannot be empty."
+msgstr "Het patroon mag niet leeg zijn."
+
+#: src/storage/config.rs
+msgid "Folder and path patterns are not supported."
+msgstr "Map- en padpatronen worden niet ondersteund."
+
+#: src/storage/config.rs
+msgid "This pattern is too broad and could hide user files."
+msgstr "Dit patroon is te ruim en kan bestanden van de gebruiker verbergen."
+
+#: src/storage/config.rs
+msgid "Pattern is invalid or too long."
+msgstr "Het patroon is ongeldig of te lang."
+
+#: src/storage/config.rs
+msgid "Configuration root must be an object."
+msgstr "De hoofdstructuur van de configuratie moet een object zijn."
+
+#: src/storage/config.rs
+msgid "Configuration schema_version is not a valid integer."
+msgstr "schema_version in de configuratie is geen geldig geheel getal."
+
+#: src/storage/config.rs
+msgid "Configuration path has no parent directory."
+msgstr "Het configuratiepad heeft geen bovenliggende map."
+
+#: src/storage/config.rs
+msgid "Account configuration is invalid."
+msgstr "De accountconfiguratie is ongeldig."
+
+#: src/storage/config.rs
+msgid "Account username is missing."
+msgstr "De gebruikersnaam van het account ontbreekt."
+
+#: src/storage/config.rs
+msgid "Folder configuration is invalid."
+msgstr "De mapconfiguratie is ongeldig."
+
+#: src/storage/config.rs
+msgid "The local synchronization folder must be absolute."
+msgstr "De lokale synchronisatiemap moet een absoluut pad zijn."
+
+#: src/storage/config.rs
+msgid "The custom proxy must be an HTTP(S) URL without embedded credentials."
+msgstr "De aangepaste proxy moet een HTTP(S)-URL zonder inloggegevens zijn."
+
+#: src/storage/config.rs
+msgid "Could not load {path}: {error}"
+msgstr "Kan {path} niet laden: {error}"
+
+#: src/storage/config.rs
+msgid "Could not save {path}: {error}"
+msgstr "Kan {path} niet opslaan: {error}"
+
+#: src/storage/config.rs
+msgid "Could not create directory for {path}: {error}"
+msgstr "Kan de map voor {path} niet maken: {error}"
+
+#: src/nextcloud/api.rs
+msgid "The server rejected these credentials."
+msgstr "De server heeft deze inloggegevens geweigerd."
+
+#: src/nextcloud/api.rs
+msgid "Invalid server response."
+msgstr "Ongeldig antwoord van de server."
+
+#: src/nextcloud/api.rs
+msgid "The server listing is larger than {size} MiB."
+msgstr "De lijst van de server is groter dan {size} MiB."
+
+#: src/core/delete_guard.rs
+msgid "An unusual number of local files disappeared and could be deleted from Nextcloud."
+msgstr "Er zijn ongewoon veel lokale bestanden verdwenen die uit Nextcloud verwijderd kunnen worden."
+
+#: src/ui/settings.rs
+msgid "Could not update the autostart entry: {error}"
+msgstr "Kan het item voor automatisch starten niet bijwerken: {error}"
+
+#: src/ui/settings.rs
+msgid "Could not export the configuration: {error}"
+msgstr "Kan de configuratie niet exporteren: {error}"
+
+#: src/ui/settings.rs
+msgid "Could not remove the account"
+msgstr "Kan het account niet verwijderen"
+
+#: src/core/delete_guard.rs
+msgid "The local synchronization folder is missing or unavailable."
+msgstr "De lokale synchronisatiemap ontbreekt of is niet beschikbaar."
+
+#: src/core/delete_guard.rs
+msgid "A previously populated synchronization folder is now empty."
+msgstr "Een synchronisatiemap die eerder bestanden bevatte, is nu leeg."
+
+#: src/ui/server_trash.rs
+msgid "The restore could not be confirmed."
+msgstr "Het herstel kon niet worden bevestigd."
+
+#: src/ui/server_trash.rs
+msgid "The server trash could not be checked: {error}"
+msgstr "De prullenbak van de server kon niet worden gecontroleerd: {error}"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} item."
+msgstr "De server heeft {count} item niet hersteld."
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} items."
+msgstr "De server heeft {count} items niet hersteld."
 
 #: src/nextcloud/api.rs
 msgid "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so."

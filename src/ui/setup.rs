@@ -57,7 +57,7 @@ use libadwaita::prelude::*;
 
 use crate::core::sync_safety::{combine_remote_checks, local_folder_is_empty, RemoteCheck};
 use crate::nextcloud::api::{
-    default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace, CERTIFICATE_MESSAGE,
+    default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace,
 };
 use crate::nextcloud::credentials::{CredentialError, CredentialsStore};
 use crate::nextcloud::login_flow::{
@@ -520,7 +520,7 @@ fn build_server_page(ctx: &SetupContext) {
             let server = match normalize_server_url(&ctx.widgets.server_entry.text()) {
                 Ok(server) => server,
                 Err(error) => {
-                    ctx.widgets.server_error.set_text(&error.to_string());
+                    ctx.widgets.server_error.set_text(&error.localized());
                     return;
                 }
             };
@@ -834,8 +834,7 @@ fn sign_in_error_text(error: &ApiError) -> String {
     match error {
         ApiError::AuthRejected => t("The server rejected the account credentials.").to_string(),
         ApiError::Transport => t("Network error.").to_string(),
-        ApiError::Certificate => t(CERTIFICATE_MESSAGE).to_string(),
-        _ => error.to_string(),
+        _ => error.message(),
     }
 }
 
@@ -1019,7 +1018,7 @@ fn browser_flow_succeeded(ctx: &SetupContext, result: LoginFlowResult) {
     let server = match normalize_server_url(&result.server) {
         Ok(server) => server,
         Err(error) => {
-            ctx.widgets.auth_error.set_text(&error.to_string());
+            ctx.widgets.auth_error.set_text(&error.localized());
             return;
         }
     };
@@ -1338,18 +1337,16 @@ fn append_folder_row(ctx: &SetupContext, folder: &WizardFolder) {
     } else {
         folder.remote_path.as_str()
     };
-    let row = libadwaita::ActionRow::builder()
-        .title(crate::util::paths::fold_home(&folder.local_root))
-        // The folded path is for display; the absolute one stays a tooltip
-        // away (issue #75). The remote name drops its leading slash too
-        // (issue #91).
-        .tooltip_text(folder.local_root.as_str())
-        .subtitle(t("Remote: {remote}").replacen(
-            "{remote}",
-            remote_label.trim_start_matches('/'),
-            1,
-        ))
-        .build();
+    let row = crate::ui::plain_row(&crate::util::paths::fold_home(&folder.local_root));
+    // The folded path is for display; the absolute one stays a tooltip
+    // away (issue #75). The remote name drops its leading slash too
+    // (issue #91).
+    row.set_tooltip_text(Some(&folder.local_root));
+    row.set_subtitle(&t("Remote: {remote}").replacen(
+        "{remote}",
+        remote_label.trim_start_matches('/'),
+        1,
+    ));
     let icon = gtk4::Image::builder()
         .icon_name("folder-symbolic")
         .pixel_size(16)
@@ -1703,7 +1700,7 @@ fn validate_add_folder(
     if !root.is_absolute() {
         return Err(t("Choose an absolute local folder.").to_string());
     }
-    let remote_path = normalize_remote_path(remote_text).map_err(|error| error.to_string())?;
+    let remote_path = normalize_remote_path(remote_text).map_err(|error| error.localized())?;
     let space_id = if provider == Provider::OpenCloud {
         let trimmed = space_id.unwrap_or("").trim();
         if trimmed.is_empty() {
@@ -2029,6 +2026,7 @@ fn persist_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nextcloud::api::CERTIFICATE_MESSAGE;
     use crate::nextcloud::credentials::seed_cache_for_tests;
     use crate::util::i18n::{reset_locale, set_locale, Locale};
     use std::cell::RefCell;
@@ -3670,6 +3668,39 @@ mod tests {
                 (200, flow)
             });
             assert_eq!(sign_in_error(&server, true), CERTIFICATE_MESSAGE);
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn wizard_folders_are_shown_literally() {
+        use crate::ui::test_helpers::{assert_shown, hostile_names};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let parent = libadwaita::Window::new();
+            let dir = tempdir().unwrap();
+            let window = SetupWindow::new(
+                parent.upcast_ref::<gtk4::Widget>(),
+                ConfigStore::with_path(dir.path().join("settings.json")),
+                SetupCallbacks::default(),
+                None,
+            );
+            for name in hostile_names() {
+                append_folder_row(
+                    &window.context,
+                    &WizardFolder {
+                        local_root: format!("/data/{name}"),
+                        remote_path: format!("/{name}"),
+                        space_id: None,
+                    },
+                );
+                assert_shown(
+                    window.context.widgets.folder_list.upcast_ref(),
+                    &[format!("/data/{name}"), format!("Remote: {name}")],
+                );
+            }
+            parent.destroy();
             reset_locale();
         });
     }

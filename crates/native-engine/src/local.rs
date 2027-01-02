@@ -20,6 +20,8 @@ pub(crate) struct Scan {
     pub entries: Vec<LocalEntry>,
     /// What is there too, under a name that cannot travel (#451).
     pub unsynced: Vec<Unsynced>,
+    /// The version markers of partial downloads, which `entries` leaves out.
+    pub markers: Vec<String>,
 }
 
 pub fn scan_local(root: &Path, cfg: &EngineConfig) -> Result<Vec<LocalEntry>> {
@@ -45,12 +47,14 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
     let db_path = cfg.db_path();
     let mut out = Vec::new();
     let mut unsynced: Vec<Unsynced> = Vec::new();
+    let mut markers = Vec::new();
     let top = match std::fs::metadata(root) {
         Ok(meta) => identity(&meta),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Scan {
                 entries: out,
                 unsynced,
+                markers,
             })
         }
         Err(e) => return Err(Error::Io(e)),
@@ -83,6 +87,9 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
             continue;
         }
         let is_dir = meta.is_dir();
+        if travels && meta.is_file() && rel.ends_with(".part.etag") {
+            markers.push(rel.clone());
+        }
         if ignored(&rel, is_dir, cfg) {
             continue;
         }
@@ -136,6 +143,7 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
     Ok(Scan {
         entries: out,
         unsynced,
+        markers,
     })
 }
 

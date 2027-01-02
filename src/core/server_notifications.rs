@@ -26,6 +26,7 @@ use std::rc::Rc;
 use crate::nextcloud::api::{NextcloudApi, ServerNotification};
 use crate::nextcloud::credentials::CredentialsStore;
 use crate::storage::config::ConfigStore;
+use crate::util::i18n::t;
 
 /// How often the poller re-reads the endpoint while the option is on.
 const POLL_SECONDS: u32 = 60;
@@ -177,13 +178,8 @@ impl ServerNotificationWatcher {
                             let seen = seen.borrow();
                             unseen(&seen, &notifications)
                         };
-                        for item in &new_items {
-                            let summary = if item.subject.is_empty() {
-                                crate::util::i18n::t("NextSync")
-                            } else {
-                                item.subject.as_str()
-                            };
-                            notifier.send(summary, item.message.as_deref().unwrap_or(""));
+                        for (summary, body) in desktop_messages(&new_items) {
+                            notifier.send(&summary, &body);
                         }
                         let mut seen = seen.borrow_mut();
                         for item in &new_items {
@@ -202,6 +198,48 @@ impl ServerNotificationWatcher {
             }
             *running.borrow_mut() = false;
         });
+    }
+}
+
+/// More new notifications than this in one poll arrive as a single one.
+const SEPARATE_MAX: usize = 3;
+const SUMMARY_CHARS: usize = 200;
+const BODY_CHARS: usize = 500;
+
+/// The desktop notifications for one poll, as (summary, body). The server
+/// decides both the texts and how many there are (issue #405).
+fn desktop_messages(items: &[&ServerNotification]) -> Vec<(String, String)> {
+    let summary = |item: &ServerNotification| {
+        if item.subject.is_empty() {
+            t("NextSync").to_string()
+        } else {
+            shortened(&item.subject, SUMMARY_CHARS)
+        }
+    };
+    if items.len() <= SEPARATE_MAX {
+        return items
+            .iter()
+            .map(|item| {
+                let message = item.message.as_deref().unwrap_or("");
+                (summary(item), shortened(message, BODY_CHARS))
+            })
+            .collect();
+    }
+    let mut lines: Vec<String> = items
+        .iter()
+        .take(SEPARATE_MAX)
+        .map(|item| summary(item))
+        .collect();
+    lines.push(t("{count} more…").replace("{count}", &(items.len() - SEPARATE_MAX).to_string()));
+    let title = t("New notifications from the server: {count}")
+        .replace("{count}", &items.len().to_string());
+    vec![(title, lines.join("\n"))]
+}
+
+fn shortened(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
     }
 }
 
@@ -265,5 +303,34 @@ mod tests {
         let items = [sample(7, "new")];
         let new_items = unseen(&seen.borrow(), &items);
         assert_eq!(new_items.len(), 1);
+    }
+
+    #[test]
+    fn a_few_server_notifications_arrive_one_by_one_and_shortened() {
+        let long = "é".repeat(2000);
+        let mut item = sample(1, &long);
+        item.message = Some(long.clone());
+        let sent = desktop_messages(&[&item, &sample(2, "two")]);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].0, format!("{}…", "é".repeat(200)));
+        assert_eq!(sent[0].1, format!("{}…", "é".repeat(500)));
+        assert_eq!(sent[1], ("two".to_string(), String::new()));
+    }
+
+    #[test]
+    fn many_server_notifications_arrive_as_one() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let items: Vec<ServerNotification> =
+            (1..=40).map(|n| sample(n, &format!("s{n}"))).collect();
+        let items: Vec<&ServerNotification> = items.iter().collect();
+        assert_eq!(desktop_messages(&items[..3]).len(), 3);
+        assert_eq!(
+            desktop_messages(&items),
+            vec![(
+                "New notifications from the server: 40".to_string(),
+                "s1\ns2\ns3\n37 more…".to_string()
+            )]
+        );
+        crate::util::i18n::reset_locale();
     }
 }
