@@ -2937,7 +2937,13 @@ msgid "Contains a synced folder"
 msgstr "Contém uma pasta sincronizada"
 
 msgid "App Tokens expire, so choose a long duration."
-msgstr "Os App Tokens expiram, por isso escolha uma duração longa."
+msgstr "Os tokens de aplicativo expiram, por isso escolha uma duração longa."
 
 msgid "The App Token may have expired."
-msgstr "O App Token pode ter expirado."
+msgstr "O token de aplicativo pode ter expirado."
+
+msgid "No remote folder is left unsynced."
+msgstr "Não resta nenhuma pasta remota por sincronizar."
+
+msgid "There are no remote folders."
+msgstr "Não há pastas remotas."

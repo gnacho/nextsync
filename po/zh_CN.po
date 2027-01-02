@@ -2852,3 +2852,9 @@ msgstr "应用令牌会过期，请选择较长的有效期。"
 
 msgid "The App Token may have expired."
 msgstr "应用令牌可能已过期。"
+
+msgid "No remote folder is left unsynced."
+msgstr "没有未同步的远程文件夹了。"
+
+msgid "There are no remote folders."
+msgstr "没有远程文件夹。"

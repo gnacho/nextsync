@@ -2770,3 +2770,9 @@ msgstr "Tokeny aplikacji wygasają, więc wybierz długi okres ważności."
 
 msgid "The App Token may have expired."
 msgstr "Token aplikacji mógł wygasnąć."
+
+msgid "No remote folder is left unsynced."
+msgstr "Nie ma już niesynchronizowanych folderów zdalnych."
+
+msgid "There are no remote folders."
+msgstr "Brak folderów zdalnych."

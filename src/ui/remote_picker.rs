@@ -10,6 +10,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use libadwaita::prelude::*;
 
+use crate::storage::config::normalize_remote_path;
 use crate::util::i18n::t;
 
 /// How a remote folder relates to the ones already synchronized.
@@ -56,11 +57,12 @@ fn synced_paths(folders: &[(String, Option<String>)], space: Option<&str>) -> Ve
         .collect()
 }
 
-/// The first folder that shares nothing with a synchronized one.
+/// The first folder that shares nothing with a synchronized one and that the
+/// app accepts: a server allows names such as `C#` that it refuses.
 fn suggestion(candidates: &[String], synced: &[String]) -> Option<usize> {
-    candidates
-        .iter()
-        .position(|candidate| sync_state(candidate, synced) == SyncState::Free)
+    candidates.iter().position(|candidate| {
+        sync_state(candidate, synced) == SyncState::Free && normalize_remote_path(candidate).is_ok()
+    })
 }
 
 fn note(state: SyncState) -> Option<&'static str> {
@@ -142,8 +144,9 @@ impl RemotePicker {
     }
 
     /// Show the `folders` of `space` (`None` on Nextcloud) and propose the
-    /// first one that is not synchronized.
-    pub(crate) fn fill(&self, folders: &[String], space: Option<&str>) {
+    /// first one that is not synchronized. Returns what the dialog should say
+    /// about the list, empty when there is nothing to say.
+    pub(crate) fn fill(&self, folders: &[String], space: Option<&str>) -> &'static str {
         while let Some(row) = self.list.row_at_index(0) {
             self.list.remove(&row);
         }
@@ -156,7 +159,13 @@ impl RemotePicker {
             .collect();
         for name in &names {
             let content = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-            let label = gtk4::Label::builder().label(name).xalign(0.0).build();
+            let label = gtk4::Label::builder()
+                .label(name)
+                .tooltip_text(name)
+                .ellipsize(gtk4::pango::EllipsizeMode::Middle)
+                .max_width_chars(40)
+                .xalign(0.0)
+                .build();
             content.append(&label);
             if let Some(text) = note(sync_state(name, &synced)) {
                 let label = gtk4::Label::builder()
@@ -169,6 +178,20 @@ impl RemotePicker {
             self.list.append(&content);
         }
         let proposed = suggestion(&names, &synced).map(|index| names[index].clone());
+        let message = if names.is_empty() {
+            if space.is_some() {
+                t("This space has no folders.")
+            } else {
+                t("There are no remote folders.")
+            }
+        } else if names
+            .iter()
+            .all(|name| sync_state(name, &synced) != SyncState::Free)
+        {
+            t("No remote folder is left unsynced.")
+        } else {
+            ""
+        };
         self.names.replace(names);
 
         let current = self.entry.text();
@@ -178,6 +201,20 @@ impl RemotePicker {
             self.entry.set_text(&text);
             self.replaceable.replace(Some(text));
         }
+        message
+    }
+
+    /// Say `message` under the entry and in place of an empty list.
+    pub(crate) fn report(&self, status: &gtk4::Label, message: &str) {
+        status.set_text(message);
+        let placeholder = gtk4::Label::builder()
+            .label(message)
+            .wrap(true)
+            .max_width_chars(30)
+            .margin_top(6)
+            .margin_bottom(6)
+            .build();
+        self.list.set_placeholder(Some(&placeholder));
     }
 }
 
@@ -227,6 +264,7 @@ mod tests {
             (&["a", "b", "c"], &["/a/x", "/b"], Some(2)),
             (&["a", "b"], &["/b", "/a"], None),
             (&["a", "b"], &[""], None),
+            (&["C#", "a\\b", "what?", "d"], &[], Some(3)),
             (&[], &["/a"], None),
         ] {
             assert_eq!(
@@ -272,6 +310,7 @@ mod tests {
             assert_eq!(entry.text(), "a");
             activate(&picker, 1);
             assert_eq!(entry.text(), "b");
+            activate(&picker, 0);
             // Another space: a picked folder is stale there.
             picker.fill(&owned(&["/c"]), Some("two"));
             assert_eq!(entry.text(), "c");
@@ -285,6 +324,44 @@ mod tests {
             let picker = RemotePicker::new(&entry, configured, true);
             picker.fill(&folders, Some("one"));
             assert_eq!(entry.text(), "");
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn picker_says_when_there_is_nothing_to_propose() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let entry = libadwaita::EntryRow::new();
+            let configured = vec![("/a".to_string(), None)];
+            let picker = RemotePicker::new(&entry, configured, false);
+            let long = "x".repeat(240);
+
+            assert_eq!(
+                picker.fill(&owned(&["/a"]), None),
+                "No remote folder is left unsynced."
+            );
+            assert_eq!(entry.text(), "");
+            assert_eq!(picker.fill(&[], None), "There are no remote folders.");
+            assert_eq!(picker.fill(&[], Some("one")), "This space has no folders.");
+            assert_eq!(picker.fill(std::slice::from_ref(&long), None), "");
+            let label = crate::ui::test_helpers::descendants(picker.list.upcast_ref())
+                .into_iter()
+                .find_map(|widget| widget.downcast::<gtk4::Label>().ok())
+                .unwrap();
+            assert_eq!(label.ellipsize(), gtk4::pango::EllipsizeMode::Middle);
+            assert_eq!(label.text(), long.as_str());
+            assert_eq!(label.tooltip_text().unwrap(), long.as_str());
+
+            let status = gtk4::Label::new(None);
+            picker.fill(&[], None);
+            picker.report(&status, "nothing here");
+            assert_eq!(status.text(), "nothing here");
+            assert!(
+                crate::ui::test_helpers::label_texts(picker.list.upcast_ref())
+                    .contains(&"nothing here".to_string())
+            );
             reset_locale();
         });
     }

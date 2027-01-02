@@ -3063,3 +3063,9 @@ msgstr "Срок действия токенов приложения огран
 
 msgid "The App Token may have expired."
 msgstr "Возможно, срок действия токена приложения истёк."
+
+msgid "No remote folder is left unsynced."
+msgstr "Не осталось удалённых папок без синхронизации."
+
+msgid "There are no remote folders."
+msgstr "Удалённых папок нет."

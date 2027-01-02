@@ -80,6 +80,12 @@ mod test_helpers {
                 }
                 let (status, body) = if request.starts_with(b"PROPFIND") {
                     ("207 Multi-Status", listing.as_str())
+                } else if request.starts_with(b"GET /graph/v1.0/me ") {
+                    ("200 OK", r#"{"id":"alice"}"#)
+                } else if request.starts_with(b"GET /graph/v1.0/drives ") {
+                    let drives = r#"{"value":[{"id":"one","name":"One","driveType":"project"},
+                        {"id":"two","name":"Two","driveType":"project"}]}"#;
+                    ("200 OK", drives)
                 } else {
                     ("404 Not Found", "")
                 };

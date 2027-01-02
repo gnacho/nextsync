@@ -2766,7 +2766,13 @@ msgid "Contains a synced folder"
 msgstr "Innehåller en synkroniserad mapp"
 
 msgid "App Tokens expire, so choose a long duration."
-msgstr "App Tokens går ut, så välj en lång giltighetstid."
+msgstr "Apptoken går ut, så välj en lång giltighetstid."
 
 msgid "The App Token may have expired."
-msgstr "App Token kan ha gått ut."
+msgstr "Apptoken kan ha gått ut."
+
+msgid "No remote folder is left unsynced."
+msgstr "Det finns ingen osynkroniserad fjärrmapp kvar."
+
+msgid "There are no remote folders."
+msgstr "Det finns inga fjärrmappar."

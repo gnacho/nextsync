@@ -1091,7 +1091,9 @@ fn present_add_folder_dialog(
 
     let remote_entry = libadwaita::EntryRow::new();
     remote_entry.set_title(t("Remote folder (optional, default /)"));
-    remote_entry.set_text(if previous_remote.is_empty() {
+    // With folders already added, "/" would hold them: propose nothing.
+    let nothing_added = ctx.state.borrow().folders.is_empty();
+    remote_entry.set_text(if previous_remote.is_empty() && nothing_added {
         "/"
     } else {
         &previous_remote
@@ -1824,19 +1826,14 @@ fn populate_wizard_space_picker(
     glib::spawn_future_local(async move {
         match handle.await {
             Ok(Some(folders)) => {
-                // An empty list alone reads as a failure; say why.
-                status.set_text(if folders.is_empty() {
-                    t("This space has no folders.")
-                } else {
-                    ""
-                });
-                picker.fill(&folders, space_for_marks.as_deref());
+                let message = picker.fill(&folders, space_for_marks.as_deref());
+                picker.report(&status, message);
             }
             // The dialog stays usable: the manual entry is the source of
             // truth, an empty list just offers no shortcuts.
             _ => {
-                status.set_text(t("Could not list the remote folders."));
                 picker.fill(&[], space_for_marks.as_deref());
+                picker.report(&status, t("Could not list the remote folders."));
             }
         }
     });
@@ -1863,10 +1860,13 @@ fn populate_wizard_remote_picker(ctx: &SetupContext, picker: &RemotePicker, stat
             return;
         };
         match folders {
-            Some(folders) => picker.fill(&folders, None),
+            Some(folders) => {
+                let message = picker.fill(&folders, None);
+                picker.report(&status, message);
+            }
             // The dialog stays usable: the manual entry is the source of
             // truth, an empty list just offers no shortcuts.
-            None => status.set_text(t("Could not list the remote folders.")),
+            None => picker.report(&status, t("Could not list the remote folders.")),
         }
     });
 }
@@ -2290,7 +2290,7 @@ mod tests {
             present_add_folder_dialog(&window.context, None, None);
             let root = parent.upcast_ref::<gtk4::Widget>();
             let remote = entry_row(root, "Remote folder");
-            pump_until(|| remote.text() != "/");
+            pump_until(|| !remote.text().is_empty());
 
             assert_eq!(remote.text(), "Photos");
             assert!(label_texts(root).contains(&"Already synced".to_string()));
@@ -2319,6 +2319,95 @@ mod tests {
             window.configure_authentication_for(Provider::Nextcloud);
             assert!(!hint.is_visible());
             reset_locale();
+        });
+    }
+
+    /// Open the wizard's Add Folder with `added` folders already typed, on a
+    /// fake server listing `Docs` and `Photos`, and wait for the list.
+    fn open_wizard_add_folder(
+        provider: Provider,
+        added: &[(&str, Option<&str>)],
+        previous: Option<(String, String)>,
+    ) -> (libadwaita::Window, libadwaita::EntryRow) {
+        use crate::ui::test_helpers::{dav_server, entry_row, label_texts, pump_until};
+        libadwaita::init().unwrap();
+        set_locale(Locale::English);
+        let server = dav_server(&["Docs", "Photos"]);
+        seed_cache_for_tests(&account_id(&server, "alice"), "secret");
+        let parent = libadwaita::Window::new();
+        let dir = tempdir().unwrap();
+        let window = SetupWindow::new(
+            parent.upcast_ref::<gtk4::Widget>(),
+            ConfigStore::with_path(dir.path().join("settings.json")),
+            SetupCallbacks::default(),
+            None,
+        );
+        {
+            let mut state = window.context.state.borrow_mut();
+            state.provider = provider;
+            state.server = server;
+            state.username = "alice".to_string();
+            if provider == Provider::OpenCloud {
+                state.spaces = ["one", "two"]
+                    .map(|id| OpenCloudSpace {
+                        id: id.to_string(),
+                        display_name: None,
+                        kind: crate::nextcloud::api::OpenCloudSpaceKind::Project,
+                    })
+                    .to_vec();
+            }
+            state.folders = added
+                .iter()
+                .map(|(remote, space)| WizardFolder {
+                    local_root: format!("/tmp/nsync-wizard{remote}"),
+                    remote_path: remote.to_string(),
+                    space_id: space.map(str::to_string),
+                })
+                .collect();
+        }
+        present_add_folder_dialog(&window.context, previous, None);
+        let root = parent.clone().upcast::<gtk4::Widget>();
+        let remote = entry_row(&root, "Remote folder");
+        pump_until(|| label_texts(&root).contains(&"Photos".to_string()));
+        reset_locale();
+        (parent, remote)
+    }
+
+    #[test]
+    fn wizard_proposes_nothing_when_every_folder_is_synced() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            let added = [("/Docs", None), ("/Photos", None)];
+            let (window, remote) = open_wizard_add_folder(Provider::Nextcloud, &added, None);
+            assert_eq!(remote.text(), "");
+            assert!(crate::ui::test_helpers::label_texts(window.upcast_ref())
+                .contains(&"No remote folder is left unsynced.".to_string()));
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn reopened_wizard_dialog_keeps_the_typed_remote_folder() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            let previous = Some(("/tmp/nsync-reopen".to_string(), "mine".to_string()));
+            let (window, remote) = open_wizard_add_folder(Provider::Nextcloud, &[], previous);
+            assert_eq!(remote.text(), "mine");
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn wizard_marks_only_the_chosen_opencloud_space() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            let added = [("/Docs", Some("two"))];
+            let (window, remote) = open_wizard_add_folder(Provider::OpenCloud, &added, None);
+            assert_eq!(remote.text(), "Docs");
+            window.destroy();
         });
     }
 

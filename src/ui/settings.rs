@@ -2140,17 +2140,12 @@ fn populate_opencloud_remote_picker(
     glib::spawn_future_local(async move {
         match handle.await {
             Ok(Some(folders)) => {
-                // An empty list alone reads as a failure; say why.
-                status.set_text(if folders.is_empty() {
-                    t("This space has no folders.")
-                } else {
-                    ""
-                });
-                picker.fill(&folders, space_for_marks.as_deref());
+                let message = picker.fill(&folders, space_for_marks.as_deref());
+                picker.report(&status, message);
             }
             _ => {
-                status.set_text(t("Could not list the remote folders."));
                 picker.fill(&[], space_for_marks.as_deref());
+                picker.report(&status, t("Could not list the remote folders."));
             }
         }
     });
@@ -2200,18 +2195,18 @@ fn populate_remote_picker(
         };
         match outcome {
             RemoteFolderLookup::Ok(folders) => {
-                picker.fill(&folders, None);
                 // An empty list is fine: the user can still type a remote path.
-                status.set_text("");
+                let message = picker.fill(&folders, None);
+                picker.report(&status, message);
             }
             RemoteFolderLookup::NoCredentials => {
-                status.set_text(t("No saved credentials for this account."));
+                picker.report(&status, t("No saved credentials for this account."));
             }
             RemoteFolderLookup::AuthFailed => {
-                status.set_text(t("Could not authenticate with the server."));
+                picker.report(&status, t("Could not authenticate with the server."));
             }
             RemoteFolderLookup::Network => {
-                status.set_text(t("Could not reach the server."));
+                picker.report(&status, t("Could not reach the server."));
             }
         }
     });
@@ -2956,6 +2951,107 @@ mod tests {
         assert!(sign_in_again_body(Provider::OpenCloud).ends_with("App Token may have expired."));
         assert!(!sign_in_again_body(Provider::Nextcloud).contains("App Token"));
         reset_locale();
+    }
+
+    /// Open Add Folder for an account on a fake server listing `Docs` and
+    /// `Photos`, wait for the list, and return the window and the remote entry.
+    fn open_add_folder(
+        provider: Provider,
+        configured: &[(&str, Option<&str>)],
+        previous: Option<(String, String)>,
+    ) -> (libadwaita::Window, libadwaita::EntryRow) {
+        use crate::ui::test_helpers::{dav_server, entry_row, label_texts, pump_until};
+        libadwaita::init().unwrap();
+        set_locale(Locale::English);
+        let server = dav_server(&["Docs", "Photos"]);
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let mut account = sample_account();
+        account.provider = provider;
+        account.server_url = server.clone();
+        account.id = crate::storage::config::account_id(&server, "alice");
+        account.folders = configured
+            .iter()
+            .enumerate()
+            .map(|(index, (remote, space))| FolderConfig {
+                id: String::new(),
+                local_root: dir.path().join(index.to_string()).display().to_string(),
+                remote_path: remote.to_string(),
+                space_id: space.map(str::to_string),
+                size_confirmed: false,
+            })
+            .collect();
+        let id = store.add_account(&account).unwrap();
+        crate::nextcloud::credentials::seed_cache_for_tests(&id, "secret");
+        let window = libadwaita::Window::new();
+        present_add_folder_dialog(
+            store,
+            id,
+            window.upcast_ref::<gtk4::Widget>(),
+            Rc::new(|| {}),
+            Rc::new(|_| {}),
+            previous,
+            None,
+        );
+        let root = window.clone().upcast::<gtk4::Widget>();
+        let remote = entry_row(&root, "Remote folder");
+        pump_until(|| label_texts(&root).contains(&"Photos".to_string()));
+        reset_locale();
+        (window, remote)
+    }
+
+    #[test]
+    fn reopened_add_folder_dialog_keeps_the_typed_remote_folder() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            let previous = Some(("/tmp/nsync-reopen".to_string(), "mine".to_string()));
+            let (window, remote) = open_add_folder(Provider::Nextcloud, &[], previous);
+            assert_eq!(remote.text(), "mine");
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn add_folder_dialog_marks_only_the_chosen_opencloud_space() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            // The dialog starts on the space of the first folder, "one".
+            let configured = [("/Other", Some("one")), ("/Docs", Some("two"))];
+            let (window, remote) = open_add_folder(Provider::OpenCloud, &configured, None);
+            assert_eq!(remote.text(), "Docs");
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn opencloud_sign_in_again_dialog_says_the_token_may_have_expired() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let window = libadwaita::Window::new();
+            let host = SettingsHost::new(&window, &libadwaita::ToastOverlay::new());
+            let dir = tempfile::tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let mut account = sample_account();
+            account.provider = Provider::OpenCloud;
+            present_sign_in_again_dialog(
+                &store,
+                "id",
+                &account,
+                &host,
+                &SettingsCallbacks::default(),
+            );
+            let body = crate::ui::test_helpers::descendants(window.upcast_ref())
+                .into_iter()
+                .find_map(|widget| widget.downcast::<libadwaita::AlertDialog>().ok())
+                .expect("no dialog")
+                .body();
+            assert!(body.ends_with("App Token may have expired."), "{body}");
+            window.destroy();
+            reset_locale();
+        });
     }
 
     #[test]

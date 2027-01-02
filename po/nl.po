@@ -2770,3 +2770,9 @@ msgstr "App Tokens verlopen, kies dus een lange geldigheidsduur."
 
 msgid "The App Token may have expired."
 msgstr "Mogelijk is de App Token verlopen."
+
+msgid "No remote folder is left unsynced."
+msgstr "Er is geen niet-gesynchroniseerde externe map meer."
+
+msgid "There are no remote folders."
+msgstr "Er zijn geen externe mappen."

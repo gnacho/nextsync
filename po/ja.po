@@ -2918,7 +2918,13 @@ msgid "Contains a synced folder"
 msgstr "同期済みフォルダーを含む"
 
 msgid "App Tokens expire, so choose a long duration."
-msgstr "App Token には有効期限があるため、長い期間を選んでください。"
+msgstr "アプリトークンには有効期限があるため、長い期間を選んでください。"
 
 msgid "The App Token may have expired."
-msgstr "App Token の有効期限が切れた可能性があります。"
+msgstr "アプリトークンの有効期限が切れた可能性があります。"
+
+msgid "No remote folder is left unsynced."
+msgstr "未同期のリモートフォルダーはありません。"
+
+msgid "There are no remote folders."
+msgstr "リモートフォルダーはありません。"

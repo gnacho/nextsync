@@ -3013,7 +3013,13 @@ msgid "Contains a synced folder"
 msgstr "Contiene una cartella sincronizzata"
 
 msgid "App Tokens expire, so choose a long duration."
-msgstr "Gli App Token scadono, quindi scegli una durata lunga."
+msgstr "I token applicazione scadono, quindi scegli una durata lunga."
 
 msgid "The App Token may have expired."
-msgstr "L'App Token potrebbe essere scaduto."
+msgstr "Il token applicazione potrebbe essere scaduto."
+
+msgid "No remote folder is left unsynced."
+msgstr "Non rimane nessuna cartella remota da sincronizzare."
+
+msgid "There are no remote folders."
+msgstr "Non ci sono cartelle remote."

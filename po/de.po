@@ -3054,3 +3054,9 @@ msgstr "App-Tokens laufen ab, wählen Sie daher eine lange Gültigkeitsdauer."
 
 msgid "The App Token may have expired."
 msgstr "Möglicherweise ist das App-Token abgelaufen."
+
+msgid "No remote folder is left unsynced."
+msgstr "Es ist kein nicht synchronisierter Ordner mehr übrig."
+
+msgid "There are no remote folders."
+msgstr "Es gibt keine entfernten Ordner."
