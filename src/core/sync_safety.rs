@@ -79,6 +79,10 @@ pub fn trash_stale_artifacts(root: &Path) -> usize {
             trashed += 1;
         }
     }
+    let journal = native_engine::journal_path(root);
+    if let Err(error) = native_engine::db::forget_synced(&journal) {
+        eprintln!("{}: {error}", journal.display());
+    }
     trashed
 }
 
@@ -105,11 +109,40 @@ pub struct FirstSyncFacts {
     pub journal_names: Vec<String>,
 }
 
+/// What the server said about one remote folder: whether it has entries, and
+/// its size when known. `None` when it could not be checked.
+pub type RemoteCheck = Option<(bool, Option<u64>)>;
+
+/// The `remote_empty` and `remote_size` facts of several folders together
+/// (issue #404). Any folder with files makes the whole not empty, and any
+/// unchecked one keeps it from counting as empty. Unknown sizes are left out.
+pub fn combine_remote_checks(checks: &[RemoteCheck]) -> (Option<bool>, Option<u64>) {
+    let remote_empty = if checks
+        .iter()
+        .flatten()
+        .any(|(has_children, _)| *has_children)
+    {
+        Some(false)
+    } else if checks.contains(&None) {
+        None
+    } else {
+        Some(true)
+    };
+    let remote_size = checks
+        .iter()
+        .flatten()
+        .filter_map(|(_, size)| *size)
+        .reduce(u64::saturating_add);
+    (remote_empty, remote_size)
+}
+
 /// A blocking warning the first-sync review must surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirstSyncWarning {
     /// Both sides carry files and they will be merged (issue #35).
     Merge,
+    /// The local side carries files and the remote one is unknown (issue #404).
+    MaybeMerge,
     /// The folder was synchronized before (journals found, issue #35).
     PreviouslySynced,
     /// The remote tree exceeds the confirmation threshold (issue #36).
@@ -125,8 +158,12 @@ pub fn first_sync_warnings(
     threshold_bytes: Option<u64>,
 ) -> Vec<FirstSyncWarning> {
     let mut warnings = Vec::new();
-    if facts.remote_empty == Some(false) && !facts.local_empty {
-        warnings.push(FirstSyncWarning::Merge);
+    if !facts.local_empty {
+        match facts.remote_empty {
+            Some(false) => warnings.push(FirstSyncWarning::Merge),
+            None => warnings.push(FirstSyncWarning::MaybeMerge),
+            Some(true) => {}
+        }
     }
     if !facts.journal_names.is_empty() {
         warnings.push(FirstSyncWarning::PreviouslySynced);
@@ -226,14 +263,17 @@ mod tests {
         assert_eq!(first_sync_warnings(&merge, None), [FirstSyncWarning::Merge]);
         assert!(review_required(&merge, None));
 
-        // Unknown remote state never triggers the merge warning alone…
+        // An unknown remote may hold files too (issue #404)…
         let unknown = FirstSyncFacts {
             local_empty: false,
             remote_empty: None,
             remote_size: None,
             journal_names: Vec::new(),
         };
-        assert_eq!(first_sync_warnings(&unknown, None), Vec::new());
+        assert_eq!(
+            first_sync_warnings(&unknown, None),
+            [FirstSyncWarning::MaybeMerge]
+        );
 
         // …but journals always demand a review.
         let reused = FirstSyncFacts {
@@ -247,6 +287,22 @@ mod tests {
             [FirstSyncWarning::PreviouslySynced]
         );
         assert!(review_required(&reused, None));
+    }
+
+    #[test]
+    fn remote_checks_combine_to_the_worst_case() {
+        let empty = Some((false, Some(0)));
+        let full = Some((true, Some(5)));
+        for (checks, expected) in [
+            (vec![empty, empty], (Some(true), Some(0))),
+            (vec![empty, full, full], (Some(false), Some(10))),
+            (vec![full, None], (Some(false), Some(5))),
+            (vec![empty, None], (None, Some(0))),
+            (vec![Some((true, None)), full], (Some(false), Some(5))),
+            (vec![None], (None, None)),
+        ] {
+            assert_eq!(combine_remote_checks(&checks), expected, "{checks:?}");
+        }
     }
 
     #[test]
@@ -293,5 +349,28 @@ mod tests {
         assert!(!dir.path().join(".nextsync/state.db").exists());
         assert!(dir.path().join("keep.txt").is_file());
         assert!(stale_artifact_names(dir.path()).is_empty());
+    }
+
+    /// Issue #485: after a fresh start the engine must not miss the journal,
+    /// whether it went to the trash or was already gone.
+    #[test]
+    fn a_fresh_start_forgets_that_the_folder_was_synchronized() {
+        for journal in [true, false] {
+            let dir = tempdir().expect("tempdir");
+            let state = dir.path().join(".nextsync");
+            std::fs::create_dir(&state).expect("mkdir");
+            write(&state, "state.db");
+            let path = native_engine::journal_path(dir.path());
+            native_engine::StateDb::mark_synced(&path, "remote").expect("mark");
+            if !journal {
+                std::fs::remove_file(&path).expect("remove");
+            }
+            assert!(state.join("state.db.synced").is_file());
+
+            trash_stale_artifacts(dir.path());
+
+            assert!(!state.join("state.db").exists());
+            assert!(!state.join("state.db.synced").exists());
+        }
     }
 }

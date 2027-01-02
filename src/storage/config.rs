@@ -2822,6 +2822,31 @@ mod tests {
         journal.with_file_name("state.db.previous")
     }
 
+    /// Issue #485: a folder that is removed and added again starts over. The
+    /// engine must not take that for a journal that was lost.
+    #[test]
+    fn removing_or_adding_a_folder_forgets_that_it_was_synchronized() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("Docs");
+        let journal = journal_in(&root, Some("remote"));
+        let mark = journal.with_file_name("state.db.synced");
+        let store = ConfigStore::with_path(dir.path().join("config.json"));
+        let id = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let folder = folder_fixture(root.to_str().unwrap(), "/Documents");
+        native_engine::StateDb::mark_synced(&journal, "remote").unwrap();
+
+        let added = store.add_folder(&id, &folder).unwrap();
+        assert!(mark.is_file(), "the journal is still there");
+        assert!(store.remove_folder(&id, &added).unwrap());
+        assert!(!mark.exists());
+
+        std::fs::write(&mark, "remote").unwrap();
+        store.add_folder(&id, &folder).unwrap();
+        assert!(!mark.exists(), "left without a journal");
+    }
+
     #[test]
     fn a_local_folder_is_only_accepted_once() {
         let dir = tempdir().unwrap();

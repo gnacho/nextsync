@@ -2425,6 +2425,10 @@ msgid "The missing files could not be restored. Nothing was changed."
 msgstr "Chybějící soubory se nepodařilo obnovit. Nic se nezměnilo."
 
 #: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed. Try again in a moment."
+msgstr "Chybějící soubory se nepodařilo obnovit. Nic se nezměnilo. Zkuste to za chvíli znovu."
+
+#: src/core/scheduler.rs
 msgid "Synchronization is paused"
 msgstr "Synchronizace je pozastavena"
 
@@ -3031,3 +3035,19 @@ msgstr "Server neobnovil položky: {count}."
 #: src/ui/server_trash.rs
 msgid "The server did not restore {count} items."
 msgstr "Server neobnovil položky: {count}."
+
+#: src/nextcloud/api.rs
+msgid "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so."
+msgstr "Certifikát serveru není platný nebo není důvěryhodný. Tento počítač musí důvěřovat autoritě, která jej podepsala, a certifikát musí být v době platnosti a odpovídat adrese serveru. I tak může být certifikát podepsaný sám sebou odmítnut."
+
+#: src/ui/setup.rs
+msgid "The remote folder could not be checked."
+msgstr "Vzdálenou složku se nepodařilo zkontrolovat."
+
+#: src/ui/safety_review.rs
+msgid "The remote folder could not be checked. If it contains files, they will be merged with the local ones."
+msgstr "Vzdálenou složku se nepodařilo zkontrolovat. Pokud obsahuje soubory, budou sloučeny s místními."
+
+#: src/ui/setup.rs
+msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
+msgstr "Připojit {account} a začít nyní synchronizovat {count} složek ({folders})?"

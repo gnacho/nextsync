@@ -2596,6 +2596,10 @@ msgid "The missing files could not be restored. Nothing was changed."
 msgstr "Não foi possível recuperar os arquivos ausentes. Nada foi alterado."
 
 #: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed. Try again in a moment."
+msgstr "Não foi possível recuperar os arquivos ausentes. Nada foi alterado. Tente novamente em instantes."
+
+#: src/core/scheduler.rs
 msgid "Synchronization is paused"
 msgstr "A sincronização está em pausa"
 
@@ -3202,3 +3206,19 @@ msgstr "O servidor não restaurou {count} item."
 #: src/ui/server_trash.rs
 msgid "The server did not restore {count} items."
 msgstr "O servidor não restaurou {count} itens."
+
+#: src/nextcloud/api.rs
+msgid "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so."
+msgstr "O certificado do servidor não é válido ou não é confiável. Este computador precisa confiar na autoridade que o assinou, e o certificado precisa estar dentro do prazo de validade e corresponder ao endereço do servidor. Mesmo assim, um certificado autoassinado pode ser recusado."
+
+#: src/ui/setup.rs
+msgid "The remote folder could not be checked."
+msgstr "Não foi possível verificar a pasta remota."
+
+#: src/ui/safety_review.rs
+msgid "The remote folder could not be checked. If it contains files, they will be merged with the local ones."
+msgstr "Não foi possível verificar a pasta remota. Se ela contiver arquivos, eles serão mesclados com os locais."
+
+#: src/ui/setup.rs
+msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
+msgstr "Conectar {account} e começar a sincronizar {count} pasta(s) ({folders}) agora?"
