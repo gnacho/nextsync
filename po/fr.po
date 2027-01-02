@@ -3334,3 +3334,19 @@ msgstr "Le dossier local de synchronisation est absent ou indisponible."
 #: src/core/delete_guard.rs
 msgid "A previously populated synchronization folder is now empty."
 msgstr "Un dossier de synchronisation qui contenait des fichiers est maintenant vide."
+
+#: src/ui/server_trash.rs
+msgid "The restore could not be confirmed."
+msgstr "La restauration n'a pas pu être confirmée."
+
+#: src/ui/server_trash.rs
+msgid "The server trash could not be checked: {error}"
+msgstr "Impossible de vérifier la corbeille du serveur : {error}"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} item."
+msgstr "Le serveur n'a pas restauré {count} élément."
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} items."
+msgstr "Le serveur n'a pas restauré {count} éléments."

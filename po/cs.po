@@ -2995,3 +2995,19 @@ msgstr "Místní synchronizovaná složka chybí nebo není dostupná."
 #: src/core/delete_guard.rs
 msgid "A previously populated synchronization folder is now empty."
 msgstr "Synchronizovaná složka, která obsahovala soubory, je teď prázdná."
+
+#: src/ui/server_trash.rs
+msgid "The restore could not be confirmed."
+msgstr "Obnovení se nepodařilo potvrdit."
+
+#: src/ui/server_trash.rs
+msgid "The server trash could not be checked: {error}"
+msgstr "Koš na serveru se nepodařilo zkontrolovat: {error}"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} item."
+msgstr "Server neobnovil položky: {count}."
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} items."
+msgstr "Server neobnovil položky: {count}."

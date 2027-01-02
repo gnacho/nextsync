@@ -2995,3 +2995,19 @@ msgstr "De lokale synchronisatiemap ontbreekt of is niet beschikbaar."
 #: src/core/delete_guard.rs
 msgid "A previously populated synchronization folder is now empty."
 msgstr "Een synchronisatiemap die eerder bestanden bevatte, is nu leeg."
+
+#: src/ui/server_trash.rs
+msgid "The restore could not be confirmed."
+msgstr "Het herstel kon niet worden bevestigd."
+
+#: src/ui/server_trash.rs
+msgid "The server trash could not be checked: {error}"
+msgstr "De prullenbak van de server kon niet worden gecontroleerd: {error}"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} item."
+msgstr "De server heeft {count} item niet hersteld."
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} items."
+msgstr "De server heeft {count} items niet hersteld."

@@ -2995,3 +2995,19 @@ msgstr "Lokalny folder synchronizacji nie istnieje lub jest niedostępny."
 #: src/core/delete_guard.rs
 msgid "A previously populated synchronization folder is now empty."
 msgstr "Folder synchronizacji, w którym były pliki, jest teraz pusty."
+
+#: src/ui/server_trash.rs
+msgid "The restore could not be confirmed."
+msgstr "Nie można potwierdzić przywrócenia."
+
+#: src/ui/server_trash.rs
+msgid "The server trash could not be checked: {error}"
+msgstr "Nie można sprawdzić kosza na serwerze: {error}"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} item."
+msgstr "Serwer nie przywrócił elementów: {count}."
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} items."
+msgstr "Serwer nie przywrócił elementów: {count}."

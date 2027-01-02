@@ -3279,3 +3279,19 @@ msgstr "Der lokale Synchronisationsordner fehlt oder ist nicht verfügbar."
 #: src/core/delete_guard.rs
 msgid "A previously populated synchronization folder is now empty."
 msgstr "Ein zuvor gefüllter Synchronisationsordner ist jetzt leer."
+
+#: src/ui/server_trash.rs
+msgid "The restore could not be confirmed."
+msgstr "Die Wiederherstellung konnte nicht bestätigt werden."
+
+#: src/ui/server_trash.rs
+msgid "The server trash could not be checked: {error}"
+msgstr "Der Papierkorb des Servers konnte nicht geprüft werden: {error}"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} item."
+msgstr "Der Server hat {count} Element nicht wiederhergestellt."
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} items."
+msgstr "Der Server hat {count} Elemente nicht wiederhergestellt."

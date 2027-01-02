@@ -3077,3 +3077,19 @@ msgstr "本地同步文件夹缺失或不可用。"
 #: src/core/delete_guard.rs
 msgid "A previously populated synchronization folder is now empty."
 msgstr "原本有内容的同步文件夹现在为空。"
+
+#: src/ui/server_trash.rs
+msgid "The restore could not be confirmed."
+msgstr "无法确认恢复结果。"
+
+#: src/ui/server_trash.rs
+msgid "The server trash could not be checked: {error}"
+msgstr "无法检查服务器回收站：{error}"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} item."
+msgstr "服务器未恢复 {count} 个项目。"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} items."
+msgstr "服务器未恢复 {count} 个项目。"

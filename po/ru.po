@@ -3288,3 +3288,19 @@ msgstr "Локальная папка синхронизации отсутст�
 #: src/core/delete_guard.rs
 msgid "A previously populated synchronization folder is now empty."
 msgstr "Папка синхронизации, в которой были файлы, теперь пуста."
+
+#: src/ui/server_trash.rs
+msgid "The restore could not be confirmed."
+msgstr "Не удалось подтвердить восстановление."
+
+#: src/ui/server_trash.rs
+msgid "The server trash could not be checked: {error}"
+msgstr "Не удалось проверить корзину сервера: {error}"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} item."
+msgstr "Сервер не восстановил объектов: {count}."
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} items."
+msgstr "Сервер не восстановил объектов: {count}."

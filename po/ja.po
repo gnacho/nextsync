@@ -3147,3 +3147,19 @@ msgstr "ローカルの同期フォルダーが存在しないか、利用でき
 #: src/core/delete_guard.rs
 msgid "A previously populated synchronization folder is now empty."
 msgstr "ファイルがあった同期フォルダーが空になっています。"
+
+#: src/ui/server_trash.rs
+msgid "The restore could not be confirmed."
+msgstr "復元されたことを確認できませんでした。"
+
+#: src/ui/server_trash.rs
+msgid "The server trash could not be checked: {error}"
+msgstr "サーバーのゴミ箱を確認できませんでした: {error}"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} item."
+msgstr "サーバーは {count} 個の項目を復元しませんでした。"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} items."
+msgstr "サーバーは {count} 個の項目を復元しませんでした。"

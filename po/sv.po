@@ -2995,3 +2995,19 @@ msgstr "Den lokala synkroniseringsmappen saknas eller är inte tillgänglig."
 #: src/core/delete_guard.rs
 msgid "A previously populated synchronization folder is now empty."
 msgstr "En synkroniseringsmapp som tidigare hade filer är nu tom."
+
+#: src/ui/server_trash.rs
+msgid "The restore could not be confirmed."
+msgstr "Återställningen kunde inte bekräftas."
+
+#: src/ui/server_trash.rs
+msgid "The server trash could not be checked: {error}"
+msgstr "Serverns papperskorg kunde inte kontrolleras: {error}"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} item."
+msgstr "Servern återställde inte {count} objekt."
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} items."
+msgstr "Servern återställde inte {count} objekt."
