@@ -111,6 +111,18 @@ struct WizardState {
     /// Whether the user accepted a download over the size threshold
     /// (issue #36); recorded on the persisted folders.
     size_confirmed: bool,
+    /// The password this wizard stored, until its account exists.
+    stored_credential: Option<StoredCredential>,
+    /// Whether the user left the wizard (issue #404).
+    closed: bool,
+}
+
+/// A password in the keyring that no account uses yet.
+#[derive(Debug)]
+struct StoredCredential {
+    account_id: String,
+    /// The app password, when the server issued it for this sign-in.
+    issued: Option<LoginFlowResult>,
 }
 
 /// What the polling timer should do at a given tick.
@@ -320,9 +332,6 @@ struct SetupContext {
 /// main window (issue #97), instead of a separate window.
 pub struct SetupWindow {
     toolbar: libadwaita::ToolbarView,
-    /// Kept so tests can drive the wizard pages; production only reads
-    /// `toolbar` (the pages hold their own clones of the context).
-    #[cfg_attr(not(test), allow(dead_code))]
     context: SetupContext,
 }
 
@@ -377,6 +386,20 @@ impl SetupWindow {
     /// The wizard content, to embed in the main window's stack.
     pub fn widget(&self) -> &libadwaita::ToolbarView {
         &self.toolbar
+    }
+
+    /// The wizard is gone: stop waiting for the browser, and forget the
+    /// password of an account that was never created (issue #404).
+    pub fn close(&self) {
+        cancel_browser_flow(&self.context);
+        let stored = {
+            let mut state = self.context.state.borrow_mut();
+            state.closed = true;
+            state.stored_credential.take()
+        };
+        if let Some(stored) = stored {
+            discard_credential(&self.context, stored);
+        }
     }
 
     /// Present the wizard content (legacy helper kept for tests).
@@ -734,11 +757,15 @@ fn manual_login(ctx: &SetupContext) {
             Ok(result) => result,
             Err(_) => Err(ApiError::Transport),
         };
+        if ctx.state.borrow().closed {
+            return;
+        }
         match validation {
             Ok(_display_name) => {
                 ctx.state.borrow_mut().username = username.clone();
                 ctx.state.borrow_mut().authentication_type = "manual".to_string();
                 let account_id = account_id(&server, &username);
+                let id_for_store = account_id.clone();
                 // Issue #267: reject a duplicate (server, username) before
                 // touching the keyring, so a rejected add cannot overwrite
                 // the password of the account that already exists.
@@ -751,7 +778,7 @@ fn manual_login(ctx: &SetupContext) {
                 }
                 let password_for_store = password.clone();
                 let store = gio::spawn_blocking(move || {
-                    CredentialsStore::set(&account_id, &password_for_store)
+                    CredentialsStore::set(&id_for_store, &password_for_store)
                         .map_err(|error| format!("{error}"))
                 });
                 let ctx_for_store = ctx.clone();
@@ -762,8 +789,13 @@ fn manual_login(ctx: &SetupContext) {
                     };
                     match stored {
                         Ok(()) => {
-                            ctx_for_store.widgets.auth_error.set_text("");
-                            ctx_for_store.widgets.password_entry.set_text("");
+                            let stored = StoredCredential {
+                                account_id,
+                                issued: None,
+                            };
+                            if !credential_stored(&ctx_for_store, stored) {
+                                return;
+                            }
                             if ctx_for_store.state.borrow().provider == Provider::OpenCloud {
                                 start_space_discovery(
                                     &ctx_for_store,
@@ -772,7 +804,6 @@ fn manual_login(ctx: &SetupContext) {
                                     &password,
                                 );
                             }
-                            ctx_for_store.stack.set_visible_child_name("folders");
                         }
                         Err(message) => {
                             ctx_for_store.widgets.manual_button.set_sensitive(true);
@@ -802,6 +833,47 @@ fn sign_in_error_text(error: &ApiError) -> String {
         ApiError::Transport => t("Network error.").to_string(),
         ApiError::Certificate => t(CERTIFICATE_MESSAGE).to_string(),
         _ => error.to_string(),
+    }
+}
+
+/// The password is in the keyring: move on to the folders. Returns `false`
+/// when the user left in the meantime, and then the password goes too.
+fn credential_stored(ctx: &SetupContext, stored: StoredCredential) -> bool {
+    if ctx.state.borrow().closed {
+        discard_credential(ctx, stored);
+        return false;
+    }
+    let account_id = stored.account_id.clone();
+    let previous = ctx.state.borrow_mut().stored_credential.replace(stored);
+    // Signed in again as somebody else: nobody wants the first one.
+    if let Some(previous) = previous.filter(|previous| previous.account_id != account_id) {
+        discard_credential(ctx, previous);
+    }
+    ctx.widgets.auth_error.set_text("");
+    ctx.widgets.password_entry.set_text("");
+    ctx.widgets.manual_button.set_sensitive(true);
+    ctx.stack.set_visible_child_name("folders");
+    true
+}
+
+/// Forget a password this wizard stored, unless an account uses it or the
+/// configuration cannot tell.
+fn discard_credential(ctx: &SetupContext, stored: StoredCredential) {
+    let StoredCredential { account_id, issued } = stored;
+    let unused = ctx
+        .config_store
+        .load()
+        .is_ok_and(|config| config.accounts.iter().all(|item| item.id != account_id));
+    if !unused {
+        return;
+    }
+    gio::spawn_blocking(move || {
+        if let Err(error) = CredentialsStore::delete(&account_id) {
+            eprintln!("Setup: could not delete the unused password: {error}");
+        }
+    });
+    if let Some(issued) = issued {
+        revoke_unused_password(issued);
     }
 }
 
@@ -962,9 +1034,10 @@ fn browser_flow_succeeded(ctx: &SetupContext, result: LoginFlowResult) {
         revoke_unused_password(result);
         return;
     }
-    let app_password = result.app_password;
+    let app_password = result.app_password.clone();
+    let id_for_store = account_id.clone();
     let store = gio::spawn_blocking(move || {
-        CredentialsStore::set(&account_id, &app_password).map_err(|error| error.to_string())
+        CredentialsStore::set(&id_for_store, &app_password).map_err(|error| error.to_string())
     });
 
     let ctx = ctx.clone();
@@ -974,9 +1047,8 @@ fn browser_flow_succeeded(ctx: &SetupContext, result: LoginFlowResult) {
             .unwrap_or_else(|_| Err("the keyring call panicked".to_string()));
         match stored {
             Ok(()) => {
-                ctx.widgets.auth_error.set_text("");
-                ctx.widgets.password_entry.set_text("");
-                ctx.stack.set_visible_child_name("folders");
+                let issued = Some(result);
+                credential_stored(&ctx, StoredCredential { account_id, issued });
             }
             Err(message) => {
                 ctx.widgets.auth_error.set_text(
@@ -1357,8 +1429,9 @@ fn start_syncing(ctx: &SetupContext) {
     glib::spawn_future_local(async move {
         let checks = probe.await.unwrap_or_else(|_| vec![None]);
         ctx.widgets.finish_button.set_sensitive(true);
-        // The user went back a page while the server answered.
-        if ctx.stack.visible_child_name().as_deref() != Some("folders") {
+        // The user left, or went back a page, while the server answered.
+        if ctx.state.borrow().closed || ctx.stack.visible_child_name().as_deref() != Some("folders")
+        {
             return;
         }
         // The page stays usable: what was checked may no longer be the list.
@@ -1510,6 +1583,7 @@ fn finish_setup(ctx: &SetupContext) {
     };
     match ctx.config_store.add_account(&account) {
         Ok(account_id) => {
+            ctx.state.borrow_mut().stored_credential = None;
             if let Err(error) = persist_config(&ctx.config_store, |config| {
                 config.network.trust_invalid_certificates = trust_invalid;
             }) {
@@ -3229,6 +3303,128 @@ mod tests {
                 sign_in_error(&server, false),
                 "The server rejected the account credentials."
             );
+            reset_locale();
+        });
+    }
+
+    /// A sign-in as `user` whose password is already stored.
+    fn stored(ctx: &SetupContext, user: &str, browser: bool) -> StoredCredential {
+        let server = ctx.state.borrow().server.clone();
+        let account_id = account_id(&server, user);
+        seed_cache_for_tests(&account_id, "fresh");
+        StoredCredential {
+            account_id,
+            issued: browser.then(|| LoginFlowResult {
+                server,
+                login_name: user.to_string(),
+                app_password: "fresh".to_string(),
+            }),
+        }
+    }
+
+    #[test]
+    fn leaving_the_wizard_forgets_the_password_it_stored() {
+        use crate::nextcloud::credentials::cached_for_tests;
+        use crate::ui::test_helpers::{http_server, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, requests) = http_server(|_| (200, String::new()));
+            let (parent, window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            let ctx = &window.context;
+            let id = |user: &str| account_id(&server, user);
+            let gone = |user: &str| {
+                pump_until(|| cached_for_tests(&id(user)).is_none());
+                cached_for_tests(&id(user)).is_none()
+            };
+
+            // Signing in again as somebody else drops the first password.
+            assert!(credential_stored(ctx, stored(ctx, "bob", false)));
+            assert!(credential_stored(ctx, stored(ctx, "alice", true)));
+            assert!(gone("bob"));
+            assert!(cached_for_tests(&id("alice")).is_some());
+
+            window.close();
+            assert!(gone("alice"));
+            let revoked = requests.recv_timeout(std::time::Duration::from_secs(20));
+            assert!(revoked
+                .unwrap()
+                .starts_with("DELETE /ocs/v2.php/core/apppassword"));
+
+            // The keyring answers after the user left.
+            assert!(!credential_stored(ctx, stored(ctx, "carol", false)));
+            assert!(gone("carol"));
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn closing_after_a_finished_setup_keeps_the_password() {
+        use crate::nextcloud::credentials::cached_for_tests;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let server = "https://finished.example.com";
+            let (parent, window, _dir) = wizard_with_folders(Provider::Nextcloud, server, &[]);
+            let ctx = &window.context;
+            assert!(credential_stored(ctx, stored(ctx, "alice", false)));
+            finish_button(&window).emit_clicked();
+            assert_eq!(ctx.config_store.load().unwrap().accounts.len(), 1);
+            assert!(ctx.state.borrow().stored_credential.is_none());
+            window.close();
+            // Not even when told to: an account uses it.
+            discard_credential(ctx, stored(ctx, "alice", false));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(cached_for_tests(&account_id(server, "alice")).is_some());
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn going_back_from_the_folders_page_can_sign_in_again() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let server = "https://back.example.com";
+            let (parent, window, _dir) = wizard_with_folders(Provider::Nextcloud, server, &[]);
+            let ctx = &window.context;
+            ctx.widgets.manual_button.set_sensitive(false);
+            assert!(credential_stored(ctx, stored(ctx, "alice", false)));
+            let page = ctx.stack.visible_child().unwrap();
+            find_button(&page, "Back").unwrap().emit_clicked();
+            assert_eq!(
+                ctx.stack.visible_child_name().as_deref(),
+                Some("authentication")
+            );
+            assert!(ctx.widgets.manual_button.is_sensitive());
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn a_remote_check_answered_after_leaving_asks_nothing() {
+        use crate::ui::test_helpers::{http_server, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let (server, _requests) = http_server(move |_| {
+                let _ = held.recv();
+                (503, String::new())
+            });
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Docs")]);
+            let button = finish_button(&window);
+            button.emit_clicked();
+            window.close();
+            drop(release);
+            pump_until(|| button.is_sensitive());
+            assert!(button.is_sensitive());
+            assert!(parent.visible_dialog().is_none());
+            assert!(window
+                .context
+                .config_store
+                .load()
+                .unwrap()
+                .accounts
+                .is_empty());
+            parent.destroy();
             reset_locale();
         });
     }
