@@ -1810,10 +1810,6 @@ msgid "Could not save credentials."
 msgstr "Det gick inte att spara inloggningsuppgifterna."
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "Det gick inte att uppdatera kontot."
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Inloggad."
 
@@ -1982,10 +1978,6 @@ msgstr "Meddelanden"
 #: src/core/notifications.rs
 msgid "The server rejected the account credentials."
 msgstr "Servern avvisade kontots inloggningsuppgifter."
-
-#: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "Lösenordsnyckelringen är låst."
 
 #: src/core/notifications.rs
 msgid "A synchronization failed."
@@ -2767,3 +2759,31 @@ msgstr "Vissa borttagningar tillämpas inte så länge de här namnen finns:"
 #: src/nextcloud/native_runner.rs
 msgid "could not be listed:"
 msgstr "kunde inte listas:"
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "Lösenordsnyckelringen är låst. Lås upp den för att synkronisera."
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "Ingen nyckelringstjänst. Installera eller starta en för att synkronisera."
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "Lösenordsnyckelringen är inte tillgänglig"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "Lösenordsnyckelringen går inte att nå"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "Synkroniseringen blockerad: lösenordsnyckelringen är inte tillgänglig"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "Lägg till ett annat användarnamn som ett nytt konto."
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "Det här användarnamnet tillhör nu någon annan. Inget sparades. Ta bort kontot och lägg till det igen."

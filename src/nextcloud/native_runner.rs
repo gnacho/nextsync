@@ -21,11 +21,10 @@ use std::sync::Arc;
 /// Whether a progress action writes (or removes) a local file, so the engine's
 /// own feedback must be ignored by the scheduler (issue #374). Uploads only
 /// read the local file and `checking` only walks the tree, so neither counts.
+/// Nor does `move`, a rename on the server of a file that already has the new
+/// name here (issue #421): an edit saved there is the user's.
 fn writes_locally(action: &str) -> bool {
-    matches!(
-        action,
-        "download" | "delete" | "mkdir" | "conflict" | "move"
-    )
+    matches!(action, "download" | "delete" | "mkdir" | "conflict")
 }
 
 /// Counts the deletions the run applied locally. A failed run returns no
@@ -189,7 +188,7 @@ impl NativeEngineRunner {
 impl SyncRunner for NativeEngineRunner {
     fn start(
         &mut self,
-        _reasons: &[crate::core::triggers::Trigger],
+        reasons: &[crate::core::triggers::Trigger],
         on_finished: Box<dyn FnOnce(SyncResult) + 'static>,
     ) {
         // Two pairs on one local folder would copy the files of each remote
@@ -237,6 +236,10 @@ impl SyncRunner for NativeEngineRunner {
                 return;
             }
             CredentialLookup::Locked => {
+                source.request_unlock(
+                    &self.account,
+                    reasons.contains(&crate::core::triggers::Trigger::Manual),
+                );
                 glib::spawn_future_local(async move {
                     on_finished(SyncResult {
                         outcome: SyncOutcome::KeyringLocked,
@@ -249,7 +252,7 @@ impl SyncRunner for NativeEngineRunner {
             CredentialLookup::Unavailable => {
                 glib::spawn_future_local(async move {
                     on_finished(SyncResult {
-                        outcome: SyncOutcome::Failed,
+                        outcome: SyncOutcome::KeyringUnavailable,
                         deleted_local: 0,
                         error: None,
                     })
@@ -268,6 +271,7 @@ impl SyncRunner for NativeEngineRunner {
             deleted_local: std::sync::Arc::clone(&deleted_local),
         };
         let cancel = self.cancel.clone();
+        let account_id = self.account.id.clone();
         let another_sync_needed = Rc::clone(&self.another_sync_needed);
         another_sync_needed.set(false);
         glib::spawn_future_local(async move {
@@ -318,6 +322,9 @@ impl SyncRunner for NativeEngineRunner {
                     (SyncOutcome::Failed, Some(format!("{e:?}")))
                 }
             };
+            if outcome == SyncOutcome::AuthFailed {
+                source.invalidate(&account_id);
+            }
             on_finished(SyncResult {
                 outcome,
                 deleted_local: deleted_local.load(std::sync::atomic::Ordering::Relaxed),
@@ -419,6 +426,7 @@ mod webdav;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::triggers::Trigger;
     use crate::storage::config::{AccountConfig, FolderConfig, NetworkConfig};
     use native_engine::Engine;
 
@@ -524,13 +532,17 @@ mod tests {
 
     /// One run of the runner: how it ended and whether it asks for one more.
     fn run_once(runner: &mut NativeEngineRunner) -> (SyncOutcome, bool) {
+        run_for(runner, &[])
+    }
+
+    fn run_for(runner: &mut NativeEngineRunner, reasons: &[Trigger]) -> (SyncOutcome, bool) {
         let context = glib::MainContext::new();
         let outcome = context
             .with_thread_default(|| {
                 let done = Rc::new(std::cell::RefCell::new(None));
                 let slot = Rc::clone(&done);
                 runner.start(
-                    &[],
+                    reasons,
                     Box::new(move |result| *slot.borrow_mut() = Some(result.outcome)),
                 );
                 while done.borrow().is_none() {
@@ -741,10 +753,12 @@ mod tests {
         sink.event(Progress::new("download", "docs/report.txt"));
         sink.event(Progress::new("delete", "docs/old.txt"));
         sink.event(Progress::new("upload", "docs/new.txt"));
+        sink.event(Progress::new("move", "docs/renamed.txt"));
         sink.event(Progress::new("checking", "docs/whatever.txt"));
         assert!(writes.contains(std::path::Path::new("/home/u/Fotos/docs/report.txt")));
         assert!(writes.contains(std::path::Path::new("/home/u/Fotos/docs/old.txt")));
         assert!(!writes.contains(std::path::Path::new("/home/u/Fotos/docs/new.txt")));
+        assert!(!writes.contains(std::path::Path::new("/home/u/Fotos/docs/renamed.txt")));
         assert!(!writes.contains(std::path::Path::new("/home/u/Fotos/docs/whatever.txt")));
     }
 
@@ -823,6 +837,118 @@ mod tests {
         fn lookup(&self, _account: &AccountConfig) -> CredentialLookup {
             self.0.clone()
         }
+    }
+
+    /// A keyring that answers the same every time and counts what is asked.
+    struct CountingCredentials {
+        answer: CredentialLookup,
+        unlocks: std::sync::atomic::AtomicUsize,
+        forgotten: std::sync::Mutex<Vec<String>>,
+        manual: std::sync::Mutex<Vec<bool>>,
+    }
+
+    impl CredentialSource for CountingCredentials {
+        fn lookup(&self, _: &AccountConfig) -> CredentialLookup {
+            self.answer.clone()
+        }
+        fn request_unlock(&self, _: &AccountConfig, manual: bool) {
+            self.manual.lock().unwrap().push(manual);
+            self.unlocks
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn invalidate(&self, account_id: &str) {
+            self.forgotten.lock().unwrap().push(account_id.to_string());
+        }
+    }
+
+    fn counted_run(
+        url: &str,
+        root: &std::path::Path,
+        answer: CredentialLookup,
+    ) -> (SyncOutcome, usize, Vec<String>) {
+        let source = Arc::new(CountingCredentials {
+            answer,
+            unlocks: Default::default(),
+            forgotten: Default::default(),
+            manual: Default::default(),
+        });
+        let mut account = account(crate::nextcloud::provider::Provider::Nextcloud, url);
+        account.custom_proxy = None;
+        account.sync.max_sync_retries = 0;
+        let (tx, _rx) = async_channel::bounded(4);
+        let mut runner = NativeEngineRunner::new(
+            account,
+            folder(root.to_str().unwrap()),
+            NetworkConfig::default(),
+            tx,
+        )
+        .with_credentials(source.clone());
+        runner.config_store = None;
+        let (outcome, _) = run_once(&mut runner);
+        let unlocks = source.unlocks.load(std::sync::atomic::Ordering::SeqCst);
+        let forgotten = source.forgotten.lock().unwrap().clone();
+        (outcome, unlocks, forgotten)
+    }
+
+    /// Issue #397: each keyring trouble ends the run in its own way, and only
+    /// a locked one asks for an unlock.
+    #[test]
+    fn keyring_troubles_end_the_run_apart() {
+        let root = tempfile::tempdir().unwrap();
+        for (answer, expected, unlocks) in [
+            (CredentialLookup::Locked, SyncOutcome::KeyringLocked, 1),
+            (
+                CredentialLookup::Unavailable,
+                SyncOutcome::KeyringUnavailable,
+                0,
+            ),
+            (CredentialLookup::Missing, SyncOutcome::NoCredentials, 0),
+        ] {
+            let run = counted_run("http://127.0.0.1:1", root.path(), answer);
+            assert_eq!((run.0, run.1), (expected, unlocks));
+            assert!(run.2.is_empty());
+        }
+    }
+
+    /// Issue #397: the keyring source is told whether the user asked for the
+    /// run, which is what allows another unlock prompt.
+    #[test]
+    fn a_manual_run_says_so_to_the_keyring() {
+        let root = tempfile::tempdir().unwrap();
+        let source = Arc::new(CountingCredentials {
+            answer: CredentialLookup::Locked,
+            unlocks: Default::default(),
+            forgotten: Default::default(),
+            manual: Default::default(),
+        });
+        let (tx, _rx) = async_channel::bounded(4);
+        let mut runner = NativeEngineRunner::new(
+            account(
+                crate::nextcloud::provider::Provider::Nextcloud,
+                "http://127.0.0.1:1",
+            ),
+            folder(root.path().to_str().unwrap()),
+            NetworkConfig::default(),
+            tx,
+        )
+        .with_credentials(source.clone());
+        runner.config_store = None;
+        run_for(&mut runner, &[Trigger::Retry]);
+        run_for(&mut runner, &[Trigger::Manual]);
+        assert_eq!(*source.manual.lock().unwrap(), [false, true]);
+    }
+
+    /// Issue #396: a rejected password is read again from the keyring.
+    #[test]
+    fn a_rejected_password_is_forgotten() {
+        let server = super::webdav::Server::start();
+        server.mkdir("Docs");
+        server.fail("PROPFIND", "Docs", 401, usize::MAX);
+        let root = tempfile::tempdir().unwrap();
+        let answer = CredentialLookup::Found("old".into());
+        let (outcome, _, forgotten) = counted_run(&server.url, root.path(), answer);
+        assert_eq!(outcome, SyncOutcome::AuthFailed);
+        assert_eq!(forgotten, ["acc-test"]);
     }
 
     /// One pass of the pair, as the scheduler starts it.

@@ -1979,10 +1979,6 @@ msgid "Could not save credentials."
 msgstr "Não foi possível salvar as credenciais."
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "Não foi possível atualizar a conta."
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Login realizado."
 
@@ -2151,10 +2147,6 @@ msgstr "Notificações"
 #: src/core/notifications.rs
 msgid "The server rejected the account credentials."
 msgstr "O servidor rejeitou as credenciais da conta."
-
-#: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "O chaveiro de senhas está bloqueado."
 
 #: src/core/notifications.rs
 msgid "A synchronization failed."
@@ -2938,3 +2930,31 @@ msgstr "Algumas exclusões não são aplicadas enquanto esses nomes existirem:"
 #: src/nextcloud/native_runner.rs
 msgid "could not be listed:"
 msgstr "não foi possível listar:"
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "O chaveiro de senhas está bloqueado. Desbloqueie-o para sincronizar."
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "Nenhum serviço de chaveiro. Instale ou inicie um para sincronizar."
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "Chaveiro de senhas indisponível"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "O chaveiro de senhas não está disponível"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "Sincronização bloqueada: o chaveiro de senhas não está disponível"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "Para usar outro nome de usuário, adicione-o como uma nova conta."
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "Este nome de usuário agora pertence a outra pessoa. Nada foi salvo. Remova a conta e adicione-a novamente."

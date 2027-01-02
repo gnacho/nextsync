@@ -40,7 +40,7 @@ impl SyncProgress {
     pub fn is_operation(&self) -> bool {
         matches!(
             self.action.as_str(),
-            "download" | "upload" | "delete" | "conflict" | "checking" | "processing"
+            "download" | "upload" | "delete" | "move" | "conflict" | "checking" | "processing"
         )
     }
 

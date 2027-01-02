@@ -736,12 +736,7 @@ fn manual_login(ctx: &SetupContext) {
                 // Issue #267: reject a duplicate (server, username) before
                 // touching the keyring, so a rejected add cannot overwrite
                 // the password of the account that already exists.
-                let duplicate = ctx
-                    .config_store
-                    .load()
-                    .map(|config| config.accounts.iter().any(|item| item.id == account_id))
-                    .unwrap_or(false);
-                if duplicate {
+                if account_exists(&ctx.config_store, &account_id) {
                     ctx.widgets.manual_button.set_sensitive(true);
                     ctx.widgets.auth_error.set_text(t(
                         "An account with the same server and username already exists.",
@@ -882,11 +877,17 @@ fn browser_poll_tick(ctx: &SetupContext, generation: u64) -> ControlFlow {
     let poll = gio::spawn_blocking(move || LoginFlowV2::new().poll(&start));
     let ctx = ctx.clone();
     glib::spawn_future_local(async move {
-        ctx.browser.borrow_mut().poll_in_flight = false;
+        let outcome = poll.await;
+        // Checked after the answer: the flow may be cancelled while it is on
+        // its way, and then nobody wants the password it brings.
         if ctx.browser.borrow().generation != generation {
+            if let Ok(Ok(PollOutcome::Authorized(result))) = outcome {
+                revoke_unused_password(result);
+            }
             return;
         }
-        match poll.await {
+        ctx.browser.borrow_mut().poll_in_flight = false;
+        match outcome {
             Ok(Ok(PollOutcome::Pending)) => {}
             Ok(Ok(PollOutcome::Authorized(result))) => browser_flow_succeeded(&ctx, result),
             // The Python ignores transport failures during polling (a flaky
@@ -897,6 +898,28 @@ fn browser_poll_tick(ctx: &SetupContext, generation: u64) -> ControlFlow {
         }
     });
     ControlFlow::Continue
+}
+
+/// Whether the account is already configured.
+fn account_exists(store: &ConfigStore, account_id: &str) -> bool {
+    store
+        .load()
+        .map(|config| config.accounts.iter().any(|item| item.id == account_id))
+        .unwrap_or(false)
+}
+
+/// Best effort: take back an app password the server issued and the app is not
+/// going to store.
+fn revoke_unused_password(result: LoginFlowResult) {
+    gio::spawn_blocking(move || {
+        if let Err(error) = NextcloudApi::new().revoke_app_password(
+            &result.server,
+            &result.login_name,
+            &result.app_password,
+        ) {
+            eprintln!("Setup: could not revoke the unused app password: {error}");
+        }
+    });
 }
 
 /// The user authorized the app: adopt the credentials and store the secret.
@@ -921,6 +944,14 @@ fn browser_flow_succeeded(ctx: &SetupContext, result: LoginFlowResult) {
         .set_text(t("Saving account securely…"));
 
     let account_id = account_id(&server, &result.login_name);
+    // Issue #396: as in the manual path, before the keyring is touched.
+    if account_exists(&ctx.config_store, &account_id) {
+        ctx.widgets.auth_error.set_text(t(
+            "An account with the same server and username already exists.",
+        ));
+        revoke_unused_password(result);
+        return;
+    }
     let app_password = result.app_password;
     let store = gio::spawn_blocking(move || {
         CredentialsStore::set(&account_id, &app_password).map_err(|error| error.to_string())
@@ -2502,5 +2533,159 @@ mod tests {
         assert!(resolved.is_none());
         let resolved = wizard_remote_picker_password("https://x.example.net", "").unwrap();
         assert!(resolved.is_none());
+    }
+
+    // ---- issue #396: app passwords nobody is going to store ------------------
+
+    /// A local server that reports each request line. The login poll is held
+    /// until `answer` is sent.
+    fn login_server() -> (
+        String,
+        std::sync::mpsc::Receiver<String>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (lines, received) = std::sync::mpsc::channel();
+        let (answer, held) = std::sync::mpsc::channel::<()>();
+        let server = url.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8_lossy(&request).into_owned();
+                let line = request.lines().next().unwrap_or_default().to_string();
+                let length: usize = request
+                    .lines()
+                    .find_map(|header| {
+                        let header = header.to_ascii_lowercase();
+                        header.strip_prefix("content-length:")?.trim().parse().ok()
+                    })
+                    .unwrap_or(0);
+                let _ = stream.read_exact(&mut vec![0; length]);
+                let body = if line.starts_with("POST") {
+                    let _ = held.recv();
+                    format!(r#"{{"server":"{server}","loginName":"alice","appPassword":"fresh"}}"#)
+                } else {
+                    String::new()
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = lines.send(line);
+            }
+        });
+        (url, received, answer)
+    }
+
+    fn in_main_loop(run: impl FnOnce(&glib::MainContext, &SetupContext, ConfigStore)) {
+        set_locale(Locale::English);
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let parent = gtk4::Window::new();
+                let dir = tempdir().unwrap();
+                let store = ConfigStore::with_path(dir.path().join("settings.json"));
+                let window = SetupWindow::new(
+                    parent.upcast_ref::<gtk4::Widget>(),
+                    store.clone(),
+                    SetupCallbacks::default(),
+                    None,
+                );
+                run(&context, &window.context, store);
+            })
+            .unwrap();
+        reset_locale();
+    }
+
+    /// Iterate the main loop until the server reports a request.
+    fn next_request(
+        context: &glib::MainContext,
+        requests: &std::sync::mpsc::Receiver<String>,
+    ) -> String {
+        for _ in 0..500 {
+            context.iteration(false);
+            if let Ok(line) = requests.try_recv() {
+                return line;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no request arrived");
+    }
+
+    #[test]
+    fn browser_sign_in_of_an_existing_account_stores_nothing_and_revokes() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            in_main_loop(|context, ctx, store| {
+                let (server, requests, _answer) = login_server();
+                let folder = WizardFolder {
+                    local_root: "/tmp/nsync-duplicate".to_string(),
+                    remote_path: "/Docs".to_string(),
+                    space_id: None,
+                };
+                let account = build_account(
+                    Provider::Nextcloud,
+                    &server,
+                    "alice",
+                    "browser",
+                    &[folder],
+                    false,
+                )
+                .unwrap();
+                store.add_account(&account).unwrap();
+
+                browser_flow_succeeded(
+                    ctx,
+                    LoginFlowResult {
+                        server,
+                        login_name: "alice".to_string(),
+                        app_password: "fresh".to_string(),
+                    },
+                );
+                assert_eq!(
+                    ctx.widgets.auth_error.text(),
+                    "An account with the same server and username already exists."
+                );
+                assert!(next_request(context, &requests)
+                    .starts_with("DELETE /ocs/v2.php/core/apppassword"));
+            });
+        });
+    }
+
+    #[test]
+    fn a_browser_sign_in_cancelled_during_a_poll_is_discarded_and_revoked() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            in_main_loop(|context, ctx, _store| {
+                let (server, requests, answer) = login_server();
+                let generation = {
+                    let mut browser = ctx.browser.borrow_mut();
+                    browser.start = Some(LoginFlowStart {
+                        poll_endpoint: format!("{server}/poll"),
+                        poll_token: "token".to_string(),
+                        login_url: format!("{server}/login"),
+                    });
+                    browser.generation
+                };
+                let _ = browser_poll_tick(ctx, generation);
+                for _ in 0..20 {
+                    context.iteration(false);
+                }
+                assert!(ctx.browser.borrow().poll_in_flight, "one poll at a time");
+
+                cancel_browser_flow(ctx);
+                answer.send(()).unwrap();
+                assert!(next_request(context, &requests).starts_with("POST /poll"));
+                assert!(next_request(context, &requests)
+                    .starts_with("DELETE /ocs/v2.php/core/apppassword"));
+                assert!(ctx.state.borrow().username.is_empty());
+            });
+        });
     }
 }
