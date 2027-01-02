@@ -896,3 +896,22 @@ fn an_unauthorized_tus_patch_is_a_rejection() {
         "{result:?}"
     );
 }
+
+/// #391: reva reads a negative date as a number without sign and fails.
+#[test]
+fn tus_sends_no_date_the_server_cannot_store() {
+    for date in [-5, 86_400] {
+        let server = OpenCloudServer::start();
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path().join("old.txt");
+        std::fs::write(&local, b"old").unwrap();
+        set_mtime(&local, date);
+        for uploaded in [1, 0] {
+            let summary = sync(&server, temp.path());
+            assert_eq!((summary.errors, summary.uploaded), (0, uploaded));
+            assert_eq!(summary.downloaded, 0);
+        }
+        // What the fake server stores when none came.
+        assert_eq!(server.mtime("old.txt"), Some(0));
+    }
+}

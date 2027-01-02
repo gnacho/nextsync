@@ -72,7 +72,7 @@ impl Action {
     }
 }
 
-const MTIME_TOLERANCE: i64 = 2;
+const MTIME_TOLERANCE: u64 = 2;
 
 /// True when some ancestor of `key` exists locally as a file. The remote side
 /// then describes a subtree that the local side holds as one file, which is a
@@ -602,7 +602,7 @@ fn resolve_conflict(
 
 pub(crate) fn same_mtime(local: i64, remote: Option<i64>) -> bool {
     match remote {
-        Some(r) => (local - r).abs() <= MTIME_TOLERANCE,
+        Some(r) => local.abs_diff(r) <= MTIME_TOLERANCE,
         None => false,
     }
 }

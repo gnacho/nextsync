@@ -18,6 +18,7 @@ struct Node {
     content: Option<Vec<u8>>,
     etag: u64,
     id: u64,
+    modified: String,
 }
 
 struct Failure {
@@ -71,6 +72,11 @@ struct State {
     etags_stay_below: bool,
     /// The `Destination` of every file moved, as it was sent.
     destinations: Vec<String>,
+    /// The `X-OC-Mtime` of every file that was stored.
+    dates: Vec<Option<String>>,
+    /// Bytes left for new files, and whether a chunk counts too.
+    space: Option<usize>,
+    chunks_take_space: bool,
 }
 
 /// How the body of a GET leaves the server.
@@ -102,9 +108,38 @@ impl State {
         self.clock += 1;
         let id = self.nodes.get(path).map_or(self.clock, |node| node.id);
         let etag = 0;
-        self.nodes
-            .insert(path.to_string(), Node { content, etag, id });
+        let modified = MODIFIED.to_string();
+        self.nodes.insert(
+            path.to_string(),
+            Node {
+                content,
+                etag,
+                id,
+                modified,
+            },
+        );
         self.touch(path);
+    }
+
+    /// Store an uploaded file. Nextcloud looks at the date last: with one of
+    /// the first day of 1970 or before, the answer is an error although the
+    /// file is already in place (`File.php`, `MtimeSanitizer.php`).
+    fn store(&mut self, path: &str, body: Vec<u8>, headers: &BTreeMap<String, String>) -> u16 {
+        let date = headers.get("x-oc-mtime").cloned();
+        let refused = date
+            .as_ref()
+            .is_some_and(|date| date.parse::<i64>().unwrap() <= 24 * 60 * 60);
+        self.dates.push(date);
+        self.put(path, Some(body));
+        if refused {
+            500
+        } else {
+            201
+        }
+    }
+
+    fn is_full(&self, size: usize) -> bool {
+        self.space.is_some_and(|space| size > space)
     }
 
     fn is_folder(&self, path: &str) -> bool {
@@ -179,6 +214,25 @@ impl Server {
     /// Where files were asked to be moved to, still encoded.
     pub fn destinations(&self) -> Vec<String> {
         self.state.lock().unwrap().destinations.clone()
+    }
+
+    /// The dates that came with the files stored so far.
+    pub fn dates(&self) -> Vec<Option<String>> {
+        self.state.lock().unwrap().dates.clone()
+    }
+
+    /// List `path` with this `getlastmodified`.
+    pub fn set_modified(&self, path: &str, date: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.nodes.get_mut(path).unwrap().modified = date.to_string();
+    }
+
+    /// Answer 507 to any file larger than `space`, and to the chunks of one
+    /// if `chunks` is set. Otherwise only the final `MOVE` finds out.
+    pub fn set_space(&self, space: Option<usize>, chunks: bool) {
+        let mut state = self.state.lock().unwrap();
+        state.space = space;
+        state.chunks_take_space = chunks;
     }
 
     pub fn set_user(&self, user: &str) {
@@ -525,9 +579,9 @@ fn respond(
                 };
                 xml.push_str(&format!(
                     "<d:response><d:href>/remote.php/dav/files/{user}/{name}{slash}</d:href><d:propstat><d:prop>\
-                     <d:getetag>\"e{}\"</d:getetag><d:getlastmodified>{MODIFIED}</d:getlastmodified>\
+                     <d:getetag>\"e{}\"</d:getetag><d:getlastmodified>{}</d:getlastmodified>\
                      <oc:fileid>{}</oc:fileid>{kind}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
-                    node.etag, node.id
+                    node.etag, node.modified, node.id
                 ));
             }
             xml.push_str("</d:multistatus>");
@@ -569,8 +623,10 @@ fn respond(
             if !state.is_folder(&parent(path)) {
                 return (409, Vec::new());
             }
-            state.put(path, Some(body));
-            (201, Vec::new())
+            if state.is_full(body.len()) {
+                return (507, Vec::new());
+            }
+            (state.store(path, body, headers), Vec::new())
         }
         "MKCOL" => {
             if state.nodes.contains_key(path) {
@@ -631,6 +687,9 @@ fn respond_upload(
     match method {
         "MKCOL" => (201, Vec::new()),
         "PUT" => {
+            if state.chunks_take_space && state.is_full(body.len()) {
+                return (507, Vec::new());
+            }
             state.chunks.insert(upload.to_string(), body);
             (201, Vec::new())
         }
@@ -641,6 +700,9 @@ fn respond_upload(
                 return (404, Vec::new());
             };
             let transfer = format!("{}/", parent(upload));
+            if state.is_full(headers["oc-total-length"].parse().unwrap()) {
+                return (507, Vec::new());
+            }
             let mut content = Vec::new();
             state.chunks.retain(|name, chunk| {
                 let mine = name.starts_with(&transfer);
@@ -649,8 +711,7 @@ fn respond_upload(
                 }
                 !mine
             });
-            state.put(target, Some(content));
-            (201, Vec::new())
+            (state.store(target, content, headers), Vec::new())
         }
         _ => (404, Vec::new()),
     }
