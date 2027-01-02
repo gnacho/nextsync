@@ -22,7 +22,7 @@ use nextsync::storage::config::{
     folder_fingerprint, AccountConfig, DeleteGuardConfig, FolderConfig, SyncConfig,
 };
 use nextsync::ui::folder_status::local_tree_size;
-use notify::event::{DataChange, ModifyKind};
+use notify::event::{DataChange, ModifyKind, RenameMode};
 use notify::{Event, EventKind};
 
 const COPY: &str = "x (Nextcloud conflicted copy 2026-08-11).txt";
@@ -398,4 +398,22 @@ fn pending_changes_follow_the_filters_of_the_account() {
     let (changes, had_baseline) = pending_for_folder(&account, &folder);
     assert!(had_baseline);
     assert!(changes.is_empty(), "{changes:?}");
+}
+
+/// Only files are left out for being called like an unfinished download, so a
+/// folder that gets that name still starts a sync.
+#[test]
+fn the_watcher_tells_folders_from_files() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    std::fs::create_dir(root.join("folder.part")).unwrap();
+    write(root, "file.part");
+    let matcher = ExclusionMatcher::for_sync(&sync_config(false, &[], true));
+    let noticed = |rel: &str| {
+        let kind = EventKind::Modify(ModifyKind::Name(RenameMode::To));
+        let event = Event::new(kind).add_path(root.join(rel));
+        classify_event(&event, &matcher, root).is_some()
+    };
+    assert!(noticed("folder.part"));
+    assert!(!noticed("file.part"));
 }

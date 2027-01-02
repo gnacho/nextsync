@@ -715,6 +715,28 @@ mod tests {
         assert!(runner.config("secret").sync_hidden_files);
     }
 
+    /// Issue #384: the engine leaves out what the scans of the app leave out,
+    /// also with patterns that were written to the configuration by hand.
+    #[test]
+    fn the_engine_gets_the_patterns_of_the_application() {
+        let (tx, _rx) = async_channel::bounded(4);
+        let mut account = account(
+            crate::nextcloud::provider::Provider::Nextcloud,
+            "https://cloud.example.com/",
+        );
+        account.sync.exclude_patterns = ["*", "a/b", "*.tmp"].map(String::from).to_vec();
+        for (enabled, wanted) in [(true, &["*.tmp"][..]), (false, &[])] {
+            account.sync.exclude_patterns_enabled = enabled;
+            let runner = NativeEngineRunner::new(
+                account.clone(),
+                folder("/tmp/ignored"),
+                NetworkConfig::default(),
+                tx.clone(),
+            );
+            assert_eq!(runner.config("secret").exclude_patterns, wanted);
+        }
+    }
+
     /// Issue #399: the user name of "Sign in again" goes with its password.
     #[test]
     fn a_new_user_name_reaches_the_engine_on_the_next_run() {

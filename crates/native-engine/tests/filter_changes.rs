@@ -636,3 +636,17 @@ fn an_old_journal_without_rows_is_not_a_first_run() {
     assert_eq!(server.read(".h").as_deref(), Some("synced"));
     assert_eq!(copies(root).len(), 1);
 }
+
+/// Once everything has met, the conflict policy decides again.
+#[test]
+fn the_conflict_policy_is_back_after_the_change() {
+    let (server, root) = synced(&["a", ".h"], PLAIN);
+    let root = root.path();
+    sync(&server, root, HIDDEN);
+    server.write("new", "theirs");
+    write_local(root, "new", "newer, from here");
+    let mut cfg = config(&server, root, HIDDEN);
+    cfg.conflict_policy = ConflictPolicy::KeepNewest;
+    assert_eq!(run(cfg).conflicts, 0);
+    assert_eq!(server.read("new").as_deref(), Some("newer, from here"));
+}
