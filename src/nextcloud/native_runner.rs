@@ -4,6 +4,7 @@
 //! app no longer shells out to an external sync binary.
 
 use crate::core::engine_writes::EngineWrites;
+use crate::core::exclusions::ExclusionMatcher;
 use crate::core::scheduler::{DeleteApproval, SyncOutcome, SyncResult, SyncRunner};
 use crate::nextcloud::credentials::{CredentialLookup, CredentialSource, KeyringCredentialSource};
 use crate::nextcloud::sync_progress::SyncProgress;
@@ -161,12 +162,9 @@ impl NativeEngineRunner {
             .clone()
             .or_else(|| self.network.custom_proxy.clone());
         cfg.max_retries = self.account.sync.max_sync_retries.clamp(0, 10) as u32;
-        cfg.sync_hidden_files = self.account.sync.sync_hidden_files;
-        cfg.exclude_patterns = if self.account.sync.exclude_patterns_enabled {
-            self.account.sync.exclude_patterns.clone()
-        } else {
-            Vec::new()
-        };
+        let filters = ExclusionMatcher::for_sync(&self.account.sync);
+        cfg.sync_hidden_files = filters.syncs_hidden_files();
+        cfg.exclude_patterns = filters.active_patterns().to_vec();
         cfg.delete_guard.enabled = self.account.delete_guard.enabled;
         // The engine guard uses the account's own thresholds, not its own
         // hardcoded defaults, so a limit changed in Settings applies (issue #418).

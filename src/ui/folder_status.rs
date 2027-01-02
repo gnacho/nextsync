@@ -15,6 +15,7 @@ use std::rc::Rc;
 use libadwaita::prelude::*;
 
 use crate::core::account_runtime::FolderRuntime;
+use crate::core::exclusions::ExclusionMatcher;
 use crate::state::{AppState, StateController, StateSnapshot};
 use crate::storage::config::FolderConfig;
 use crate::util::i18n::{plural, t};
@@ -152,12 +153,13 @@ pub fn progress_line_text(
 }
 
 /// Recursively sum the size of the regular files below `root`, skipping
-/// symlinks entirely (their targets are not part of the synchronized tree).
+/// symlinks entirely (their targets are not part of the synchronized tree) and
+/// what the engine leaves out, such as its journal (issue #505).
 ///
 /// Iterative like [`crate::core::delete_guard::scan_local_files`] so deep
 /// trees cannot overflow the stack; unreadable directories contribute
 /// nothing.
-pub fn local_tree_size(root: &Path) -> u64 {
+pub fn local_tree_size(root: &Path, matcher: &ExclusionMatcher) -> u64 {
     use std::fs;
     if !root.is_dir() {
         return 0;
@@ -172,8 +174,12 @@ pub fn local_tree_size(root: &Path) -> u64 {
             let Ok(kind) = child.file_type() else {
                 continue;
             };
+            let path = child.path();
+            if matcher.excludes_below(root, &path, kind.is_dir()) {
+                continue;
+            }
             if kind.is_dir() {
-                stack.push(child.path());
+                stack.push(path);
             } else if kind.is_file() {
                 total += child.metadata().map(|meta| meta.len()).unwrap_or(0);
             }
@@ -977,10 +983,13 @@ mod tests {
         std::fs::write(dir.path().join("nested/b.txt"), vec![0u8; 1024]).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(dir.path().join("a.txt"), dir.path().join("link")).unwrap();
-        assert_eq!(local_tree_size(dir.path()), 100 + 1024);
+        std::fs::create_dir(dir.path().join(".nextsync")).unwrap();
+        std::fs::write(dir.path().join(".nextsync/state.db"), vec![0u8; 4096]).unwrap();
+        let matcher = ExclusionMatcher::new([""; 0], true);
+        assert_eq!(local_tree_size(dir.path(), &matcher), 100 + 1024);
         // A missing root contributes nothing.
         assert_eq!(
-            local_tree_size(std::path::Path::new("/nonexistent-nextsync")),
+            local_tree_size(std::path::Path::new("/nonexistent-nextsync"), &matcher),
             0
         );
     }

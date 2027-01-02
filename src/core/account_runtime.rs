@@ -594,10 +594,7 @@ impl FolderRuntime {
             return;
         }
         let root = std::path::PathBuf::from(&self.folder.local_root);
-        let matcher = ExclusionMatcher::new(
-            account.sync.exclude_patterns.clone(),
-            account.sync.exclude_patterns_enabled,
-        );
+        let matcher = ExclusionMatcher::for_sync(&account.sync);
         let scheduler = self.scheduler.clone();
         let task = glib::spawn_future_local(async move {
             // Start the watcher, retrying with a growing delay while the

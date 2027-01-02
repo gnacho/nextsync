@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use gio::prelude::*;
 
 use crate::core::delete_guard::is_sync_database_name;
+use crate::core::exclusions::ExclusionMatcher;
 
 /// Whether a file name is a journal left by `nextcloudcmd` (see
 /// [`is_sync_database_name`]) or `opencloudcmd`. These go to the trash on a
@@ -86,7 +87,16 @@ pub fn trash_stale_artifacts(root: &Path) -> usize {
 /// non-empty (mirrors the Python `_local_folder_is_empty`).
 pub fn local_folder_is_empty(local_root: &str) -> bool {
     match std::fs::read_dir(crate::storage::config::expanduser(local_root)) {
-        Ok(mut entries) => entries.next().is_none(),
+        Ok(entries) => {
+            // The journal of an earlier sync is no file of the user (#505).
+            let matcher = ExclusionMatcher::new([""; 0], true);
+            !entries.into_iter().any(|entry| {
+                entry.map_or(true, |entry| {
+                    let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                    !matcher.excludes(&entry.file_name().to_string_lossy(), is_dir)
+                })
+            })
+        }
         Err(_) => false,
     }
 }

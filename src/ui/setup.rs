@@ -2099,6 +2099,8 @@ mod tests {
     fn local_folder_is_empty_detects_emptiness() {
         let dir = tempdir().unwrap();
         assert!(local_folder_is_empty(dir.path().to_str().unwrap()));
+        std::fs::create_dir(dir.path().join(".nextsync")).unwrap();
+        assert!(local_folder_is_empty(dir.path().to_str().unwrap()));
         std::fs::write(dir.path().join("file.txt"), "x").unwrap();
         assert!(!local_folder_is_empty(dir.path().to_str().unwrap()));
         assert!(!local_folder_is_empty("/nonexistent-path-xyz"));

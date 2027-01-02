@@ -173,8 +173,7 @@ impl Fixture {
         scheduler.set_guard(Some(Box::new(DeleteGuard::new(
             "test".into(),
             root.path(),
-            Vec::new(),
-            true,
+            ExclusionMatcher::new([""; 0], true),
             DeleteGuardConfig::default(),
             DeleteGuardManifest::new(state.path().join("manifest.json")),
         ))));

@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::SystemTime;
 
-use crate::core::delete_guard::{is_sync_database_name, scan_known_files, DeleteGuardManifest};
+use crate::core::delete_guard::{scan_known_files, DeleteGuardManifest};
 use crate::core::exclusions::ExclusionMatcher;
 use crate::storage::config::{expanduser, folder_fingerprint, AccountConfig, FolderConfig};
 use native_engine::unsynced_local::can_travel;
@@ -42,7 +42,7 @@ impl PendingChanges {
 /// Walk the local tree returning relative paths with modification times.
 ///
 /// Same skipping rules as the delete guard: directories and symlinks are
-/// ignored, journal databases and excluded names never count. Nothing with a
+/// ignored, and what the engine leaves out never counts. Nothing with a
 /// name that cannot be synchronized will be uploaded either (issue #451).
 pub fn scan_local_files_with_times(
     root: &Path,
@@ -63,9 +63,6 @@ pub fn scan_local_files_with_times(
                 continue;
             }
             let name = child.file_name().to_string_lossy().into_owned();
-            if is_sync_database_name(&name) || matcher.matches_name(&name) {
-                continue;
-            }
             let relative = if relative_directory.is_empty() {
                 name.clone()
             } else {
@@ -75,6 +72,9 @@ pub fn scan_local_files_with_times(
                 Ok(kind) => kind,
                 Err(_) => continue,
             };
+            if matcher.excludes(&relative, kind.is_dir()) {
+                continue;
+            }
             if kind.is_dir() {
                 stack.push((child.path(), relative));
             } else if kind.is_file() {
@@ -151,10 +151,7 @@ pub fn pending_for_folder(
     account: &AccountConfig,
     folder: &FolderConfig,
 ) -> (PendingChanges, bool) {
-    let matcher = ExclusionMatcher::new(
-        account.sync.exclude_patterns.clone(),
-        account.sync.exclude_patterns_enabled,
-    );
+    let matcher = ExclusionMatcher::for_sync(&account.sync);
     let root = expanduser(&folder.local_root);
     let manifest = DeleteGuardManifest::for_folder(
         &account.server_url,
@@ -180,7 +177,13 @@ pub fn pending_for_folder(
         .and_then(|meta| meta.modified())
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let current = scan_local_files_with_times(&root, &matcher);
-    let previous_paths: Vec<String> = data.files.iter().map(|file| file.path.clone()).collect();
+    // The baseline may be older than the filters (issue #384).
+    let previous_paths: Vec<String> = data
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .filter(|path| !matcher.excludes(path, false))
+        .collect();
     let mut changes = compute_pending_changes(&previous_paths, &current, baseline_time);
     if !changes.deleted.is_empty() {
         let here: HashSet<String> = scan_known_files(&root, &matcher)

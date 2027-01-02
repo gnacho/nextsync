@@ -22,6 +22,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+pub use native_engine::scope::is_sync_database_name;
 use native_engine::unsynced_local::{can_travel, key, Trace};
 use serde::{Deserialize, Serialize};
 
@@ -168,24 +169,6 @@ impl DeleteGuardManifest {
     }
 }
 
-/// Whether a file name is a `nextcloudcmd` journal database: `.sync_<hex>.db`,
-/// the older `._sync_<hex>.db`, or one of their SQLite side files. Anything
-/// looser would match the user's own databases, like `sync_clients.db`.
-pub fn is_sync_database_name(name: &str) -> bool {
-    let Some(tail) = name
-        .strip_prefix(".sync_")
-        .or_else(|| name.strip_prefix("._sync_"))
-    else {
-        return false;
-    };
-    let Some((id, suffix)) = tail.split_once(".db") else {
-        return false;
-    };
-    !id.is_empty()
-        && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && matches!(suffix, "" | "-wal" | "-shm" | "-journal")
-}
-
 /// The `nextcloudcmd` journal files at the top of a sync folder, sorted by
 /// name. Missing/unreadable folders yield an empty list.
 pub fn find_sync_databases(root: &Path) -> Vec<PathBuf> {
@@ -212,8 +195,8 @@ pub fn find_sync_databases(root: &Path) -> Vec<PathBuf> {
 /// modification time.
 ///
 /// Directories, symlinks and special files are skipped (the guard only cares
-/// about regular files disappearing); journal databases and excluded names are
-/// ignored, matching what `nextcloudcmd` sees.
+/// about regular files disappearing), and so is what the engine leaves out
+/// (issue #384).
 ///
 /// Neither are files with a name that cannot be synchronized, or in a folder
 /// with one: [`scan_known_files`] tells what they used to be (issue #451).
@@ -238,9 +221,6 @@ fn scan_tree(root: &Path, matcher: &ExclusionMatcher) -> (Vec<ManifestFile>, Vec
         };
         for child in children.flatten() {
             let name = child.file_name().to_string_lossy().into_owned();
-            if is_sync_database_name(&name) || matcher.matches_name(&name) {
-                continue;
-            }
             let relative = if relative_directory.is_empty() {
                 name.clone()
             } else {
@@ -250,6 +230,9 @@ fn scan_tree(root: &Path, matcher: &ExclusionMatcher) -> (Vec<ManifestFile>, Vec
                 Ok(kind) => kind,
                 Err(_) => continue,
             };
+            if matcher.excludes(&relative, kind.is_dir()) {
+                continue;
+            }
             let travels = travels && can_travel(&child.file_name());
             if !travels && (kind.is_dir() || kind.is_file()) {
                 if let Ok(meta) = child.metadata() {
@@ -376,8 +359,7 @@ impl DeleteGuard {
                 &folder.remote_path,
             ),
             &folder.local_root,
-            account.sync.exclude_patterns.clone(),
-            account.sync.exclude_patterns_enabled,
+            ExclusionMatcher::for_sync(&account.sync),
             account.delete_guard.clone(),
             DeleteGuardManifest::for_folder(
                 &account.server_url,
@@ -389,19 +371,17 @@ impl DeleteGuard {
     }
 
     /// Build the guard from its parts (used by tests).
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         fingerprint: String,
         local_root: impl AsRef<Path>,
-        exclude_patterns: Vec<String>,
-        exclusions_enabled: bool,
+        matcher: ExclusionMatcher,
         config: DeleteGuardConfig,
         manifest: DeleteGuardManifest,
     ) -> Self {
         Self {
             fingerprint,
             local_root: local_root.as_ref().to_path_buf(),
-            matcher: ExclusionMatcher::new(exclude_patterns, exclusions_enabled),
+            matcher,
             config,
             manifest,
         }
@@ -441,6 +421,9 @@ impl DeleteGuard {
             None
         };
         let mut previous: Vec<ManifestFile> = journaled.unwrap_or(manifest.files);
+        // The baseline may be older than the filters, or than the rule. The
+        // engine deletes nothing that is out of scope (issue #384).
+        previous.retain(|file| !self.matcher.excludes(&file.path, false));
         self.drop_never_synchronized(&mut previous);
 
         let current_by_path: HashMap<&str, &ManifestFile> = current
@@ -589,6 +572,7 @@ impl DeleteGuard {
             journaled.iter().map(|file| file.path.clone()).collect();
         let mut baseline = current;
         for file in previous {
+            // `journaled` has nothing that is out of scope.
             if !on_disk.contains(&file.path) && journaled_paths.contains(&file.path) {
                 baseline.push(file);
             }
@@ -621,11 +605,10 @@ impl DeleteGuard {
             return Ok(None);
         }
         let entries = native_engine::db::peek(&journal)?;
-        let ignored = |name: &str| is_sync_database_name(name) || self.matcher.matches_name(name);
         Ok(Some(
             entries
                 .into_iter()
-                .filter(|entry| !entry.is_dir && !entry.path.split('/').any(ignored))
+                .filter(|entry| !entry.is_dir && !self.matcher.excludes(&entry.path, false))
                 .map(|entry| ManifestFile {
                     path: entry.path,
                     size: entry.size,
@@ -907,8 +890,7 @@ mod tests {
         let guard = DeleteGuard::new(
             "test-fingerprint".to_string(),
             base,
-            vec!["*.swp".to_string()],
-            true,
+            ExclusionMatcher::new(vec!["*.swp".to_string()], true),
             guard,
             manifest,
         );
@@ -1321,8 +1303,7 @@ mod tests {
         let guard = DeleteGuard::new(
             "test-fingerprint".to_string(),
             dir.path(),
-            Vec::<String>::new(),
-            true,
+            ExclusionMatcher::new(Vec::<String>::new(), true),
             DeleteGuardConfig {
                 enabled: false,
                 count_threshold: 3,
@@ -1357,8 +1338,7 @@ mod tests {
         let other = DeleteGuard::new(
             "different-fingerprint".to_string(),
             dir.path(),
-            Vec::<String>::new(),
-            true,
+            ExclusionMatcher::new(Vec::<String>::new(), true),
             guard_config(3, 60),
             manifest(),
         );
@@ -1367,8 +1347,7 @@ mod tests {
         let guard = DeleteGuard::new(
             "test-fingerprint".to_string(),
             dir.path(),
-            Vec::<String>::new(),
-            true,
+            ExclusionMatcher::new(Vec::<String>::new(), true),
             guard_config(3, 60),
             manifest(),
         );
@@ -1454,8 +1433,7 @@ mod tests {
         let guard = DeleteGuard::new(
             "test-fingerprint".to_string(),
             base,
-            vec!["*.swp".to_string(), ".nextsync".to_string()],
-            true,
+            ExclusionMatcher::new(vec!["*.swp".to_string(), ".nextsync".to_string()], true),
             config,
             DeleteGuardManifest::new(manifest_dir.path().join("guard.json")),
         );
