@@ -19,9 +19,10 @@ use gio::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use native_engine::unsynced_local::{can_travel, still_here, Trace};
 use serde::{Deserialize, Serialize};
 
 use crate::core::exclusions::ExclusionMatcher;
@@ -213,14 +214,24 @@ pub fn find_sync_databases(root: &Path) -> Vec<PathBuf> {
 /// Directories, symlinks and special files are skipped (the guard only cares
 /// about regular files disappearing); journal databases and excluded names are
 /// ignored, matching what `nextcloudcmd` sees.
+///
+/// Neither are files with a name that cannot be synchronized, or in a folder
+/// with one: [`scan_known_files`] tells what they used to be (issue #451).
 pub fn scan_local_files_with_meta(root: &Path, matcher: &ExclusionMatcher) -> Vec<ManifestFile> {
+    scan_tree(root, matcher).0
+}
+
+/// The regular files, and what identifies everything that is left out because
+/// of its name.
+fn scan_tree(root: &Path, matcher: &ExclusionMatcher) -> (Vec<ManifestFile>, Vec<Trace>) {
     let root = PathBuf::from(root);
     let mut files = Vec::new();
+    let mut left_out = Vec::new();
     if !root.is_dir() {
-        return files;
+        return (files, left_out);
     }
-    let mut stack: Vec<(PathBuf, String)> = vec![(root, String::new())];
-    while let Some((directory, relative_directory)) = stack.pop() {
+    let mut stack: Vec<(PathBuf, String, bool)> = vec![(root, String::new(), true)];
+    while let Some((directory, relative_directory, travels)) = stack.pop() {
         let children = match fs::read_dir(&directory) {
             Ok(children) => children,
             Err(_) => continue,
@@ -239,8 +250,21 @@ pub fn scan_local_files_with_meta(root: &Path, matcher: &ExclusionMatcher) -> Ve
                 Ok(kind) => kind,
                 Err(_) => continue,
             };
+            let travels = travels && can_travel(&child.file_name());
+            if !travels && (kind.is_dir() || kind.is_file()) {
+                if let Ok(meta) = child.metadata() {
+                    left_out.push(Trace {
+                        is_dir: kind.is_dir(),
+                        inode: meta.ino(),
+                        size: meta.len(),
+                        mtime: meta.mtime().max(0),
+                    });
+                }
+            }
             if kind.is_dir() {
-                stack.push((child.path(), relative));
+                stack.push((child.path(), relative, travels));
+            } else if !travels {
+                continue;
             } else if kind.is_file() {
                 let metadata = child.metadata().ok();
                 let size = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
@@ -258,6 +282,35 @@ pub fn scan_local_files_with_meta(root: &Path, matcher: &ExclusionMatcher) -> Ve
             }
         }
     }
+    (files, left_out)
+}
+
+/// The regular files plus the synchronized ones that are still here under a
+/// name that cannot be synchronized. The engine does not delete those on the
+/// server, so they are not missing (issue #451).
+pub fn scan_known_files(root: &Path, matcher: &ExclusionMatcher) -> Vec<ManifestFile> {
+    let (mut files, left_out) = scan_tree(root, matcher);
+    let journal = root.join(".nextsync").join("state.db");
+    if left_out.is_empty() || !journal.is_file() {
+        return files;
+    }
+    let Ok(entries) = native_engine::db::peek(&journal) else {
+        // They count as missing, and the engine does not trust it either.
+        return files;
+    };
+    let rows = entries.iter().map(|row| (row.path.as_str(), row)).collect();
+    let here = still_here(&left_out, &rows);
+    let on_disk: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
+    files.extend(
+        entries
+            .iter()
+            .filter(|row| !row.is_dir && here.contains(&row.path) && !on_disk.contains(&row.path))
+            .map(|row| ManifestFile {
+                path: row.path.clone(),
+                size: row.size,
+                mtime: row.mtime.max(0) as u64,
+            }),
+    );
     files
 }
 
@@ -374,14 +427,15 @@ impl DeleteGuard {
             });
         }
 
-        let current: Vec<ManifestFile> = scan_local_files_with_meta(&root, &self.matcher);
+        let current: Vec<ManifestFile> = scan_known_files(&root, &self.matcher);
         let journaled = if manifest.rescanned {
             // Without a readable journal the engine stops before deleting.
             self.journaled_files().unwrap_or(None)
         } else {
             None
         };
-        let previous: Vec<ManifestFile> = journaled.unwrap_or(manifest.files);
+        let mut previous: Vec<ManifestFile> = journaled.unwrap_or(manifest.files);
+        self.drop_never_synchronized(&mut previous);
 
         let current_by_path: HashMap<&str, &ManifestFile> = current
             .iter()
@@ -484,7 +538,7 @@ impl DeleteGuard {
     /// A plain disk scan (used when the journal is not the source of truth,
     /// e.g. right after a rescan: `record(true)`).
     fn record(&self, rescanned: bool) -> bool {
-        let files = scan_local_files_with_meta(&self.local_root(), &self.matcher);
+        let files = scan_known_files(&self.local_root(), &self.matcher);
         self.manifest
             .write(&self.fingerprint, &self.local_root, &files, rescanned)
             .is_ok()
@@ -497,7 +551,7 @@ impl DeleteGuard {
     /// not kept.
     fn record_after_run(&self) -> bool {
         let root = self.local_root();
-        let current = scan_local_files_with_meta(&root, &self.matcher);
+        let current = scan_known_files(&root, &self.matcher);
         let journaled = match self.journaled_files() {
             Ok(Some(journaled)) => journaled,
             Ok(None) => {
@@ -536,6 +590,19 @@ impl DeleteGuard {
         self.manifest
             .write(&self.fingerprint, &root, &baseline, false)
             .is_ok()
+    }
+
+    /// Earlier versions also counted files whose name cannot be synchronized.
+    /// They are not missing now that they no longer count (issue #451).
+    fn drop_never_synchronized(&self, previous: &mut Vec<ManifestFile>) {
+        let odd = |file: &ManifestFile| file.path.contains(['\\', '\u{fffd}']);
+        if !previous.iter().any(odd) {
+            return;
+        }
+        if let Ok(Some(journaled)) = self.journaled_files() {
+            let known: HashSet<String> = journaled.into_iter().map(|file| file.path).collect();
+            previous.retain(|file| !odd(file) || known.contains(&file.path));
+        }
     }
 
     /// The files in the engine's journal. One that comes back is there once the
@@ -1043,6 +1110,75 @@ mod tests {
             fs::rename(dir.path().join(from), dir.path().join(to)).expect("rename");
         }
         // Same files under new names: not a deletion, the guard stays quiet.
+        assert!(guard.check().is_none());
+    }
+
+    /// A synchronized folder of ten files that got a name that is not text, with
+    /// the journal the engine keeps for it.
+    fn renamed_to_a_bad_name(base: &Path) -> (DeleteGuard, TempDir, PathBuf) {
+        use std::os::unix::ffi::OsStrExt;
+        let docs = base.join("docs");
+        fs::create_dir(&docs).expect("mkdir");
+        fs::create_dir(base.join(".nextsync")).expect("mkdir");
+        let db = native_engine::StateDb::open(&base.join(".nextsync/state.db")).expect("db");
+        let mut paths = vec!["docs".to_string()];
+        for i in 0..10 {
+            paths.push(format!("docs/{i}.txt"));
+            fs::write(base.join(&paths[i + 1]), format!("{i}")).expect("write");
+        }
+        for path in &paths {
+            let meta = fs::metadata(base.join(path)).expect("meta");
+            db.upsert(&native_engine::db::DbEntry {
+                path: path.clone(),
+                is_dir: meta.is_dir(),
+                size: if meta.is_dir() { 0 } else { meta.len() },
+                mtime: meta.mtime(),
+                inode: meta.ino(),
+                etag: "e".into(),
+                fileid: None,
+            })
+            .expect("upsert");
+        }
+        let (guard, manifest_dir) = guard_for(base, guard_config(3, 60));
+        assert!(guard.record_current());
+        let bad = base.join(std::ffi::OsStr::from_bytes(b"d\xf3cs"));
+        fs::rename(docs, &bad).expect("rename");
+        (guard, manifest_dir, bad)
+    }
+
+    /// Issue #451: the files stay on the server, in the journal and in the
+    /// baseline, run after run, until they are really deleted.
+    #[test]
+    fn files_under_a_bad_name_are_not_missing_until_they_are_deleted() {
+        let dir = root();
+        let (guard, _manifest_dir, bad) = renamed_to_a_bad_name(dir.path());
+        for _ in 0..3 {
+            assert!(guard.check().is_none());
+            assert!(guard.record_current());
+        }
+        fs::remove_dir_all(bad).expect("remove");
+        let alert = guard.check().expect("alert");
+        assert_eq!(alert.missing_paths.len(), 10);
+    }
+
+    /// Issue #451: the baseline of an earlier version also has files that never
+    /// were on the server.
+    #[test]
+    fn an_old_baseline_with_bad_names_raises_no_alert() {
+        let dir = root();
+        let (guard, _manifest_dir, _) = renamed_to_a_bad_name(dir.path());
+        let mut files = guard.manifest.load().expect("manifest").files;
+        for i in 0..10 {
+            files.push(ManifestFile {
+                path: format!("d\u{fffd}cs/{i}.txt"),
+                size: 1,
+                mtime: 1,
+            });
+        }
+        guard
+            .manifest
+            .write(&guard.fingerprint, &guard.local_root, &files, false)
+            .expect("write");
         assert!(guard.check().is_none());
     }
 

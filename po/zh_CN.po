@@ -2916,5 +2916,9 @@ msgid "This user name now belongs to another person. Nothing was saved. Remove t
 msgstr "此用户名现在属于另一个人。未保存任何内容。请删除该账户后重新添加。"
 
 #: src/nextcloud/native_runner.rs
+msgid "not synchronized, rename them without backslashes or unreadable characters"
+msgstr "项未同步，请重命名，去掉反斜杠或无法识别的字符"
+
+#: src/nextcloud/native_runner.rs
 msgid "not uploaded, the storage on the server is full"
 msgstr "项未上传，服务器存储空间已满"

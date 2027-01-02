@@ -2,7 +2,7 @@
 
 use crate::db::{DbEntry, StateDb};
 use crate::http::{percent_encode_path, HttpClient, HttpOptions, RemoteEntry};
-use crate::local::{scan_local, LocalEntry};
+use crate::local::{scan_all, LocalEntry};
 use crate::reconcile::{
     deletes_of_locally_renamed_files, deletes_of_renamed_files, reconcile, same_mtime, sort_plan,
     Action,
@@ -512,6 +512,9 @@ pub struct SyncSummary {
     pub deletions_held_by: Vec<String>,
     /// Folders the server listing failed for, and why.
     pub unlisted: Vec<(String, String)>,
+    /// Local files and folders left out because their name cannot travel, in a
+    /// form that can be shown. Only those not reported by an earlier run (#451).
+    pub not_synced_local: Vec<String>,
     /// Files and folders the server has no room for (507, #391).
     pub over_quota: u32,
 }
@@ -543,6 +546,9 @@ struct Outcome<'a> {
     /// (`None` when the server did not send one).
     uploaded: &'a BTreeMap<String, Option<String>>,
 }
+
+/// `meta` key for the names the user was already told about (#451).
+const TOLD_UNSYNCED: &str = "unsynced_local";
 
 /// Stands for the ETag of a folder that the journal does not know. It matches
 /// none, and it is never stored.
@@ -688,7 +694,8 @@ impl Engine {
             .into_iter()
             .filter(|entry| !crate::local::ignored(&entry.path, entry.is_dir, &self.cfg))
             .collect();
-        let local = scan_local(&self.cfg.local_root, &self.cfg)?;
+        let scan = scan_all(&self.cfg.local_root, &self.cfg)?;
+        let (local, unsynced) = (scan.entries, scan.unsynced);
         let plan = reconcile(&local, &remote, &db_entries, complete, conflict_policy);
         let loc: BTreeMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
         let rem: BTreeMap<&str, &RemoteEntry> =
@@ -700,6 +707,8 @@ impl Engine {
             forget_undone_moves(&plan, &db)?;
         }
         let plan = replace_failed_moves(plan, &rem, &db)?;
+        // What is here under a name that cannot travel was not deleted (#451).
+        let (plan, held_by_name) = crate::unsynced_local::hold_deletions(plan, &unsynced, &journal);
         let wanted = uploads_of(&plan);
         // Paths created again on the server although the journal still has them.
         let recreated: BTreeSet<String> = plan
@@ -759,7 +768,7 @@ impl Engine {
             .collect();
 
         let total_actions = plan.iter().filter(|a| a.is_write()).count();
-        self.guard_deletes(&plan, &local, &remote, &db_entries, &db)?;
+        self.guard_deletes(&plan, &local, held_by_name, &remote, &db_entries, &db)?;
 
         let mut summary = SyncSummary {
             actions: plan.len(),
@@ -1275,6 +1284,15 @@ impl Engine {
         } else {
             ExitState::Success
         };
+        let told = db.get_meta(TOLD_UNSYNCED)?.unwrap_or_default();
+        let (names, now_told) = crate::unsynced_local::news(&unsynced, &told);
+        for name in &names {
+            eprintln!("{name}: not synchronized, its name cannot be used on the server");
+        }
+        if now_told != told {
+            db.set_meta(TOLD_UNSYNCED, &now_told)?;
+        }
+        summary.not_synced_local = names;
         db.set_meta("last_sync", &crate::http::now_epoch().to_string())?;
         let reconciled = complete && summary.errors == 0 && !summary.another_sync_needed;
         summary.journal_rebuilt = db.take_rebuilt(reconciled)?;
@@ -1291,6 +1309,7 @@ impl Engine {
         &self,
         plan: &[Action],
         local: &[LocalEntry],
+        held_by_name: usize,
         remote: &[RemoteEntry],
         db_entries: &[DbEntry],
         db: &StateDb,
@@ -1315,7 +1334,10 @@ impl Engine {
             })
             .cloned()
             .collect();
-        check_delete_guard(&self.cfg.delete_guard, &counted, local.len(), db.count()?)
+        // What is still here under another name is part of the tree. Other files
+        // that are left out are not, or they would make a loss look smaller.
+        let tracked = local.len() + held_by_name;
+        check_delete_guard(&self.cfg.delete_guard, &counted, tracked, db.count()?)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1931,6 +1953,13 @@ impl Engine {
         if is_dir && db.etag(rel)?.as_deref() != Some(etag.as_str()) {
             etag.clear();
         }
+        // A folder created by this run was not there for the scan. Its inode is
+        // what tells later that it only changed its name (#451).
+        let inode = l.map(|e| e.inode).or_else(|| {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::symlink_metadata(self.local_path(rel)).ok()?;
+            (is_dir && meta.is_dir()).then(|| meta.ino())
+        });
         let entry = DbEntry {
             path: rel.to_string(),
             is_dir,
@@ -1938,7 +1967,7 @@ impl Engine {
             mtime: l.map(|e| e.mtime).or(r.and_then(|e| e.mtime)).unwrap_or(0),
             etag,
             fileid: r.and_then(|e| e.fileid.clone()),
-            inode: l.map(|e| e.inode).unwrap_or(0),
+            inode: inode.unwrap_or(0),
         };
         db.upsert(&entry)
     }

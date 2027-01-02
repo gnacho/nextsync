@@ -3173,5 +3173,9 @@ msgid "This user name now belongs to another person. Nothing was saved. Remove t
 msgstr "Ce nom d'utilisateur appartient désormais à une autre personne. Rien n'a été enregistré. Supprimez le compte et ajoutez-le à nouveau."
 
 #: src/nextcloud/native_runner.rs
+msgid "not synchronized, rename them without backslashes or unreadable characters"
+msgstr "non synchronisés, renommez-les sans barre oblique inverse ni caractère illisible"
+
+#: src/nextcloud/native_runner.rs
 msgid "not uploaded, the storage on the server is full"
 msgstr "non envoyés, l'espace de stockage du serveur est plein"

@@ -364,8 +364,8 @@ fn listed(items: &[String], shown: usize) -> String {
 }
 
 /// The activity-log text naming the folders that could not be listed, what
-/// the server has that could not be synchronized, and how much it has no room
-/// for (#388, #389, #391).
+/// could not be synchronized on either side because of its name, and how much
+/// the server has no room for (#388, #389, #451, #391).
 fn not_synced_note(summary: &native_engine::SyncSummary) -> Option<String> {
     let mut notes = Vec::new();
     if !summary.unlisted.is_empty() {
@@ -386,6 +386,14 @@ fn not_synced_note(summary: &native_engine::SyncSummary) -> Option<String> {
             summary.not_synced.len(),
             t("not synchronized, the name cannot be used on this system"),
             listed(&summary.not_synced, 10)
+        ));
+    }
+    if !summary.not_synced_local.is_empty() {
+        notes.push(format!(
+            "({} {}: {})",
+            summary.not_synced_local.len(),
+            t("not synchronized, rename them without backslashes or unreadable characters"),
+            listed(&summary.not_synced_local, 10)
         ));
     }
     if summary.over_quota > 0 {
@@ -501,13 +509,16 @@ mod tests {
     }
 
     #[test]
-    fn a_full_server_is_explained_in_the_log() {
+    fn local_names_and_a_full_server_are_explained_in_the_log() {
         crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
         let summary = native_engine::SyncSummary {
+            not_synced_local: vec!["a\\xF1o.txt".into()],
             over_quota: 3,
             ..Default::default()
         };
         let note = not_synced_note(&summary).unwrap();
+        assert!(note.contains("(1 not synchronized, rename"), "{note}");
+        assert!(note.contains(": a\\xF1o.txt)"), "{note}");
         assert!(note.contains("(3 not uploaded, the storage"), "{note}");
     }
 

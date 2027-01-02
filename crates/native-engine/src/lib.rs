@@ -18,6 +18,7 @@ pub mod reconcile;
 mod rename;
 pub mod transfer;
 mod unsynced;
+pub mod unsynced_local;
 pub mod user_id;
 
 pub use db::{DbEntry, StateDb};
