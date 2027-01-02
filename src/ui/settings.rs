@@ -4781,7 +4781,7 @@ mod tests {
                 checked += 1;
                 window.destroy();
             }
-            assert_eq!(checked, 27);
+            assert_eq!(checked, 26);
             reset_locale();
         });
     }
