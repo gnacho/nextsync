@@ -2061,6 +2061,10 @@ msgid "Could not save credentials."
 msgstr "Не удалось сохранить учётные данные."
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "Связка ключей не ответила вовремя."
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Вход выполнен."
 
@@ -3153,12 +3157,12 @@ msgid "To use another user name, add it as a new account."
 msgstr "Чтобы использовать другое имя пользователя, добавьте его как новую учётную запись."
 
 #: src/ui/settings.rs
-msgid "This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person."
-msgstr "Это имя пользователя теперь принадлежит другому пользователю сервера. Ничего не сохранено. Войдите снова как прежний пользователь либо удалите учётную запись и добавьте её снова, выбрав другую локальную папку, если это другой человек."
+msgid "This user name now belongs to another user of the server. Nothing was saved. Remove the account and add it again, with another local folder if it is another person."
+msgstr "Это имя пользователя теперь принадлежит другому пользователю сервера. Ничего не сохранено. Удалите учётную запись и добавьте её снова, выбрав другую локальную папку, если это другой человек."
 
 #: src/core/scheduler.rs
-msgid "This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."
-msgstr "Это имя пользователя теперь принадлежит другому пользователю сервера. Ничего не синхронизировано. Войдите снова как прежний пользователь либо удалите учётную запись и добавьте её снова, выбрав другую локальную папку, если это другой человек."
+msgid "This user name now belongs to another user of the server. Nothing was synchronized. Remove the account and add it again, with another local folder if it is another person."
+msgstr "Это имя пользователя теперь принадлежит другому пользователю сервера. Ничего не синхронизировано. Удалите учётную запись и добавьте её снова, выбрав другую локальную папку, если это другой человек."
 
 #: src/ui/folder_status.rs
 msgid "User name belongs to another user"

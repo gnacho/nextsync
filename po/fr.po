@@ -2093,6 +2093,10 @@ msgid "Could not save credentials."
 msgstr "Impossible d'enregistrer les identifiants."
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "Le trousseau n'a pas répondu à temps."
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Connecté."
 
@@ -3199,12 +3203,12 @@ msgid "To use another user name, add it as a new account."
 msgstr "Pour utiliser un autre nom d'utilisateur, ajoutez-le comme nouveau compte."
 
 #: src/ui/settings.rs
-msgid "This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person."
-msgstr "Ce nom d'utilisateur appartient désormais à un autre utilisateur du serveur. Rien n'a été enregistré. Reconnectez-vous avec l'utilisateur précédent, ou supprimez le compte et ajoutez-le à nouveau, avec un autre dossier local s'il s'agit d'une autre personne."
+msgid "This user name now belongs to another user of the server. Nothing was saved. Remove the account and add it again, with another local folder if it is another person."
+msgstr "Ce nom d'utilisateur appartient désormais à un autre utilisateur du serveur. Rien n'a été enregistré. Supprimez le compte et ajoutez-le à nouveau, avec un autre dossier local s'il s'agit d'une autre personne."
 
 #: src/core/scheduler.rs
-msgid "This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."
-msgstr "Ce nom d'utilisateur appartient désormais à un autre utilisateur du serveur. Rien n'a été synchronisé. Reconnectez-vous avec l'utilisateur précédent, ou supprimez le compte et ajoutez-le à nouveau, avec un autre dossier local s'il s'agit d'une autre personne."
+msgid "This user name now belongs to another user of the server. Nothing was synchronized. Remove the account and add it again, with another local folder if it is another person."
+msgstr "Ce nom d'utilisateur appartient désormais à un autre utilisateur du serveur. Rien n'a été synchronisé. Supprimez le compte et ajoutez-le à nouveau, avec un autre dossier local s'il s'agit d'une autre personne."
 
 #: src/ui/folder_status.rs
 msgid "User name belongs to another user"
