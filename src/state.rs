@@ -46,6 +46,8 @@ pub enum AppState {
     AuthRequired,
     /// The password keyring is locked.
     KeyringLocked,
+    /// No password keyring service answers.
+    KeyringUnavailable,
     /// A mass deletion is awaiting review.
     DeleteReview,
 }
@@ -66,6 +68,7 @@ impl AppState {
             Self::Error => "error",
             Self::AuthRequired => "auth_required",
             Self::KeyringLocked => "keyring_locked",
+            Self::KeyringUnavailable => "keyring_unavailable",
             Self::DeleteReview => "delete_review",
         }
     }
@@ -125,7 +128,7 @@ pub fn severity(state: AppState) -> i32 {
         AppState::DeleteReview => 100,
         AppState::Error => 90,
         AppState::AuthRequired => 80,
-        AppState::KeyringLocked => 70,
+        AppState::KeyringLocked | AppState::KeyringUnavailable => 70,
         AppState::Offline => 60,
         AppState::Syncing => 50,
         AppState::SyncQueued => 40,

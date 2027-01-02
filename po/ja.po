@@ -1961,10 +1961,6 @@ msgid "Could not save credentials."
 msgstr "認証情報を保存できませんでした。"
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "アカウントを更新できませんでした。"
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "ログインしました。"
 
@@ -2133,10 +2129,6 @@ msgstr "通知"
 #: src/core/notifications.rs
 msgid "The server rejected the account credentials."
 msgstr "サーバーがアカウントの認証情報を拒否しました。"
-
-#: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "パスワードキーリングがロックされています。"
 
 #: src/core/notifications.rs
 msgid "A synchronization failed."
@@ -2908,3 +2900,31 @@ msgstr "同期は行われていません。ファイルは変更されていま
 #: src/nextcloud/push.rs
 msgid "Reconnecting in {seconds} seconds"
 msgstr "{seconds} 秒後に再接続します"
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "パスワードキーリングがロックされています。同期するにはロックを解除してください。"
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "キーリングサービスがありません。同期するにはインストールするか起動してください。"
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "パスワードキーリングが利用できません"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "パスワードキーリングを利用できません"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "同期がブロックされました: パスワードキーリングが利用できません"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "別のユーザー名を使うには、新しいアカウントとして追加してください。"
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "このユーザー名は現在、別の人のものです。何も保存していません。アカウントを削除して追加し直してください。"
