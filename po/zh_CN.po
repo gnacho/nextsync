@@ -2187,6 +2187,39 @@ msgstr "已从服务器回收站恢复 {total} 个项目中的 {count} 个。"
 msgid "Items that could not be restored stay in the server trash."
 msgstr "无法恢复的项目将保留在服务器回收站中。"
 
+msgid "{count} item was not tried."
+msgstr "有 {count} 个项目未尝试恢复。"
+
+msgid "{count} items were not tried."
+msgstr "有 {count} 个项目均未尝试恢复。"
+
+msgid "Restore from the server trash?"
+msgstr "从服务器回收站恢复？"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "将恢复服务器回收站中的 {count} 个项目。"
+
+msgid "{count} items in the server trash will be restored."
+msgstr "将恢复服务器回收站中的全部 {count} 个项目。"
+
+msgid "This includes items that are not shown in the list."
+msgstr "其中包括列表中未显示的项目。"
+
+msgid "The server did not allow the restore."
+msgstr "服务器不允许恢复。"
+
+msgid "Already restored or removed from the server trash."
+msgstr "已恢复或已从服务器回收站中移除。"
+
+msgid "The file is locked on the server. Try again later."
+msgstr "文件在服务器上已被锁定。请稍后重试。"
+
+msgid "Not enough free space on the server."
+msgstr "服务器上的可用空间不足。"
+
+msgid "The server returned HTTP {status}."
+msgstr "服务器返回了 HTTP {status}。"
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "从服务器回收站恢复…"

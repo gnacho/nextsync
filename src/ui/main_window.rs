@@ -512,23 +512,8 @@ impl AccountView {
             spawn_local_size_refresh(&row.row, &row.local_size, std::path::Path::new(&local_root));
             // Issue #92: the pending-changes entry only appears when a
             // background scan finds something pending for this folder.
-            {
-                let pending_handle = row.pending_handle();
-                let account_for_pending = account.clone();
-                let folder_for_pending = folder.clone();
-                let handle = gio::spawn_blocking(move || {
-                    let (changes, _available) = crate::core::pending_changes::pending_for_folder(
-                        &account_for_pending,
-                        &folder_for_pending,
-                    );
-                    !changes.is_empty()
-                });
-                glib::spawn_future_local(async move {
-                    if let Ok(pending) = handle.await {
-                        pending_handle.set_pending_changes(pending);
-                    }
-                });
-            }
+            let pending_handle = Rc::new(row.pending_handle());
+            spawn_pending_refresh(&pending_handle, &account, &folder);
             if let Some(fr) = &folder_runtime {
                 let controller = fr.state();
                 let row_for_updates = row.row.clone();
@@ -537,6 +522,8 @@ impl AccountView {
                 let local_root_for_emblems = local_root_for_updates.clone();
                 let logger_for_emblems = logger.clone();
                 let previous = Rc::new(Cell::new(controller.snapshot().state));
+                let account_for_pending = account.clone();
+                let folder_for_pending = folder.clone();
                 // Issue #342: without a gvfs metadata daemon (the Flatpak
                 // sandbox) every emblem write fails, and this subscription runs
                 // on each state change, so the same line filled the log. After
@@ -580,6 +567,11 @@ impl AccountView {
                             &row_for_updates,
                             &size_for_updates,
                             &local_root_for_updates,
+                        );
+                        spawn_pending_refresh(
+                            &pending_handle,
+                            &account_for_pending,
+                            &folder_for_pending,
                         );
                     }
                 });
@@ -660,6 +652,29 @@ fn spawn_local_size_refresh(
     });
 }
 
+/// Scan a folder for pending changes off the UI thread and offer or drop the
+/// menu entry (issue #92). It starts on the next main loop turn: a finished
+/// run reports its state before it records the new baseline.
+fn spawn_pending_refresh(
+    handle: &Rc<crate::ui::folder_status::PendingMenuHandle>,
+    account: &crate::storage::config::AccountConfig,
+    folder: &crate::storage::config::FolderConfig,
+) {
+    let handle = handle.clone();
+    let account = account.clone();
+    let folder = folder.clone();
+    glib::spawn_future_local(async move {
+        let scan = gio::spawn_blocking(move || {
+            let (changes, _available) =
+                crate::core::pending_changes::pending_for_folder(&account, &folder);
+            !changes.is_empty()
+        });
+        if let Ok(pending) = scan.await {
+            handle.set_pending_changes(pending);
+        }
+    });
+}
+
 /// The main application window.
 pub struct MainWindow {
     window: libadwaita::ApplicationWindow,
@@ -675,7 +690,11 @@ pub struct MainWindow {
     /// Outer stack that slides the settings view over the sync view.
     root_stack: gtk4::Stack,
     setup_window: Option<crate::ui::setup::SetupWindow>,
-    conflicts_window: Option<crate::ui::conflict_resolver::ConflictResolverWindow>,
+    /// The open activity window, with the account and folder ids it shows.
+    conflicts_window: Option<(
+        (String, String),
+        crate::ui::conflict_resolver::ConflictResolverWindow,
+    )>,
     about_dialog: Option<libadwaita::AboutDialog>,
     checking_dialog: Option<libadwaita::Dialog>,
     update_result_dialog: Option<libadwaita::Dialog>,
@@ -1088,9 +1107,11 @@ impl MainWindow {
 
     /// Open (or raise) the conflict resolver for one folder (issue #110).
     pub fn show_conflicts_for(&mut self, account_id: &str, folder_id: &str) {
-        if let Some(window) = &self.conflicts_window {
-            window.present();
-            return;
+        if let Some((shown, window)) = &self.conflicts_window {
+            if shown.0 == account_id && shown.1 == folder_id {
+                window.present();
+                return;
+            }
         }
         let Some(account) = self
             .config
@@ -1115,8 +1136,12 @@ impl MainWindow {
             .map(|folder| folder.scheduler());
         let self_weak = self.self_weak.clone();
         let on_close = Rc::new(move || {
+            // Already borrowed when `show_conflicts_for` is the one closing
+            // it, and then it drops the window itself.
             if let Some(main) = self_weak.upgrade() {
-                main.borrow_mut().conflicts_window = None;
+                if let Ok(mut main) = main.try_borrow_mut() {
+                    main.conflicts_window = None;
+                }
             }
         });
         let window = crate::ui::conflict_resolver::ConflictResolverWindow::new(
@@ -1127,8 +1152,18 @@ impl MainWindow {
             scheduler,
             Some(on_close),
         );
+        if let Some(name) = Path::new(&folder.local_root).file_name() {
+            window.window().set_title(Some(&format!(
+                "{} - {}",
+                crate::ui::conflict_resolver::window_title(),
+                name.to_string_lossy()
+            )));
+        }
+        if let Some((_, previous)) = self.conflicts_window.take() {
+            previous.window().close();
+        }
         window.present();
-        self.conflicts_window = Some(window);
+        self.conflicts_window = Some(((account_id.to_string(), folder_id.to_string()), window));
     }
 
     /// Open (or bring to front) the About dialog. The dialog's
@@ -2124,11 +2159,15 @@ impl MainWindow {
             return;
         };
         let callbacks = AccountCallbacks {
-            on_open_folder: Some(Rc::new(|local_root| {
-                let _ = gio::AppInfo::launch_default_for_uri(
-                    &format!("file://{local_root}"),
-                    None::<&gio::AppLaunchContext>,
-                );
+            on_open_folder: Some(Rc::new({
+                let window = self.window.downgrade();
+                move |local_root| {
+                    let window = window.upgrade();
+                    crate::ui::open::open_path(
+                        window.as_ref().map(|window| window.upcast_ref()),
+                        &crate::storage::config::expanduser(local_root),
+                    );
+                }
             })),
             on_remove_folder: {
                 let weak = self.self_weak.clone();
@@ -3824,6 +3863,206 @@ mod tests {
     /// a view that does not retain its rows freezes every row at the state it
     /// had when the view was built: no spinner, no run bar, no live file
     /// progress, no queued state until the whole view is rebuilt.
+    type SharedWindow = std::rc::Rc<std::cell::RefCell<MainWindow>>;
+
+    /// A main window whose account syncs the two given local folders.
+    fn window_with_folders(
+        settings_dir: &std::path::Path,
+        roots: [&std::path::Path; 2],
+    ) -> (libadwaita::Application, SharedWindow) {
+        let mut account = window_account();
+        account.folders = roots
+            .iter()
+            .enumerate()
+            .map(|(index, root)| crate::storage::config::FolderConfig {
+                id: format!("f{}", index + 1),
+                local_root: root.to_string_lossy().into_owned(),
+                remote_path: format!("/remote{}", index + 1),
+                space_id: None,
+                size_confirmed: false,
+            })
+            .collect();
+        let config = Config {
+            accounts: vec![account],
+            ..Config::default()
+        };
+        let app = libadwaita::Application::builder()
+            .application_id("io.github.gnacho.nextsync")
+            .build();
+        let mut manager = AccountManager::new(std::rc::Rc::new(std::cell::RefCell::new(
+            crate::core::debounce::FakeTimeoutSource::default(),
+        )));
+        manager.start(&config);
+        let store = ConfigStore::with_path(settings_dir.join("settings.json"));
+        let main = std::rc::Rc::new_cyclic(|weak: &Weak<std::cell::RefCell<MainWindow>>| {
+            std::cell::RefCell::new(MainWindow::new(
+                &app,
+                config,
+                store,
+                manager,
+                crate::core::log::LogBuffer::new(),
+                None,
+                weak.clone(),
+            ))
+        });
+        (app, main)
+    }
+
+    fn pump_until(done: impl Fn() -> bool) -> bool {
+        let context = glib::MainContext::default();
+        for _ in 0..500 {
+            while context.iteration(false) {}
+            if done() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// Issues #408 and #468: the folder opens from the main window, and a
+    /// name with `#` or `%` is still that folder.
+    #[test]
+    fn open_folder_escapes_the_path_and_passes_the_window() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempfile::tempdir().unwrap();
+            let odd = dir.path().join("a#b 100%");
+            let (_app, main) = window_with_folders(dir.path(), [&odd, &dir.path().join("two")]);
+            crate::ui::open::recorded::take();
+
+            let row = main.borrow().account_view.as_ref().unwrap()._folder_rows[0]
+                .row
+                .clone();
+            row.activate_action("folder.open", None).unwrap();
+
+            let opened = crate::ui::open::recorded::take();
+            assert_eq!(opened.len(), 1);
+            assert!(opened[0].0.ends_with("/a%23b%20100%25"), "{}", opened[0].0);
+            assert_eq!(
+                opened[0].1.as_ref(),
+                Some(main.borrow().window().upcast_ref::<gtk4::Window>())
+            );
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn open_log_folder_passes_the_window() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let _env = crate::util::test_env::lock();
+            let dir = tempfile::tempdir().unwrap();
+            let previous = std::env::var_os("XDG_STATE_HOME");
+            std::env::set_var("XDG_STATE_HOME", dir.path());
+            let (_app, main) =
+                window_with_folders(dir.path(), [&dir.path().join("1"), &dir.path().join("2")]);
+            main.borrow_mut().show_preferences();
+            let row = {
+                let main = main.borrow();
+                let view = main.settings_view.as_ref().unwrap();
+                find_settings_action(view.widget().upcast_ref(), "Log folder")
+                    .expect("Preferences offers the log folder")
+            };
+            crate::ui::open::recorded::take();
+
+            row.emit_by_name::<()>("activated", &[]);
+
+            let opened = crate::ui::open::recorded::take();
+            match previous {
+                Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+                None => std::env::remove_var("XDG_STATE_HOME"),
+            }
+            assert_eq!(opened.len(), 1);
+            assert_eq!(
+                opened[0].1.as_ref(),
+                Some(main.borrow().window().upcast_ref::<gtk4::Window>())
+            );
+            reset_locale();
+        });
+    }
+
+    /// Issue #408: a change made after the row was built shows up when the
+    /// run ends, and goes away again.
+    #[test]
+    fn pending_changes_entry_follows_the_end_of_a_run() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            use crate::state::AppState;
+
+            set_locale(Locale::English);
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("docs");
+            std::fs::create_dir(&root).unwrap();
+            let (_app, main) = window_with_folders(dir.path(), [&root, &dir.path().join("two")]);
+            let offered = || {
+                main.borrow().account_view.as_ref().unwrap()._folder_rows[0]
+                    .menu_labels()
+                    .iter()
+                    .any(|label| label == "Pending changes…")
+            };
+            let state = main
+                .borrow()
+                .account_manager
+                .get("acct-window-1")
+                .and_then(|runtime| runtime.folders().get("f1").map(|f| f.state()))
+                .unwrap();
+            // Let the scan made for the new row finish first.
+            let built = std::time::Instant::now();
+            pump_until(|| built.elapsed() > std::time::Duration::from_millis(300));
+            assert!(!offered());
+
+            let file = root.join("new.txt");
+            std::fs::write(&file, "x").unwrap();
+            state.set(AppState::Syncing, "");
+            state.set(AppState::IdleOk, "");
+            assert!(pump_until(offered), "the new change is offered");
+
+            // The run records what it did right after reporting its end: the
+            // scan must not run before that.
+            state.set(AppState::Syncing, "");
+            state.set(AppState::IdleOk, "");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::fs::remove_file(&file).unwrap();
+            assert!(pump_until(|| !offered()), "the entry is dropped");
+            reset_locale();
+        });
+    }
+
+    /// Issue #408: asking for another folder's activity does not show the
+    /// previous folder's again.
+    #[test]
+    fn activity_window_follows_the_requested_folder() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempfile::tempdir().unwrap();
+            let (_app, main) = window_with_folders(
+                dir.path(),
+                [&dir.path().join("one"), &dir.path().join("two")],
+            );
+            let shown = || {
+                let main = main.borrow();
+                let (_, window) = main.conflicts_window.as_ref().expect("window open");
+                window.window().clone()
+            };
+
+            main.borrow_mut().show_conflicts_for("acct-window-1", "f1");
+            let first = shown();
+            assert!(first.title().unwrap().ends_with(" - one"));
+            main.borrow_mut().show_conflicts_for("acct-window-1", "f1");
+            assert_eq!(shown(), first, "the same folder reuses its window");
+
+            main.borrow_mut().show_conflicts_for("acct-window-1", "f2");
+            let second = shown();
+            assert_ne!(second, first);
+            assert!(second.title().unwrap().ends_with(" - two"));
+            assert!(!first.is_visible(), "the previous window is closed");
+
+            second.close();
+            assert!(main.borrow().conflicts_window.is_none());
+            reset_locale();
+        });
+    }
+
     #[test]
     fn folder_rows_follow_live_state_changes() {
         crate::ui::test_helpers::gtk_smoke(|| {
