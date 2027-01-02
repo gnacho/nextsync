@@ -52,7 +52,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gio::AppInfo;
 use glib::ControlFlow;
 use libadwaita::prelude::*;
 
@@ -551,10 +550,11 @@ fn build_authentication_page(ctx: &SetupContext) {
     reopen.set_tooltip_text(Some(t("Open the login page in the browser again")));
     {
         let url_label = ctx.widgets.login_url_label.clone();
-        reopen.connect_clicked(move |_| {
+        reopen.connect_clicked(move |button| {
             let url = url_label.text().to_string();
             if !url.is_empty() {
-                open_login_url(&url);
+                let window = crate::ui::open::window_of(button);
+                crate::ui::open::open_url(window.as_ref(), &url);
             }
         });
     }
@@ -796,13 +796,6 @@ fn manual_login(ctx: &SetupContext) {
 // Browser sign-in flow (Login Flow v2)
 // ---------------------------------------------------------------------------
 
-/// Open `url` with the user's default browser (`launch_default_for_uri`).
-fn open_login_url(url: &str) {
-    if let Err(error) = AppInfo::launch_default_for_uri(url, None::<&gio::AppLaunchContext>) {
-        eprintln!("Setup: could not open the login URL: {error}");
-    }
-}
-
 /// Cancel the browser flow (timer continuations become no-ops).
 fn cancel_browser_flow(ctx: &SetupContext) {
     ctx.browser.borrow_mut().cancel();
@@ -840,7 +833,8 @@ fn browser_login(ctx: &SetupContext) {
             return;
         }
         ctx.browser.borrow_mut().start = Some(start.clone());
-        open_login_url(&start.login_url);
+        let window = crate::ui::open::window_of(&ctx.window);
+        crate::ui::open::open_url(window.as_ref(), &start.login_url);
         ctx.widgets.login_url_label.set_text(&start.login_url);
         schedule_browser_poll(&ctx, generation);
     });
@@ -2493,6 +2487,59 @@ mod tests {
                 None,
             );
             let _ = window.widget();
+            reset_locale();
+        });
+    }
+
+    fn find_button(widget: &gtk4::Widget, label: &str) -> Option<gtk4::Button> {
+        if let Ok(button) = widget.clone().downcast::<gtk4::Button>() {
+            if button.label().as_deref() == Some(label) {
+                return Some(button);
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if let Some(button) = find_button(&widget, label) {
+                return Some(button);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
+    /// Issue #468.
+    #[test]
+    fn open_browser_again_passes_the_window() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let parent = gtk4::Window::new();
+            let dir = tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let window = SetupWindow::new(
+                parent.upcast_ref::<gtk4::Widget>(),
+                store,
+                SetupCallbacks::default(),
+                None,
+            );
+            parent.set_child(Some(window.widget()));
+            window
+                .widgets()
+                .login_url_label
+                .set_text("https://cloud.example.com/login");
+            let button = find_button(window.widget().upcast_ref(), "Open Browser Again")
+                .expect("the waiting page offers it");
+            crate::ui::open::recorded::take();
+
+            button.emit_clicked();
+
+            assert_eq!(
+                crate::ui::open::recorded::take(),
+                vec![(
+                    "https://cloud.example.com/login".to_string(),
+                    Some(parent.clone())
+                )]
+            );
+            parent.destroy();
             reset_locale();
         });
     }

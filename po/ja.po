@@ -2257,6 +2257,39 @@ msgstr "サーバーのゴミ箱から {total} 件中 {count} 件を復元しま
 msgid "Items that could not be restored stay in the server trash."
 msgstr "復元できなかった項目はサーバーのゴミ箱に残ります。"
 
+msgid "{count} item was not tried."
+msgstr "{count} 件の項目は復元を試みていません。"
+
+msgid "{count} items were not tried."
+msgstr "復元を試みていない項目が {count} 件あります。"
+
+msgid "Restore from the server trash?"
+msgstr "サーバーのゴミ箱から復元しますか？"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "サーバーのゴミ箱にある {count} 件の項目を復元します。"
+
+msgid "{count} items in the server trash will be restored."
+msgstr "サーバーのゴミ箱にある項目 {count} 件をすべて復元します。"
+
+msgid "This includes items that are not shown in the list."
+msgstr "一覧に表示されていない項目も含まれます。"
+
+msgid "The server did not allow the restore."
+msgstr "サーバーが復元を許可しませんでした。"
+
+msgid "Already restored or removed from the server trash."
+msgstr "すでに復元されたか、サーバーのゴミ箱から削除されています。"
+
+msgid "The file is locked on the server. Try again later."
+msgstr "ファイルはサーバー上でロックされています。後でもう一度お試しください。"
+
+msgid "Not enough free space on the server."
+msgstr "サーバーの空き容量が不足しています。"
+
+msgid "The server returned HTTP {status}."
+msgstr "サーバーが HTTP {status} を返しました。"
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "サーバーのゴミ箱から復元…"

@@ -1040,7 +1040,7 @@ fn build_advanced_page(
         .pixel_size(16)
         .build();
     log_folder.add_suffix(&next);
-    log_folder.connect_activated(|_| open_log_folder());
+    log_folder.connect_activated(open_log_folder);
     logging_group.add(&log_folder);
 
     logging_group.add(
@@ -2231,16 +2231,13 @@ fn populate_remote_picker(
 /// result (e.g. a missing icon asset) reverts the switch to the real state
 /// and surfaces a toast.
 /// Open the log folder in the file manager, creating it when missing.
-fn open_log_folder() {
+fn open_log_folder(row: &libadwaita::ActionRow) {
     let directory = state_dir();
     if let Err(error) = std::fs::create_dir_all(&directory) {
         eprintln!("Settings: could not create log folder: {error}");
         return;
     }
-    let _ = gio::AppInfo::launch_default_for_uri(
-        &format!("file://{}", directory.display()),
-        None::<&gio::AppLaunchContext>,
-    );
+    crate::ui::open::open_path(crate::ui::open::window_of(row).as_ref(), &directory);
 }
 
 // ---------------------------------------------------------------------------

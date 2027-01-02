@@ -31,6 +31,7 @@ pub(crate) mod file_chooser;
 pub mod folder_emblems;
 pub mod folder_status;
 pub mod main_window;
+pub(crate) mod open;
 pub mod pending_changes;
 pub(crate) mod remote_picker;
 pub mod safety_review;

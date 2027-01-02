@@ -2105,6 +2105,39 @@ msgstr "Przywrócono {count} z {total} elementów z kosza serwera."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Elementy, których nie udało się przywrócić, pozostają w koszu serwera."
 
+msgid "{count} item was not tried."
+msgstr "Liczba elementów, których nie próbowano przywrócić: {count}."
+
+msgid "{count} items were not tried."
+msgstr "Nie próbowano przywrócić elementów (liczba: {count})."
+
+msgid "Restore from the server trash?"
+msgstr "Przywrócić z kosza na serwerze?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "Liczba elementów z kosza na serwerze do przywrócenia: {count}."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "Elementy z kosza na serwerze zostaną przywrócone (liczba: {count})."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Obejmuje to także elementy niewidoczne na liście."
+
+msgid "The server did not allow the restore."
+msgstr "Serwer nie zezwolił na przywrócenie."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Już przywrócono lub usunięto z kosza na serwerze."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "Plik jest zablokowany na serwerze. Spróbuj ponownie później."
+
+msgid "Not enough free space on the server."
+msgstr "Za mało wolnego miejsca na serwerze."
+
+msgid "The server returned HTTP {status}."
+msgstr "Serwer zwrócił HTTP {status}."
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "Przywróć z kosza serwera…"
