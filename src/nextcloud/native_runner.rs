@@ -363,8 +363,9 @@ fn listed(items: &[String], shown: usize) -> String {
     text
 }
 
-/// The activity-log text naming the folders that could not be listed and what
-/// the server has that could not be synchronized (#388, #389).
+/// The activity-log text naming the folders that could not be listed, what
+/// the server has that could not be synchronized, and how much it has no room
+/// for (#388, #389, #391).
 fn not_synced_note(summary: &native_engine::SyncSummary) -> Option<String> {
     let mut notes = Vec::new();
     if !summary.unlisted.is_empty() {
@@ -385,6 +386,13 @@ fn not_synced_note(summary: &native_engine::SyncSummary) -> Option<String> {
             summary.not_synced.len(),
             t("not synchronized, the name cannot be used on this system"),
             listed(&summary.not_synced, 10)
+        ));
+    }
+    if summary.over_quota > 0 {
+        notes.push(format!(
+            "({} {})",
+            summary.over_quota,
+            t("not uploaded, the storage on the server is full"),
         ));
     }
     if !summary.deletions_held_by.is_empty() {
@@ -490,6 +498,17 @@ mod tests {
             note.contains("while these names exist: docs/a\\b"),
             "{note}"
         );
+    }
+
+    #[test]
+    fn a_full_server_is_explained_in_the_log() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let summary = native_engine::SyncSummary {
+            over_quota: 3,
+            ..Default::default()
+        };
+        let note = not_synced_note(&summary).unwrap();
+        assert!(note.contains("(3 not uploaded, the storage"), "{note}");
     }
 
     fn account(provider: crate::nextcloud::provider::Provider, url: &str) -> AccountConfig {

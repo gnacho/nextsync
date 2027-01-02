@@ -609,6 +609,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("downloading {file}", "téléchargement de {file}"),
     ("inotify watches", "veilles inotify"),
     ("not synchronized, the name cannot be used on this system", "non synchronisé(s), le nom ne peut pas être utilisé sur ce système"),
+    ("not uploaded, the storage on the server is full", "non envoyés, l'espace de stockage du serveur est plein"),
     ("notify_push", "notify_push"),
     ("processing {file}", "traitement de {file}"),
     ("server state not checked", "état sur le serveur non vérifié"),

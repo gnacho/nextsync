@@ -3125,3 +3125,7 @@ msgstr "Чтобы использовать другое имя пользова
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Это имя пользователя теперь принадлежит другому человеку. Ничего не сохранено. Удалите учётную запись и добавьте её снова."
+
+#: src/nextcloud/native_runner.rs
+msgid "not uploaded, the storage on the server is full"
+msgstr "не отправлено, хранилище на сервере заполнено"

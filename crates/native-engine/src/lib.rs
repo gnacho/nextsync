@@ -309,6 +309,12 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether the server has no room for what was sent: it will not have it
+    /// until the user does something about it (#391).
+    pub fn is_over_quota(&self) -> bool {
+        matches!(self, Error::Http { status: 507, .. })
+    }
+
     /// Whether the journal itself is wrong, so only a rebuild can help.
     pub fn is_damaged_journal(&self) -> bool {
         matches!(self, Error::Db(e) if db::is_damage(e))

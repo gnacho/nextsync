@@ -3003,3 +3003,7 @@ msgstr "Para usar outro nome de usuário, adicione-o como uma nova conta."
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Este nome de usuário agora pertence a outra pessoa. Nada foi salvo. Remova a conta e adicione-a novamente."
+
+#: src/nextcloud/native_runner.rs
+msgid "not uploaded, the storage on the server is full"
+msgstr "não enviados, o armazenamento no servidor está cheio"

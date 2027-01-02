@@ -2984,3 +2984,7 @@ msgstr "別のユーザー名を使うには、新しいアカウントとして
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "このユーザー名は現在、別の人のものです。何も保存していません。アカウントを削除して追加し直してください。"
+
+#: src/nextcloud/native_runner.rs
+msgid "not uploaded, the storage on the server is full"
+msgstr "件はアップロードされていません。サーバーのストレージがいっぱいです"

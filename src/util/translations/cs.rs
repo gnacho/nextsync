@@ -609,6 +609,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("downloading {file}", "stahování {file}"),
     ("inotify watches", "inotify sledování"),
     ("not synchronized, the name cannot be used on this system", "nesynchronizováno, název nelze v tomto systému použít"),
+    ("not uploaded, the storage on the server is full", "neodesláno, úložiště na serveru je plné"),
     ("notify_push", "notify_push"),
     ("processing {file}", "zpracování {file}"),
     ("server state not checked", "stav na serveru nezkontrolován"),

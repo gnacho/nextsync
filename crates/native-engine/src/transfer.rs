@@ -507,7 +507,7 @@ pub fn upload(
                     return Ok(etag);
                 }
                 Err(e) => {
-                    let retry = retryable(&e);
+                    let retry = retry_now(&e);
                     last = Some(e);
                     if !retry || attempt == max_retries {
                         break;
@@ -543,6 +543,11 @@ pub(crate) fn retryable(e: &Error) -> bool {
         Error::Transport(_) => true,
         _ => false,
     }
+}
+
+/// Whether to try again in this same run. A full quota stays full (#391).
+fn retry_now(e: &Error) -> bool {
+    retryable(e) && !e.is_over_quota()
 }
 
 /// The date to send with a file, if the server can store it. Nextcloud answers
@@ -829,7 +834,7 @@ fn chunked_v2(
                     break;
                 }
                 Err(e) => {
-                    let retry = retryable(&e);
+                    let retry = retry_now(&e);
                     last = Some(e);
                     if !retry || attempt == max_retries {
                         break;
@@ -935,7 +940,7 @@ fn tus(
             let resp = match resp {
                 Ok(r) => r,
                 Err(e) => {
-                    let retry = retryable(&e);
+                    let retry = retry_now(&e);
                     last = Some(e);
                     if !retry || attempt == max_retries {
                         break;
@@ -964,7 +969,7 @@ fn tus(
                     url: space_root.to_string(),
                     body: "tus create".into(),
                 };
-                let retry = retryable(&e);
+                let retry = retry_now(&e);
                 last = Some(e);
                 if !retry || attempt == max_retries {
                     break;
@@ -1005,7 +1010,7 @@ fn tus(
                     url: location_url,
                     body: "tus head".into(),
                 };
-                let retry = retryable(&e);
+                let retry = retry_now(&e);
                 last = Some(e);
                 if !retry || attempt == max_retries {
                     break;
@@ -1014,7 +1019,7 @@ fn tus(
                 continue;
             }
             Err(e) => {
-                let retry = retryable(&e);
+                let retry = retry_now(&e);
                 last = Some(e);
                 if !retry || attempt == max_retries {
                     break;
@@ -1098,8 +1103,9 @@ fn tus(
             reporter.finish();
             return Ok(etag);
         }
+        let full = failed.as_ref().is_some_and(Error::is_over_quota);
         last = failed;
-        if attempt == max_retries {
+        if full || attempt == max_retries {
             break;
         }
         backoff(attempt);

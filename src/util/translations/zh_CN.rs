@@ -566,6 +566,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("deleting {file}", "正在删除 {file}"),
     ("downloading {file}", "正在下载 {file}"),
     ("not synchronized, the name cannot be used on this system", "项未同步，此系统无法使用该名称"),
+    ("not uploaded, the storage on the server is full", "项未上传，服务器存储空间已满"),
     ("processing {file}", "正在处理 {file}"),
     ("server state not checked", "未检查服务器状态"),
     ("shared", "共享"),

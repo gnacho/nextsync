@@ -512,6 +512,8 @@ pub struct SyncSummary {
     pub deletions_held_by: Vec<String>,
     /// Folders the server listing failed for, and why.
     pub unlisted: Vec<(String, String)>,
+    /// Files and folders the server has no room for (507, #391).
+    pub over_quota: u32,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -564,6 +566,36 @@ fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
         }
         a.consume(n);
         b.consume(n);
+    }
+}
+
+/// The folders a file did not fit in during this run, with its size. There is
+/// no point in sending another new one of that size there, as in the official
+/// client (nc-desktop `src/libsync/propagateupload.cpp`, `_folderQuota`). A
+/// quota can belong to one folder only, when somebody else shares it.
+#[derive(Default)]
+struct FullFolders(Mutex<(BTreeMap<String, u64>, u32)>);
+
+impl FullFolders {
+    fn lock(&self) -> MutexGuard<'_, (BTreeMap<String, u64>, u32)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn has_no_room(&self, rel: &str, size: u64) -> bool {
+        let refused = self.lock().0.get(&parent_dir(rel)).copied();
+        refused.is_some_and(|refused| size >= refused)
+    }
+
+    fn note(&self, rel: &str, size: u64) {
+        let mut full = self.lock();
+        full.1 += 1;
+        let refused = full.0.entry(parent_dir(rel)).or_insert(size);
+        *refused = size.min(*refused);
+    }
+
+    /// How many files did not fit.
+    fn refused(&self) -> u32 {
+        self.lock().1
     }
 }
 
@@ -884,6 +916,7 @@ impl Engine {
                 Err(e) => {
                     eprintln!("{} failed: {e}", action.rel());
                     summary.errors += 1;
+                    summary.over_quota += u32::from(e.is_over_quota());
                     // The source of a failed move is still on disk too.
                     match action {
                         Action::DeleteLocal { rel } | Action::MoveLocal { from: rel, .. } => {
@@ -1006,6 +1039,7 @@ impl Engine {
             let done = std::sync::atomic::AtomicU32::new(0);
             let failures = std::sync::Mutex::new(Vec::<String>::new());
             let dirs = std::sync::Mutex::new(BTreeSet::<String>::new());
+            let full = FullFolders::default();
             let ok_paths = std::sync::Mutex::new(Vec::<(String, Option<String>)>::new());
             let failed_paths = std::sync::Mutex::new(Vec::<(String, String, String)>::new());
             std::thread::scope(|scope| {
@@ -1018,7 +1052,18 @@ impl Engine {
                         let Some(action) = upload_jobs.get(index) else {
                             break;
                         };
-                        match self.run_upload(&http, &endpoints, action, &loc, &rem, sink, cancel) {
+                        let size = loc.get(action.rel()).map_or(0, |l| l.size);
+                        let is_new = !rem.contains_key(action.rel());
+                        let sent = if is_new && full.has_no_room(action.rel(), size) {
+                            Err(Error::Http {
+                                status: 507,
+                                url: self.url(&endpoints, action.rel()),
+                                body: "not sent, its folder is full".into(),
+                            })
+                        } else {
+                            self.run_upload(&http, &endpoints, action, &loc, &rem, sink, cancel)
+                        };
+                        match sent {
                             Ok((dir, etag)) => {
                                 done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                 if let Ok(mut paths) = ok_paths.lock() {
@@ -1037,6 +1082,9 @@ impl Engine {
                             Err(Error::Cancelled) => break,
                             Err(e) => {
                                 eprintln!("{} failed: {e}", action.rel());
+                                if e.is_over_quota() {
+                                    full.note(action.rel(), size);
+                                }
                                 if let Ok(mut paths) = failed_paths.lock() {
                                     paths.push((
                                         action.rel().to_string(),
@@ -1053,6 +1101,7 @@ impl Engine {
                 }
             });
             summary.uploaded += done.load(std::sync::atomic::Ordering::SeqCst);
+            summary.over_quota += full.refused();
             if let Ok(paths) = ok_paths.into_inner() {
                 for (path, etag) in paths {
                     let _ = db.clear_failure(&path);

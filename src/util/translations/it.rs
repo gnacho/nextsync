@@ -566,6 +566,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("deleting {file}", "eliminazione di {file}"),
     ("downloading {file}", "download di {file}"),
     ("not synchronized, the name cannot be used on this system", "non sincronizzati, il nome non può essere usato su questo sistema"),
+    ("not uploaded, the storage on the server is full", "non caricati, lo spazio di archiviazione sul server è esaurito"),
     ("processing {file}", "elaborazione di {file}"),
     ("server state not checked", "stato sul server non verificato"),
     ("shared", "condivisa"),
