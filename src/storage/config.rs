@@ -3165,6 +3165,36 @@ mod tests {
         assert!(!previous(&identified).exists() && !previous(&unidentified).exists());
     }
 
+    #[test]
+    fn an_import_that_cannot_save_keeps_the_journals() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let store = ConfigStore::with_path(path.clone());
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let root = dir.path().join("one");
+        store
+            .add_folder(&alice, &folder_fixture(root.to_str().unwrap(), "/A"))
+            .unwrap();
+        let journal = journal_in(&root, Some("x"));
+        let before = store.load().unwrap();
+        // Directories where `save` wants its temporary files. The backup uses
+        // other names, so only the save fails.
+        let next = TMP_SEQUENCE.load(Ordering::Relaxed);
+        for sequence in next..next + 2000 {
+            let name = format!("settings.json.tmp-{}-{sequence}", std::process::id());
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+
+        let error = store.import(&Config::default()).unwrap_err();
+
+        assert!(error.message.starts_with("Could not save "), "{error}");
+        assert!(store.backup_path().is_file());
+        assert_eq!(store.load().unwrap(), before);
+        assert!(journal.is_file() && !previous(&journal).exists());
+    }
+
     /// "Sign in again" with another user before the first run gave the journal
     /// its identity: the engine would adopt it for the new user.
     #[test]

@@ -38,6 +38,7 @@
 //!   private validator in `storage::config`.
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 
 use libadwaita::prelude::*;
@@ -2762,16 +2763,19 @@ fn import_configuration(
             let Ok(file) = result else {
                 return;
             };
-            let imported = std::fs::read(file.path().unwrap_or_default())
-                .map_err(|error| ConfigError::new(error.to_string()))
-                .and_then(|content| parse_export(&content));
-            let dialog = match imported {
+            let dialog = match read_export(&file.path().unwrap_or_default()) {
                 Ok(config) => import_confirmation(&store, config, &callbacks, parent.clone()),
                 Err(error) => import_failure(&error),
             };
             dialog.present(parent.as_ref());
         },
     );
+}
+
+/// The configuration in the file the user chose.
+fn read_export(path: &Path) -> Result<Config, ConfigError> {
+    let content = std::fs::read(path).map_err(|error| ConfigError::new(error.to_string()))?;
+    parse_export(&content)
 }
 
 /// Ask before replacing the configuration. `parent` is for the error dialog,
@@ -3119,6 +3123,22 @@ mod tests {
             assert_eq!(failure.body(), "This file is not a NextSync configuration.");
             reset_locale();
         });
+    }
+
+    /// `validate_config` would take an empty object and wipe the settings
+    /// (issue #398).
+    #[test]
+    fn the_chosen_file_has_to_be_an_export() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("export.json");
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!(
+            read_export(&file).unwrap_err().message,
+            "This file is not a NextSync configuration."
+        );
+        std::fs::write(&file, r#"{"schema_version": 7, "accounts": []}"#).unwrap();
+        assert!(read_export(&file).unwrap().accounts.is_empty());
+        assert!(read_export(&dir.path().join("missing.json")).is_err());
     }
 
     // ---- i18n --------------------------------------------------------------
