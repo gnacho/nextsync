@@ -1037,15 +1037,18 @@ fn folders_on(accounts: &[AccountConfig], local_root: &str) -> usize {
 }
 
 /// What makes a folder pair, including the space its fingerprint leaves out.
+/// A trailing slash or a symlink does not make it another pair: its journal
+/// stays.
 fn folder_pairs(account: &AccountConfig) -> Vec<(String, Option<String>)> {
     account
         .folders
         .iter()
         .map(|folder| {
+            let local_root = canonical_sync_root(Path::new(&folder.local_root));
             let id = folder_fingerprint(
                 &account.server_url,
                 &account.login_name,
-                &folder.local_root,
+                &local_root.to_string_lossy(),
                 &folder.remote_path,
             );
             (id, folder.space_id.clone())
@@ -3103,6 +3106,32 @@ mod tests {
 
         assert!(kept.is_file());
         assert!(!dropped.exists() && previous(&dropped).is_file());
+    }
+
+    #[test]
+    fn importing_keeps_the_journal_of_a_folder_written_another_way() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        for (root, remote) in [(&one, "/A"), (&two, "/B")] {
+            store
+                .add_folder(&alice, &folder_fixture(root.to_str().unwrap(), remote))
+                .unwrap();
+        }
+        let (identified, unidentified) = (journal_in(&one, Some("x")), journal_in(&two, None));
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&two, &link).unwrap();
+        let mut config = store.load().unwrap();
+        config.accounts[0].folders[0].local_root = format!("{}/", one.display());
+        config.accounts[0].folders[1].local_root = link.to_string_lossy().into_owned();
+
+        store.import(&config).unwrap();
+
+        assert!(identified.is_file() && unidentified.is_file());
+        assert!(!previous(&identified).exists() && !previous(&unidentified).exists());
     }
 
     /// "Sign in again" with another user before the first run gave the journal
