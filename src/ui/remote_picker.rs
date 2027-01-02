@@ -10,6 +10,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use libadwaita::prelude::*;
 
+use crate::nextcloud::api::ApiError;
 use crate::storage::config::normalize_remote_path;
 use crate::util::i18n::t;
 
@@ -63,6 +64,15 @@ fn suggestion(candidates: &[String], synced: &[String]) -> Option<usize> {
     candidates.iter().position(|candidate| {
         sync_state(candidate, synced) == SyncState::Free && normalize_remote_path(candidate).is_ok()
     })
+}
+
+/// Why a folder or space list is empty. A refused certificate is named
+/// (issue #513); anything else reads as `otherwise`.
+pub(crate) fn listing_failure(error: Option<&ApiError>, otherwise: &str) -> String {
+    match error {
+        Some(error @ ApiError::Certificate) => error.message(),
+        _ => otherwise.to_string(),
+    }
 }
 
 /// Refuse a remote folder nobody named (`typed` empty) when the one the dialog

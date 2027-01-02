@@ -60,7 +60,7 @@ use crate::storage::config::{
     AccountConfig, Config, ConfigError, ConfigStore, FolderConfig, GeneralConfig, LoggingConfig,
     DEFAULT_PATTERNS,
 };
-use crate::ui::remote_picker::{check_default_remote, RemotePicker};
+use crate::ui::remote_picker::{check_default_remote, listing_failure, RemotePicker};
 use crate::util::i18n::t;
 use crate::util::paths::{self, state_dir};
 
@@ -2282,6 +2282,8 @@ enum RemoteFolderLookup {
     Network,
     /// The server answered, but the listing was refused: broken or too large.
     Unreadable,
+    /// The server certificate was refused.
+    Certificate,
 }
 
 /// Map the resolved keyring credential and the remote-folder fetch into a
@@ -2300,6 +2302,7 @@ fn classify_remote_lookup(
         Some((_password, folders)) => match folders {
             Ok(list) => RemoteFolderLookup::Ok(list),
             Err(ApiError::AuthRejected) => RemoteFolderLookup::AuthFailed,
+            Err(ApiError::Certificate) => RemoteFolderLookup::Certificate,
             Err(ApiError::InvalidResponse | ApiError::TooLarge) => RemoteFolderLookup::Unreadable,
             Err(_) => RemoteFolderLookup::Network,
         },
@@ -2330,17 +2333,18 @@ fn populate_opencloud_space_combo(
     let account_id_for_lookup = account_id.clone();
     let server_for_lookup = server.clone();
     let username_for_lookup = username.clone();
-    let handle = gio::spawn_blocking(move || -> Option<Vec<OpenCloudSpace>> {
+    let handle = gio::spawn_blocking(move || -> Result<Vec<OpenCloudSpace>, Option<ApiError>> {
         let password = CredentialsStore::get_for_account(
             &account_id_for_lookup,
             &server_for_lookup,
             &username_for_lookup,
         )
         .ok()
-        .flatten()?;
+        .flatten()
+        .ok_or(None)?;
         NextcloudApi::new()
             .list_opencloud_spaces(&server_for_lookup, &username_for_lookup, &password)
-            .ok()
+            .map_err(Some)
     });
     let controls = controls.clone();
     glib::spawn_future_local(async move {
@@ -2350,9 +2354,13 @@ fn populate_opencloud_space_combo(
             status,
             spaces: spaces_for_fill,
         } = controls.clone();
-        let Some(list) = handle.await.ok().flatten() else {
-            status.set_text(t("Could not list the spaces."));
-            return;
+        let list = match handle.await.unwrap_or(Err(None)) {
+            Ok(list) => list,
+            Err(error) => {
+                let generic = t("Could not list the spaces.");
+                status.set_text(&listing_failure(error.as_ref(), generic));
+                return;
+            }
         };
         let model = gtk4::StringList::new(&[]);
         for space in &list {
@@ -2412,24 +2420,26 @@ fn populate_opencloud_remote_picker(
     let picker = controls.picker.clone();
     let status = controls.status.clone();
     let space_for_marks = space_id.clone();
-    let handle = gio::spawn_blocking(move || -> Option<Vec<String>> {
-        let space = space_id?;
+    let handle = gio::spawn_blocking(move || -> Result<Vec<String>, Option<ApiError>> {
+        let space = space_id.ok_or(None)?;
         let password = CredentialsStore::get_for_account(&account_id, &server, &username)
             .ok()
-            .flatten()?;
+            .flatten()
+            .ok_or(None)?;
         NextcloudApi::new()
             .list_opencloud_space_folders(&server, &username, &password, &space)
-            .ok()
+            .map_err(Some)
     });
     glib::spawn_future_local(async move {
-        match handle.await {
-            Ok(Some(folders)) => {
+        match handle.await.unwrap_or(Err(None)) {
+            Ok(folders) => {
                 let message = picker.fill(&folders, space_for_marks.as_deref());
                 picker.report(&status, message);
             }
-            _ => {
+            Err(error) => {
                 picker.fill(&[], space_for_marks.as_deref());
-                picker.report(&status, t("Could not list the remote folders."));
+                let generic = t("Could not list the remote folders.");
+                picker.report(&status, &listing_failure(error.as_ref(), generic));
             }
         }
     });
@@ -2494,6 +2504,9 @@ fn populate_remote_picker(
             }
             RemoteFolderLookup::Unreadable => {
                 picker.report(&status, t("Could not list the remote folders."));
+            }
+            RemoteFolderLookup::Certificate => {
+                picker.report(&status, &ApiError::Certificate.message());
             }
         }
     });
@@ -3504,6 +3517,18 @@ mod tests {
             window.destroy();
             reset_locale();
         });
+    }
+
+    /// Issue #513.
+    #[test]
+    fn a_refused_certificate_is_named_in_the_add_folder_dialog() {
+        for provider in [Provider::Nextcloud, Provider::OpenCloud] {
+            add_folder_dialog_says(
+                crate::ui::test_helpers::self_signed_server(),
+                provider,
+                crate::nextcloud::api::CERTIFICATE_MESSAGE,
+            );
+        }
     }
 
     /// Press "Add" with an empty remote folder for `alice`, next to folders

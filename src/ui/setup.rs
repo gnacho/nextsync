@@ -69,7 +69,7 @@ use crate::storage::config::{
     account_id, default_sync_root_for, expanduser, normalize_remote_path, normalize_server_url,
     require_separate, AccountConfig, Config, ConfigError, ConfigStore, FolderConfig,
 };
-use crate::ui::remote_picker::{check_default_remote, RemotePicker};
+use crate::ui::remote_picker::{check_default_remote, listing_failure, RemotePicker};
 use crate::util::i18n::t;
 
 const WINDOW_TITLE: &str = "Add Account";
@@ -118,6 +118,8 @@ struct WizardState {
     /// Bumped on every sign-in, so that what the server says later about the
     /// previous account is ignored.
     sign_in: u64,
+    /// Why the spaces could not be listed.
+    space_refusal: Option<ApiError>,
 }
 
 /// A password in the keyring that no account uses yet.
@@ -1085,18 +1087,21 @@ fn start_space_discovery(ctx: &SetupContext, server: &str, username: &str, passw
     let server = server.to_string();
     let username = username.to_string();
     let password = password.to_string();
-    let discovery = gio::spawn_blocking(move || -> Vec<OpenCloudSpace> {
-        NextcloudApi::new()
-            .list_opencloud_spaces(&server, &username, &password)
-            .unwrap_or_default()
+    let discovery = gio::spawn_blocking(move || {
+        NextcloudApi::new().list_opencloud_spaces(&server, &username, &password)
     });
     let ctx = ctx.clone();
     let sign_in = ctx.state.borrow().sign_in;
     glib::spawn_future_local(async move {
-        let spaces = discovery.await.unwrap_or_else(|_| Vec::new());
+        let answer = discovery.await;
         if ctx.state.borrow().sign_in != sign_in {
             return;
         }
+        let (spaces, refusal) = match answer {
+            Ok(Ok(spaces)) => (spaces, None),
+            Ok(Err(error)) => (Vec::new(), Some(error)),
+            Err(_) => (Vec::new(), None),
+        };
         // The personal space is the sane default; a received share is only
         // used when the account has nothing else (issue #327).
         let default_index = default_opencloud_space_index(&spaces, None);
@@ -1109,6 +1114,7 @@ fn start_space_discovery(ctx: &SetupContext, server: &str, username: &str, passw
             let mut state = ctx.state.borrow_mut();
             state.spaces = spaces;
             state.space_id = space_id;
+            state.space_refusal = refusal;
         }
         update_space_label(&ctx, default_name.as_deref());
     });
@@ -1129,8 +1135,9 @@ fn update_space_label(ctx: &SetupContext, default_space_name: Option<&str>) {
             ctx.widgets.space_label.set_visible(true);
         }
         None => {
-            ctx.widgets.space_label.set_text(t(
-                "No space discovered for this account. Sign in again to retry the discovery.",
+            ctx.widgets.space_label.set_text(&listing_failure(
+                ctx.state.borrow().space_refusal.as_ref(),
+                t("No space discovered for this account. Sign in again to retry the discovery."),
             ));
             ctx.widgets.space_label.set_visible(true);
         }
@@ -1152,10 +1159,11 @@ fn present_add_folder_dialog(
     if opencloud && spaces.is_empty() {
         // The engine requires a space id; without one the folder cannot
         // sync, so block the dialog instead of accepting a doomed folder.
-        present_folder_error(
-            ctx,
+        let message = listing_failure(
+            ctx.state.borrow().space_refusal.as_ref(),
             t("No OpenCloud space was discovered for this account. Sign in again to retry the discovery."),
         );
+        present_folder_error(ctx, &message);
         return;
     }
     let reopened = previous.is_some();
@@ -1918,11 +1926,13 @@ fn fetch_wizard_remote_folders(
     api: &NextcloudApi,
     server: &str,
     username: &str,
-) -> Option<Vec<String>> {
+) -> Result<Vec<String>, Option<ApiError>> {
     let password = wizard_remote_picker_password(server, username)
         .ok()
-        .flatten()?;
-    api.list_remote_folders(server, username, &password).ok()
+        .flatten()
+        .ok_or(None)?;
+    api.list_remote_folders(server, username, &password)
+        .map_err(Some)
 }
 
 /// Fill the wizard's remote-folder dropdown with the top-level folders of one
@@ -1943,26 +1953,29 @@ fn populate_wizard_space_picker(
     let space_for_marks = space.clone();
     let picker = picker.clone();
     let status = status.clone();
-    let handle = gio::spawn_blocking(move || -> Option<Vec<String>> {
-        let space = space?;
+    let handle = gio::spawn_blocking(move || -> Result<Vec<String>, Option<ApiError>> {
+        let space = space.ok_or(None)?;
         let password = wizard_remote_picker_password(&server, &username)
             .ok()
-            .flatten()?;
+            .flatten()
+            .ok_or(None)?;
         NextcloudApi::new()
             .list_opencloud_space_folders(&server, &username, &password, &space)
-            .ok()
+            .map_err(Some)
     });
     glib::spawn_future_local(async move {
-        match handle.await {
-            Ok(Some(folders)) => {
+        let answer = handle.await.unwrap_or(Err(None));
+        match answer {
+            Ok(folders) => {
                 let message = picker.fill(&folders, space_for_marks.as_deref());
                 picker.report(&status, message);
             }
             // The dialog stays usable: the manual entry is the source of
             // truth, an empty list just offers no shortcuts.
-            _ => {
+            Err(error) => {
                 picker.fill(&[], space_for_marks.as_deref());
-                picker.report(&status, t("Could not list the remote folders."));
+                let generic = t("Could not list the remote folders.");
+                picker.report(&status, &listing_failure(error.as_ref(), generic));
             }
         }
     });
@@ -1989,13 +2002,16 @@ fn populate_wizard_remote_picker(ctx: &SetupContext, picker: &RemotePicker, stat
             return;
         };
         match folders {
-            Some(folders) => {
+            Ok(folders) => {
                 let message = picker.fill(&folders, None);
                 picker.report(&status, message);
             }
             // The dialog stays usable: the manual entry is the source of
             // truth, an empty list just offers no shortcuts.
-            None => picker.report(&status, t("Could not list the remote folders.")),
+            Err(error) => {
+                let generic = t("Could not list the remote folders.");
+                picker.report(&status, &listing_failure(error.as_ref(), generic));
+            }
         }
     });
 }
@@ -2917,7 +2933,7 @@ mod tests {
         let api = NextcloudApi::with_http(Box::new(webdav));
         let folders = fetch_wizard_remote_folders(&api, server, username);
         assert!(
-            folders.is_none(),
+            folders.is_err(),
             "no password in the store → no listing, dropdown stays empty"
         );
         assert!(
@@ -3509,6 +3525,38 @@ mod tests {
         let started = std::time::Instant::now();
         crate::ui::test_helpers::pump_until(|| {
             started.elapsed() > std::time::Duration::from_millis(milliseconds)
+        });
+    }
+
+    #[test]
+    fn a_refused_certificate_is_named_by_the_wizard_folder_lists() {
+        use crate::ui::test_helpers::{label_texts, pump_until, self_signed_server};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let server = self_signed_server();
+            let (parent, window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            let ctx = &window.context;
+            let root = parent.clone().upcast::<gtk4::Widget>();
+            let said = || label_texts(&root).contains(&CERTIFICATE_MESSAGE.into());
+
+            present_add_folder_dialog(ctx, None, None);
+            pump_until(said);
+            assert!(said(), "{:?}", label_texts(&root));
+            parent.visible_dialog().unwrap().force_close();
+
+            ctx.state.borrow_mut().provider = Provider::OpenCloud;
+            let status = gtk4::Label::new(None);
+            let picker = RemotePicker::new(&libadwaita::EntryRow::new(), Vec::new(), false);
+            populate_wizard_space_picker(&server, "alice", Some("one"), &picker, &status);
+            pump_until(|| !status.text().is_empty());
+            assert_eq!(status.text(), CERTIFICATE_MESSAGE);
+
+            start_space_discovery(ctx, &server, "alice", "secret");
+            pump_until(|| !ctx.widgets.space_label.text().is_empty());
+            assert_eq!(ctx.widgets.space_label.text(), CERTIFICATE_MESSAGE);
+            present_add_folder_dialog(ctx, None, None);
+            assert_eq!(ctx.widgets.folder_error.text(), CERTIFICATE_MESSAGE);
+            parent.destroy();
+            reset_locale();
         });
     }
 
