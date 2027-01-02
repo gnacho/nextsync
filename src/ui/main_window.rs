@@ -1313,7 +1313,8 @@ impl MainWindow {
 
     /// Slide back to the synchronization view from the Add Account wizard.
     fn close_add_account(&mut self) {
-        if self.setup_window.take().is_some() {
+        if let Some(setup) = self.setup_window.take() {
+            setup.close();
             if let Some(child) = self.root_stack.child_by_name("add-account") {
                 self.root_stack.remove(&child);
             }
@@ -4184,6 +4185,82 @@ mod tests {
                 window.content_stack.visible_child_name().as_deref(),
                 Some("account")
             );
+            reset_locale();
+        });
+    }
+
+    /// Issue #404: the back arrow is the only way out of the wizard.
+    #[test]
+    fn leaving_the_wizard_cancels_the_browser_sign_in() {
+        use crate::ui::test_helpers::{entry_row, http_server};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempfile::tempdir().unwrap();
+            let roots = [dir.path().join("a"), dir.path().join("b")];
+            let (_app, main) = window_with_folders(dir.path(), [&roots[0], &roots[1]]);
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let (server, requests) = http_server(move |request| {
+                let host = request
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("host: ")
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_default();
+                let body = if request.starts_with("POST /index.php/login/v2 ") {
+                    format!(
+                        r#"{{"poll":{{"token":"t","endpoint":"http://{host}/poll"}},"login":"http://{host}/login"}}"#
+                    )
+                } else if request.starts_with("POST /poll ") {
+                    let _ = held.recv();
+                    format!(
+                        r#"{{"server":"http://{host}","loginName":"alice","appPassword":"fresh"}}"#
+                    )
+                } else {
+                    String::new()
+                };
+                (200, body)
+            });
+
+            main.borrow_mut().show_add_account();
+            let root = main.borrow().root_stack.clone().upcast::<gtk4::Widget>();
+            let wizard = main.borrow().root_stack.visible_child().unwrap();
+            entry_row(&wizard, "Nextcloud server URL").set_text(&server);
+            let page = entry_row(&wizard, "Nextcloud server URL")
+                .ancestor(gtk4::Stack::static_type())
+                .and_downcast::<gtk4::Stack>()
+                .unwrap();
+            let server_page = page.child_by_name("server").unwrap();
+            find_button_label(&server_page, "Continue")
+                .unwrap()
+                .emit_clicked();
+            let browser = crate::ui::test_helpers::descendants(&root)
+                .into_iter()
+                .filter_map(|widget| widget.downcast::<libadwaita::ActionRow>().ok())
+                .find(|row| row.title() == "Sign in with browser")
+                .unwrap();
+            browser.emit_by_name::<()>("activated", &[]);
+            let seen = |start: &str| {
+                let line = std::cell::RefCell::new(String::new());
+                pump_until(|| {
+                    if let Ok(request) = requests.try_recv() {
+                        *line.borrow_mut() = request;
+                    }
+                    !line.borrow().is_empty()
+                });
+                assert!(line.borrow().starts_with(start), "{}", line.borrow());
+            };
+            seen("POST /index.php/login/v2 ");
+            // One poll is on its way when the user leaves.
+            let waited = std::time::Instant::now();
+            pump_until(|| waited.elapsed() > std::time::Duration::from_millis(3000));
+
+            main.borrow_mut().back_from_overlay();
+            assert!(main.borrow().setup_window.is_none());
+            drop(release);
+            seen("POST /poll ");
+            seen("DELETE /ocs/v2.php/core/apppassword");
             reset_locale();
         });
     }

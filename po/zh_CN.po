@@ -2513,6 +2513,10 @@ msgid "The missing files could not be restored. Nothing was changed."
 msgstr "无法恢复缺失的文件。未进行任何更改。"
 
 #: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed. Try again in a moment."
+msgstr "无法恢复缺失的文件。未进行任何更改。请稍后重试。"
+
+#: src/core/scheduler.rs
 msgid "Synchronization is paused"
 msgstr "同步已暂停"
 
@@ -2955,6 +2959,14 @@ msgstr "用户名属于另一个用户"
 msgid "Synchronization blocked: the user name belongs to another user"
 msgstr "同步受阻：用户名属于另一个用户"
 
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, rename them without backslashes or unreadable characters"
+msgstr "项未同步，请重命名，去掉反斜杠或无法识别的字符"
+
+#: src/nextcloud/native_runner.rs
+msgid "not uploaded, the storage on the server is full"
+msgstr "项未上传，服务器存储空间已满"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "默认的远程文件夹会与您已同步的某个文件夹重叠。请选择一个远程文件夹。"
 
@@ -2973,3 +2985,19 @@ msgstr "服务器报告了内部错误（HTTP {status}）"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "服务器当前不可用 (HTTP {status})"
+
+#: src/nextcloud/api.rs
+msgid "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so."
+msgstr "服务器证书无效或不受信任。此计算机必须信任签发该证书的机构，并且证书必须在有效期内且与服务器地址匹配。即便如此，自签名证书仍可能被拒绝。"
+
+#: src/ui/setup.rs
+msgid "The remote folder could not be checked."
+msgstr "无法检查远程文件夹。"
+
+#: src/ui/safety_review.rs
+msgid "The remote folder could not be checked. If it contains files, they will be merged with the local ones."
+msgstr "无法检查远程文件夹。如果其中包含文件，它们将与本地文件合并。"
+
+#: src/ui/setup.rs
+msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
+msgstr "现在要连接 {account} 并开始同步 {count} 个文件夹（{folders}）吗？"

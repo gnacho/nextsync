@@ -2749,6 +2749,10 @@ msgid "The missing files could not be restored. Nothing was changed."
 msgstr "Les fichiers manquants n'ont pas pu être restaurés. Rien n'a été modifié."
 
 #: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed. Try again in a moment."
+msgstr "Les fichiers manquants n'ont pas pu être restaurés. Rien n'a été modifié. Réessayez dans un instant."
+
+#: src/core/scheduler.rs
 msgid "Synchronization is paused"
 msgstr "La synchronisation est en pause"
 
@@ -3212,6 +3216,14 @@ msgstr "Le nom d'utilisateur appartient à un autre utilisateur"
 msgid "Synchronization blocked: the user name belongs to another user"
 msgstr "Synchronisation bloquée : le nom d'utilisateur appartient à un autre utilisateur"
 
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, rename them without backslashes or unreadable characters"
+msgstr "non synchronisés, renommez-les sans barre oblique inverse ni caractère illisible"
+
+#: src/nextcloud/native_runner.rs
+msgid "not uploaded, the storage on the server is full"
+msgstr "non envoyés, l'espace de stockage du serveur est plein"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "Le dossier distant par défaut chevaucherait un dossier déjà synchronisé. Choisissez un dossier distant."
 
@@ -3230,3 +3242,19 @@ msgstr "Le serveur a signalé une erreur interne (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "Le serveur n'est pas disponible pour le moment (HTTP {status})"
+
+#: src/nextcloud/api.rs
+msgid "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so."
+msgstr "Le certificat du serveur n'est pas valide ou n'est pas approuvé. Cet ordinateur doit faire confiance à l'autorité qui l'a signé, et le certificat doit être en cours de validité et correspondre à l'adresse du serveur. Même dans ce cas, un certificat auto-signé peut être refusé."
+
+#: src/ui/setup.rs
+msgid "The remote folder could not be checked."
+msgstr "Le dossier distant n'a pas pu être vérifié."
+
+#: src/ui/safety_review.rs
+msgid "The remote folder could not be checked. If it contains files, they will be merged with the local ones."
+msgstr "Le dossier distant n'a pas pu être vérifié. S'il contient des fichiers, ils seront fusionnés avec les fichiers locaux."
+
+#: src/ui/setup.rs
+msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
+msgstr "Connecter {account} et commencer à synchroniser {count} dossier(s) ({folders}) maintenant ?"

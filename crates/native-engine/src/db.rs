@@ -1,5 +1,6 @@
 //! Persistent sync journal.
 
+use crate::unsynced_local::{Memory, MEMORY};
 use crate::{Error, Result};
 use rusqlite::{params, Connection, ErrorCode, OpenFlags, Row};
 use std::collections::{btree_map, BTreeMap, BTreeSet, HashMap};
@@ -24,6 +25,14 @@ const CHECKED: &str = "checked";
 /// `meta` key that is there from a rebuild until a run reconciles everything.
 /// Holds what to tell the user, and nothing once that was said.
 const REBUILT: &str = "rebuilt";
+
+/// Suffix of the file next to the journal that names the remote folder of the
+/// last finished run (#485).
+const SYNCED: &str = ".synced";
+
+/// What to tell the user about a journal that lost everything.
+const EMPTY: &str = "the synchronization history was lost and has been started again. \
+                     Files deleted recently may come back";
 
 /// Every open pays for `quick_check`, which finds an index with missing or
 /// extra rows. `integrity_check` also compares their contents but takes ten
@@ -51,6 +60,12 @@ impl StateDb {
         Self::prepare(sound(connect(path)?, path, false)?)
     }
 
+    /// Rebuild a journal if the full check finds damage. For when an operation
+    /// failed because of it: [`Self::open`] may see nothing wrong (#467).
+    pub fn repair(path: &Path) -> Result<()> {
+        sound(connect(path)?, path, true).map(drop)
+    }
+
     /// Open a journal without checking it, for the thread that draws the
     /// window: the check takes a tenth of a second for 100,000 rows, and a
     /// rebuild far longer. Only for [`Self::forget`] and
@@ -75,6 +90,9 @@ impl StateDb {
 
     /// As [`Self::open`], but what a damaged journal still holds goes to memory.
     fn open_for_dry_run(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Self::prepare(Connection::open_in_memory()?);
+        }
         let conn = connect(path)?;
         if damage(&conn, false)?.is_none() {
             return Self::prepare(conn);
@@ -94,8 +112,13 @@ impl StateDb {
     /// sets them aside when a folder is added, so the ones that get here belong
     /// to a folder that was already configured, and are adopted.
     ///
+    /// An empty or missing journal, of a folder that has finished a run with
+    /// this remote, lost its history: it starts again as a rebuilt one (#485).
+    /// Whoever wants a folder to start over uses [`set_aside`].
+    ///
     /// A dry run changes nothing: it plans against an empty journal instead.
     pub fn open_for(path: &Path, identity: &str, dry_run: bool) -> Result<Self> {
+        let mark = with_suffix(path, SYNCED);
         let db = if dry_run {
             Self::open_for_dry_run(path)?
         } else {
@@ -105,8 +128,21 @@ impl StateDb {
             Some(stored) if stored == identity => return Ok(db),
             Some(_) => {}
             None => {
-                if !dry_run {
-                    db.set_meta(IDENTITY, identity)?;
+                let lost = db.count()? == 0
+                    && std::fs::read_to_string(&mark).is_ok_and(|synced| synced == identity);
+                let db = match (lost, dry_run) {
+                    (false, true) => return Ok(db),
+                    (true, true) => Self::prepare(Connection::open_in_memory()?)?,
+                    (_, false) => db,
+                };
+                let tx = db.conn.unchecked_transaction()?;
+                if lost {
+                    db.set_meta(REBUILT, EMPTY)?;
+                }
+                db.set_meta(IDENTITY, identity)?;
+                tx.commit()?;
+                if lost {
+                    eprintln!("{} was empty or missing: starting again", path.display());
                 }
                 return Ok(db);
             }
@@ -120,9 +156,26 @@ impl StateDb {
             "{} belongs to another remote folder: set aside, starting with a first sync",
             path.display()
         );
-        let db = Self::open(path)?;
-        db.set_meta(IDENTITY, identity)?;
-        Ok(db)
+        Self::open_for(path, identity, dry_run)
+    }
+
+    /// Leave a mark next to the journal that this folder has finished a run, so
+    /// that an empty journal is not taken for a first sync later (#485). It is
+    /// a file of its own, safely on disk and not written again, so what empties
+    /// the journal does not reach it. It moves along with the folder.
+    pub fn mark_synced(path: &Path, identity: &str) -> Result<()> {
+        let mark = with_suffix(path, SYNCED);
+        if std::fs::read_to_string(&mark).is_ok_and(|synced| synced == identity) {
+            return Ok(());
+        }
+        let fresh = with_suffix(&mark, ".new");
+        remove_if_present(&fresh)?;
+        create_like(&fresh, path)?;
+        std::fs::write(&fresh, identity)?;
+        std::fs::File::open(&fresh)?.sync_all()?;
+        std::fs::rename(&fresh, &mark)?;
+        sync_parent(&mark);
+        Ok(())
     }
 
     /// Keep the user the journal is of, unless it says one already.
@@ -356,6 +409,20 @@ impl StateDb {
         Ok(self.get_meta(REBUILT)?.is_some())
     }
 
+    /// The paths a local name that cannot travel keeps on the server (#451).
+    pub fn held_by_local_name(&self) -> Result<Memory> {
+        let stored = self.get_meta(MEMORY)?;
+        Ok(Memory::read(stored.as_deref(), self.recovering()?))
+    }
+
+    pub fn hold_by_local_name(&self, memory: &Memory) -> Result<()> {
+        let text = memory.text()?;
+        if self.get_meta(MEMORY)?.as_ref() != Some(&text) {
+            self.set_meta(MEMORY, &text)?;
+        }
+        Ok(())
+    }
+
     /// What to tell the user about a rebuild, once. `reconciled` ends the
     /// recovery.
     pub fn take_rebuilt(&self, reconciled: bool) -> Result<Option<String>> {
@@ -476,6 +543,13 @@ pub fn peek(path: &Path) -> Result<Vec<DbEntry>> {
         entries.insert(entry.path.clone(), entry);
     }
     Ok(entries.into_values().collect())
+}
+
+/// What [`StateDb::held_by_local_name`] returns, read as in [`peek`].
+pub fn peek_held_by_local_name(path: &Path) -> Result<Memory> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    StateDb { conn }.held_by_local_name()
 }
 
 /// The user of the server whose files the journal at `path` describes, `None`
@@ -610,11 +684,16 @@ fn rebuild(path: &Path, full: bool) -> Result<()> {
         let _ = remove_database(&fresh);
         return Err(e);
     }
+    sync_parent(path);
+    eprintln!("{} was damaged ({problem}): rebuilt", path.display());
+    Ok(())
+}
+
+/// Put a rename to `path` safely on disk.
+fn sync_parent(path: &Path) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
     }
-    eprintln!("{} was damaged ({problem}): rebuilt", path.display());
-    Ok(())
 }
 
 /// An empty file with the permissions of `original`, never wider.
@@ -907,6 +986,18 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// has no history, and the older one may. Returns whether there was a journal. Fails,
 /// without touching it, while somebody else has it open.
 pub fn set_aside(path: &Path) -> Result<bool> {
+    let found = set_journal_aside(path)?;
+    forget_synced(path)?;
+    Ok(found)
+}
+
+/// Remove the mark of [`StateDb::mark_synced`], so that the engine does not
+/// miss a journal that was removed on purpose (#485).
+pub fn forget_synced(path: &Path) -> Result<()> {
+    remove_if_present(&with_suffix(path, SYNCED))
+}
+
+fn set_journal_aside(path: &Path) -> Result<bool> {
     if !path.exists() {
         return Ok(false);
     }
@@ -1102,6 +1193,68 @@ mod tests {
         let kept = StateDb::open(&previous).unwrap();
         assert_eq!(kept.get_meta(IDENTITY).unwrap().as_deref(), Some("two"));
         assert_eq!(kept.count().unwrap(), 1);
+    }
+
+    /// Issue #485: only the mark of this remote, until the journal is set
+    /// aside, tells that an empty or missing one lost its history.
+    #[test]
+    fn an_empty_journal_counts_as_lost_only_with_its_own_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let mark = with_suffix(&path, SYNCED);
+        let recovering = |identity: &str| {
+            let db = StateDb::open_for(&path, identity, false).unwrap();
+            db.recovering().unwrap()
+        };
+        assert!(!recovering("one"));
+        StateDb::mark_synced(&path, "one").unwrap();
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), "one");
+        assert!(!recovering("one"), "it has its identity");
+
+        std::fs::write(&path, "").unwrap();
+        assert!(!recovering("two"));
+        StateDb::mark_synced(&path, "two").unwrap();
+        std::fs::write(&path, "").unwrap();
+        assert!(!recovering("one"), "the folder went to another remote");
+        std::fs::write(&path, "").unwrap();
+        assert!(recovering("two"));
+        StateDb::mark_synced(&path, "one").unwrap();
+        std::fs::write(&path, "").unwrap();
+        assert!(recovering("one"));
+        assert!(recovering("one"), "until a run finishes");
+
+        // Opened by the app before the engine sees it: tables, but no rows.
+        std::fs::write(&path, "").unwrap();
+        drop(StateDb::open_unchecked(&path).unwrap());
+        assert!(recovering("one"));
+
+        remove_database(&path).unwrap();
+        assert!(recovering("one"), "missing");
+
+        // With rows it lost nothing but the name of its remote.
+        let db = StateDb::open(&path).unwrap();
+        db.conn.execute("DELETE FROM meta", []).unwrap();
+        db.upsert(&DbEntry {
+            path: "a".into(),
+            is_dir: false,
+            size: 1,
+            mtime: 1,
+            etag: String::new(),
+            fileid: None,
+            inode: 1,
+        })
+        .unwrap();
+        drop(db);
+        assert!(!recovering("one"), "it has rows");
+
+        for _ in 0..2 {
+            set_aside(&path).unwrap();
+            assert!(!mark.exists());
+            assert!(!recovering("one"));
+            // Also when the journal itself is already gone.
+            StateDb::mark_synced(&path, "one").unwrap();
+            remove_database(&path).unwrap();
+        }
     }
 
     #[test]

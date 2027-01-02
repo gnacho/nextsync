@@ -497,7 +497,7 @@ pub fn upload(
             match client.put_file(
                 dest_url,
                 local,
-                Some(mtime),
+                date_to_send(mtime),
                 cs.as_deref(),
                 create,
                 if_match.as_deref(),
@@ -507,7 +507,7 @@ pub fn upload(
                     return Ok(etag);
                 }
                 Err(e) => {
-                    let retry = retryable(&e);
+                    let retry = retry_now(&e);
                     last = Some(e);
                     if !retry || attempt == max_retries {
                         break;
@@ -543,6 +543,23 @@ pub(crate) fn retryable(e: &Error) -> bool {
         Error::Transport(_) => true,
         _ => false,
     }
+}
+
+/// Whether to try again in this same run. A full quota stays full (#391).
+fn retry_now(e: &Error) -> bool {
+    retryable(e) && !e.is_over_quota()
+}
+
+/// The date to send with a file, if the server can store it. Nextcloud answers
+/// with an error to one of the first day of 1970 or before, after it has put
+/// the file in place (`MtimeSanitizer.php`), so every run would find a conflict.
+/// From 2106 on, the official client refuses to download the file (nc-desktop
+/// `src/libsync/discovery.cpp`). Without a date the server takes the current
+/// one, and the file here keeps its own (#391).
+fn date_to_send(mtime: i64) -> Option<i64> {
+    (24 * 60 * 60 + 1..0xFFFF_FFFF)
+        .contains(&mtime)
+        .then_some(mtime)
 }
 
 fn backoff(attempt: u32) {
@@ -682,10 +699,10 @@ fn set_mtime(_path: &Path, _mtime: Option<i64>) -> Result<()> {
 /// `key base64value` pairs, as built by the official client
 /// (`opencloud-desktop src/libsync/propagateuploadtus.cpp:70-77`).
 pub fn tus_metadata(rel: &str, mtime: i64) -> String {
-    tus_metadata_with_checksum(rel, mtime, None)
+    tus_metadata_with_checksum(rel, Some(mtime), None)
 }
 
-fn tus_metadata_with_checksum(rel: &str, mtime: i64, checksum: Option<&str>) -> String {
+fn tus_metadata_with_checksum(rel: &str, mtime: Option<i64>, checksum: Option<&str>) -> String {
     let mut parts = vec![format!(
         "filename {}",
         crate::http::base64_encode(rel.as_bytes())
@@ -696,11 +713,12 @@ fn tus_metadata_with_checksum(rel: &str, mtime: i64, checksum: Option<&str>) -> 
             crate::http::base64_encode(checksum.as_bytes())
         ));
     }
-    let mtime = mtime.to_string();
-    parts.push(format!(
-        "mtime {}",
-        crate::http::base64_encode(mtime.as_bytes())
-    ));
+    if let Some(mtime) = mtime {
+        parts.push(format!(
+            "mtime {}",
+            crate::http::base64_encode(mtime.to_string().as_bytes())
+        ));
+    }
     parts.join(", ")
 }
 
@@ -816,7 +834,7 @@ fn chunked_v2(
                     break;
                 }
                 Err(e) => {
-                    let retry = retryable(&e);
+                    let retry = retry_now(&e);
                     last = Some(e);
                     if !retry || attempt == max_retries {
                         break;
@@ -834,7 +852,7 @@ fn chunked_v2(
     }
     let src = format!("{base}.file");
     let total = std::fs::metadata(local)?.len().to_string();
-    let mt = mtime.to_string();
+    let mt = date_to_send(mtime).map(|mtime| mtime.to_string());
     // A resumed upload can mix chunks from an earlier run whose content has
     // since changed (same size and mtime, different bytes). The server
     // validates this checksum on MOVE and rejects the file instead of
@@ -845,9 +863,11 @@ fn chunked_v2(
         ("Destination", dest_url),
         ("Overwrite", "T"),
         ("OC-Total-Length", &total),
-        ("X-OC-Mtime", &mt),
         ("OC-Checksum", &checksum),
     ];
+    if let Some(mt) = &mt {
+        move_headers.push(("X-OC-Mtime", mt));
+    }
     if let Some(etag) = if_match {
         // `If-Match` on a MOVE addresses the source; the destination needs the
         // same condition as an `If` header (#414).
@@ -896,7 +916,7 @@ fn tus(
     } else {
         None
     };
-    let meta = tus_metadata_with_checksum(&rel, mtime, checksum.as_deref());
+    let meta = tus_metadata_with_checksum(&rel, date_to_send(mtime), checksum.as_deref());
     let len = size.to_string();
     let mut last = None;
     let mut location: Option<String> = None;
@@ -920,7 +940,7 @@ fn tus(
             let resp = match resp {
                 Ok(r) => r,
                 Err(e) => {
-                    let retry = retryable(&e);
+                    let retry = retry_now(&e);
                     last = Some(e);
                     if !retry || attempt == max_retries {
                         break;
@@ -949,7 +969,7 @@ fn tus(
                     url: space_root.to_string(),
                     body: "tus create".into(),
                 };
-                let retry = retryable(&e);
+                let retry = retry_now(&e);
                 last = Some(e);
                 if !retry || attempt == max_retries {
                     break;
@@ -990,7 +1010,7 @@ fn tus(
                     url: location_url,
                     body: "tus head".into(),
                 };
-                let retry = retryable(&e);
+                let retry = retry_now(&e);
                 last = Some(e);
                 if !retry || attempt == max_retries {
                     break;
@@ -999,7 +1019,7 @@ fn tus(
                 continue;
             }
             Err(e) => {
-                let retry = retryable(&e);
+                let retry = retry_now(&e);
                 last = Some(e);
                 if !retry || attempt == max_retries {
                     break;
@@ -1083,8 +1103,9 @@ fn tus(
             reporter.finish();
             return Ok(etag);
         }
+        let full = failed.as_ref().is_some_and(Error::is_over_quota);
         last = failed;
-        if attempt == max_retries {
+        if full || attempt == max_retries {
             break;
         }
         backoff(attempt);

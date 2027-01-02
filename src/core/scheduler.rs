@@ -1865,6 +1865,19 @@ impl SchedulerInner {
             native_engine::Error::NotFound(_) => t(
                 "The local folder does not exist. Check that its disk is mounted and try again.",
             ),
+            // The journal is in use, or damaged and being repaired (#467).
+            native_engine::Error::Db(e)
+                if matches!(
+                    e.sqlite_error_code(),
+                    Some(
+                        rusqlite::ErrorCode::DatabaseBusy
+                            | rusqlite::ErrorCode::DatabaseLocked
+                            | rusqlite::ErrorCode::DatabaseCorrupt
+                    )
+                ) =>
+            {
+                t("The missing files could not be restored. Nothing was changed. Try again in a moment.")
+            }
             _ => t("The missing files could not be restored. Nothing was changed."),
         };
         self.state.set(AppState::DeleteReview, message);

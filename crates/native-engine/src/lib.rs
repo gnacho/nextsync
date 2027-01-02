@@ -18,7 +18,15 @@ pub mod reconcile;
 mod rename;
 pub mod transfer;
 mod unsynced;
+pub mod unsynced_local;
 pub mod user_id;
+
+// The server of the tests in `tests/`, for those that need to get inside a run.
+#[cfg(test)]
+extern crate self as native_engine;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
 
 pub use db::{DbEntry, StateDb};
 pub use engine::{account_identity, Engine, SyncSummary};
@@ -326,6 +334,12 @@ pub struct ServerFailure {
 }
 
 impl Error {
+    /// Whether the server has no room for what was sent: it will not have it
+    /// until the user does something about it (#391).
+    pub fn is_over_quota(&self) -> bool {
+        matches!(self, Error::Http { status: 507, .. })
+    }
+
     /// The server failure behind this error, if it is one.
     pub fn server_failure(&self, saving: bool) -> Option<ServerFailure> {
         match self {

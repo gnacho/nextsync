@@ -2431,6 +2431,10 @@ msgid "The missing files could not be restored. Nothing was changed."
 msgstr "Det gick inte att återställa de saknade filerna. Inget ändrades."
 
 #: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed. Try again in a moment."
+msgstr "Det gick inte att återställa de saknade filerna. Inget ändrades. Försök igen om en stund."
+
+#: src/core/scheduler.rs
 msgid "Synchronization is paused"
 msgstr "Synkroniseringen är pausad"
 
@@ -2873,6 +2877,14 @@ msgstr "Användarnamnet tillhör en annan användare"
 msgid "Synchronization blocked: the user name belongs to another user"
 msgstr "Synkroniseringen blockerad: användarnamnet tillhör en annan användare"
 
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, rename them without backslashes or unreadable characters"
+msgstr "inte synkroniserade, byt namn utan omvända snedstreck eller oläsliga tecken"
+
+#: src/nextcloud/native_runner.rs
+msgid "not uploaded, the storage on the server is full"
+msgstr "inte uppladdade, lagringen på servern är full"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "Standardmappen på servern skulle överlappa en mapp som du redan synkroniserar. Välj en fjärrmapp."
 
@@ -2891,3 +2903,19 @@ msgstr "Servern rapporterade ett internt fel (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "Servern är inte tillgänglig just nu (HTTP {status})"
+
+#: src/nextcloud/api.rs
+msgid "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so."
+msgstr "Serverns certifikat är ogiltigt eller inte betrott. Den här datorn måste lita på den utfärdare som har signerat det, och certifikatet måste vara giltigt i tiden och stämma med serverns adress. Även då kan ett självsignerat certifikat nekas."
+
+#: src/ui/setup.rs
+msgid "The remote folder could not be checked."
+msgstr "Fjärrmappen kunde inte kontrolleras."
+
+#: src/ui/safety_review.rs
+msgid "The remote folder could not be checked. If it contains files, they will be merged with the local ones."
+msgstr "Fjärrmappen kunde inte kontrolleras. Om den innehåller filer slås de samman med de lokala."
+
+#: src/ui/setup.rs
+msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
+msgstr "Ansluta {account} och börja synkronisera {count} mapp(ar) ({folders}) nu?"

@@ -2655,6 +2655,10 @@ msgstr ""
 "I file mancanti non sono stati ripristinati. Nulla è stato modificato."
 
 #: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed. Try again in a moment."
+msgstr "I file mancanti non sono stati ripristinati. Nulla è stato modificato. Riprova tra un momento."
+
+#: src/core/scheduler.rs
 msgid "Synchronization is paused"
 msgstr "La sincronizzazione è in pausa"
 
@@ -3120,6 +3124,14 @@ msgstr "Il nome utente appartiene a un altro utente"
 msgid "Synchronization blocked: the user name belongs to another user"
 msgstr "Sincronizzazione bloccata: il nome utente appartiene a un altro utente"
 
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, rename them without backslashes or unreadable characters"
+msgstr "non sincronizzati, rinominali senza barre rovesciate né caratteri illeggibili"
+
+#: src/nextcloud/native_runner.rs
+msgid "not uploaded, the storage on the server is full"
+msgstr "non caricati, lo spazio di archiviazione sul server è esaurito"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "La cartella remota predefinita si sovrapporrebbe a una già sincronizzata. Scegli una cartella remota."
 
@@ -3138,3 +3150,19 @@ msgstr "Il server ha segnalato un errore interno (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "Il server non è disponibile al momento (HTTP {status})"
+
+#: src/nextcloud/api.rs
+msgid "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so."
+msgstr "Il certificato del server non è valido o non è attendibile. Questo computer deve considerare attendibile l'autorità che lo ha firmato, e il certificato deve essere in corso di validità e corrispondere all'indirizzo del server. Anche in questo caso, un certificato autofirmato può essere rifiutato."
+
+#: src/ui/setup.rs
+msgid "The remote folder could not be checked."
+msgstr "Non è stato possibile controllare la cartella remota."
+
+#: src/ui/safety_review.rs
+msgid "The remote folder could not be checked. If it contains files, they will be merged with the local ones."
+msgstr "Non è stato possibile controllare la cartella remota. Se contiene file, verranno uniti a quelli locali."
+
+#: src/ui/setup.rs
+msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
+msgstr "Connettere {account} e avviare ora la sincronizzazione di {count} cartelle({folders})?"

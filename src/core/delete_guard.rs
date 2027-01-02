@@ -19,9 +19,10 @@ use gio::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use native_engine::unsynced_local::{can_travel, key, Trace};
 use serde::{Deserialize, Serialize};
 
 use crate::core::exclusions::ExclusionMatcher;
@@ -213,14 +214,24 @@ pub fn find_sync_databases(root: &Path) -> Vec<PathBuf> {
 /// Directories, symlinks and special files are skipped (the guard only cares
 /// about regular files disappearing); journal databases and excluded names are
 /// ignored, matching what `nextcloudcmd` sees.
+///
+/// Neither are files with a name that cannot be synchronized, or in a folder
+/// with one: [`scan_known_files`] tells what they used to be (issue #451).
 pub fn scan_local_files_with_meta(root: &Path, matcher: &ExclusionMatcher) -> Vec<ManifestFile> {
+    scan_tree(root, matcher).0
+}
+
+/// The regular files, and what identifies everything that is left out because
+/// of its name.
+fn scan_tree(root: &Path, matcher: &ExclusionMatcher) -> (Vec<ManifestFile>, Vec<Trace>) {
     let root = PathBuf::from(root);
     let mut files = Vec::new();
+    let mut left_out = Vec::new();
     if !root.is_dir() {
-        return files;
+        return (files, left_out);
     }
-    let mut stack: Vec<(PathBuf, String)> = vec![(root, String::new())];
-    while let Some((directory, relative_directory)) = stack.pop() {
+    let mut stack: Vec<(PathBuf, String, bool)> = vec![(root.clone(), String::new(), true)];
+    while let Some((directory, relative_directory, travels)) = stack.pop() {
         let children = match fs::read_dir(&directory) {
             Ok(children) => children,
             Err(_) => continue,
@@ -239,8 +250,22 @@ pub fn scan_local_files_with_meta(root: &Path, matcher: &ExclusionMatcher) -> Ve
                 Ok(kind) => kind,
                 Err(_) => continue,
             };
+            let travels = travels && can_travel(&child.file_name());
+            if !travels && (kind.is_dir() || kind.is_file()) {
+                if let Ok(meta) = child.metadata() {
+                    left_out.push(Trace {
+                        key: key(child.path().strip_prefix(&root).unwrap_or(&child.path())),
+                        is_dir: kind.is_dir(),
+                        inode: meta.ino(),
+                        size: if kind.is_dir() { 0 } else { meta.len() },
+                        mtime: meta.mtime().max(0),
+                    });
+                }
+            }
             if kind.is_dir() {
-                stack.push((child.path(), relative));
+                stack.push((child.path(), relative, travels));
+            } else if !travels {
+                continue;
             } else if kind.is_file() {
                 let metadata = child.metadata().ok();
                 let size = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
@@ -258,6 +283,40 @@ pub fn scan_local_files_with_meta(root: &Path, matcher: &ExclusionMatcher) -> Ve
             }
         }
     }
+    (files, left_out)
+}
+
+/// The regular files plus the synchronized ones that are still here under a
+/// name that cannot be synchronized. The engine does not delete those on the
+/// server, so they are not missing (issue #451).
+pub fn scan_known_files(root: &Path, matcher: &ExclusionMatcher) -> Vec<ManifestFile> {
+    let (mut files, left_out) = scan_tree(root, matcher);
+    let journal = root.join(".nextsync").join("state.db");
+    if left_out.is_empty() || !journal.is_file() {
+        return files;
+    }
+    let (Ok(entries), Ok(memory)) = (
+        native_engine::db::peek(&journal),
+        native_engine::db::peek_held_by_local_name(&journal),
+    ) else {
+        // They count as missing, and the engine does not trust it either.
+        return files;
+    };
+    let rows = entries.iter().map(|row| (row.path.as_str(), row)).collect();
+    let on_disk: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
+    let missing = |path: &str| !on_disk.contains(path) && !root.join(path).is_dir();
+    let memory = memory.update(&left_out, &rows, missing);
+    let here = memory.paths();
+    files.extend(
+        entries
+            .iter()
+            .filter(|row| !row.is_dir && here.contains(row.path.as_str()))
+            .map(|row| ManifestFile {
+                path: row.path.clone(),
+                size: row.size,
+                mtime: row.mtime.max(0) as u64,
+            }),
+    );
     files
 }
 
@@ -374,14 +433,15 @@ impl DeleteGuard {
             });
         }
 
-        let current: Vec<ManifestFile> = scan_local_files_with_meta(&root, &self.matcher);
+        let current: Vec<ManifestFile> = scan_known_files(&root, &self.matcher);
         let journaled = if manifest.rescanned {
             // Without a readable journal the engine stops before deleting.
             self.journaled_files().unwrap_or(None)
         } else {
             None
         };
-        let previous: Vec<ManifestFile> = journaled.unwrap_or(manifest.files);
+        let mut previous: Vec<ManifestFile> = journaled.unwrap_or(manifest.files);
+        self.drop_never_synchronized(&mut previous);
 
         let current_by_path: HashMap<&str, &ManifestFile> = current
             .iter()
@@ -484,7 +544,7 @@ impl DeleteGuard {
     /// A plain disk scan (used when the journal is not the source of truth,
     /// e.g. right after a rescan: `record(true)`).
     fn record(&self, rescanned: bool) -> bool {
-        let files = scan_local_files_with_meta(&self.local_root(), &self.matcher);
+        let files = scan_known_files(&self.local_root(), &self.matcher);
         self.manifest
             .write(&self.fingerprint, &self.local_root, &files, rescanned)
             .is_ok()
@@ -497,7 +557,7 @@ impl DeleteGuard {
     /// not kept.
     fn record_after_run(&self) -> bool {
         let root = self.local_root();
-        let current = scan_local_files_with_meta(&root, &self.matcher);
+        let current = scan_known_files(&root, &self.matcher);
         let journaled = match self.journaled_files() {
             Ok(Some(journaled)) => journaled,
             Ok(None) => {
@@ -536,6 +596,19 @@ impl DeleteGuard {
         self.manifest
             .write(&self.fingerprint, &root, &baseline, false)
             .is_ok()
+    }
+
+    /// Earlier versions also counted files whose name cannot be synchronized.
+    /// They are not missing now that they no longer count (issue #451).
+    fn drop_never_synchronized(&self, previous: &mut Vec<ManifestFile>) {
+        let odd = |file: &ManifestFile| file.path.contains(['\\', '\u{fffd}']);
+        if !previous.iter().any(odd) {
+            return;
+        }
+        if let Ok(Some(journaled)) = self.journaled_files() {
+            let known: HashSet<String> = journaled.into_iter().map(|file| file.path).collect();
+            previous.retain(|file| !odd(file) || known.contains(&file.path));
+        }
     }
 
     /// The files in the engine's journal. One that comes back is there once the
@@ -641,7 +714,7 @@ fn change_journal<T>(
     let changed = native_engine::StateDb::open_unchecked(&journal).and_then(|db| change(&db));
     if changed.as_ref().is_err_and(|e| e.is_damaged_journal()) {
         std::thread::spawn(move || {
-            if let Err(error) = native_engine::StateDb::open(&journal) {
+            if let Err(error) = native_engine::StateDb::repair(&journal) {
                 eprintln!("{error}");
             }
         });
@@ -1046,6 +1119,131 @@ mod tests {
         assert!(guard.check().is_none());
     }
 
+    /// A synchronized folder of ten files that got a name that is not text, with
+    /// the journal the engine keeps for it.
+    fn renamed_to_a_bad_name(base: &Path) -> (DeleteGuard, TempDir, PathBuf) {
+        use std::os::unix::ffi::OsStrExt;
+        let docs = base.join("docs");
+        fs::create_dir(&docs).expect("mkdir");
+        fs::create_dir(base.join(".nextsync")).expect("mkdir");
+        let db = native_engine::StateDb::open(&base.join(".nextsync/state.db")).expect("db");
+        let mut paths = vec!["docs".to_string()];
+        for i in 0..10 {
+            paths.push(format!("docs/{i}.txt"));
+            fs::write(base.join(&paths[i + 1]), format!("{i}")).expect("write");
+        }
+        for path in &paths {
+            let meta = fs::metadata(base.join(path)).expect("meta");
+            db.upsert(&native_engine::db::DbEntry {
+                path: path.clone(),
+                is_dir: meta.is_dir(),
+                size: if meta.is_dir() { 0 } else { meta.len() },
+                mtime: meta.mtime(),
+                inode: meta.ino(),
+                etag: "e".into(),
+                fileid: None,
+            })
+            .expect("upsert");
+        }
+        let (guard, manifest_dir) = guard_for(base, guard_config(3, 60));
+        assert!(guard.record_current());
+        let bad = base.join(std::ffi::OsStr::from_bytes(b"d\xf3cs"));
+        fs::rename(docs, &bad).expect("rename");
+        (guard, manifest_dir, bad)
+    }
+
+    /// Issue #451: the files stay on the server, in the journal and in the
+    /// baseline, run after run, until they are really deleted.
+    #[test]
+    fn files_under_a_bad_name_are_not_missing_until_they_are_deleted() {
+        let dir = root();
+        let (guard, _manifest_dir, bad) = renamed_to_a_bad_name(dir.path());
+        for _ in 0..3 {
+            assert!(guard.check().is_none());
+            assert!(guard.record_current());
+        }
+        fs::remove_dir_all(bad).expect("remove");
+        let alert = guard.check().expect("alert");
+        assert_eq!(alert.missing_paths.len(), 10);
+    }
+
+    /// Issue #451: nothing in the folder is the file it was, and the engine
+    /// remembers what it stands for.
+    #[test]
+    fn files_made_again_under_a_bad_name_are_not_missing() {
+        let dir = root();
+        let (guard, _manifest_dir, bad) = renamed_to_a_bad_name(dir.path());
+        let db = native_engine::StateDb::open(&dir.path().join(".nextsync/state.db")).expect("db");
+        let entries = db.load_all().expect("entries");
+        let rows = entries.iter().map(|row| (row.path.as_str(), row)).collect();
+        let (_, left_out) = scan_tree(dir.path(), &guard.matcher);
+        let memory = db.held_by_local_name().expect("memory");
+        db.hold_by_local_name(&memory.update(&left_out, &rows, |_| true))
+            .expect("hold");
+
+        let old = dir.path().join("old.swp");
+        fs::rename(&bad, &old).expect("rename");
+        fs::create_dir(&bad).expect("mkdir");
+        fs::write(bad.join("other.txt"), "made again").expect("write");
+        fs::remove_dir_all(old).expect("remove");
+        assert!(guard.check().is_none());
+        assert!(guard.record_current());
+        fs::remove_dir_all(bad).expect("remove");
+        assert_eq!(guard.check().expect("alert").missing_paths.len(), 10);
+    }
+
+    /// Issue #451: a name with U+FFFD is text. If it was synchronized, it is
+    /// missing like any other.
+    #[test]
+    fn a_synchronized_name_that_only_looks_bad_still_alerts() {
+        let dir = root();
+        fs::create_dir(dir.path().join(".nextsync")).expect("mkdir");
+        let db = native_engine::StateDb::open(&dir.path().join(".nextsync/state.db")).expect("db");
+        let names: Vec<String> = (0..5).map(|i| format!("a\u{fffd}{i}.txt")).collect();
+        for name in &names {
+            let path = dir.path().join(name);
+            fs::write(&path, name).expect("write");
+            let meta = fs::metadata(path).expect("meta");
+            db.upsert(&native_engine::db::DbEntry {
+                path: name.clone(),
+                is_dir: false,
+                size: meta.len(),
+                mtime: meta.mtime(),
+                inode: meta.ino(),
+                etag: "e".into(),
+                fileid: None,
+            })
+            .expect("upsert");
+        }
+        let (guard, _manifest_dir) = guard_for(dir.path(), guard_config(3, 60));
+        assert!(guard.record_current());
+        for name in &names[..4] {
+            fs::remove_file(dir.path().join(name)).expect("remove");
+        }
+        assert_eq!(guard.check().expect("alert").missing_paths, names[..4]);
+    }
+
+    /// Issue #451: the baseline of an earlier version also has files that never
+    /// were on the server.
+    #[test]
+    fn an_old_baseline_with_bad_names_raises_no_alert() {
+        let dir = root();
+        let (guard, _manifest_dir, _) = renamed_to_a_bad_name(dir.path());
+        let mut files = guard.manifest.load().expect("manifest").files;
+        for i in 0..10 {
+            files.push(ManifestFile {
+                path: format!("d\u{fffd}cs/{i}.txt"),
+                size: 1,
+                mtime: 1,
+            });
+        }
+        guard
+            .manifest
+            .write(&guard.fingerprint, &guard.local_root, &files, false)
+            .expect("write");
+        assert!(guard.check().is_none());
+    }
+
     #[test]
     fn rename_is_excluded_but_real_deletions_still_alert() {
         let dir = root();
@@ -1342,6 +1540,24 @@ mod tests {
 
     /// Give `path` a second row that the index does not know.
     fn repeat_behind_the_index(journal: &Path, path: &str) {
+        behind_the_index(
+            journal,
+            &format!("INSERT INTO entries SELECT * FROM entries WHERE path = '{path}';"),
+        );
+    }
+
+    /// The first two rows change places, which the quick check does not see.
+    fn exchange_behind_the_index(journal: &Path, _: &str) {
+        behind_the_index(
+            journal,
+            "UPDATE entries SET rowid = -1 WHERE rowid = 1;
+             UPDATE entries SET rowid = 1 WHERE rowid = 2;
+             UPDATE entries SET rowid = 2 WHERE rowid = -1;",
+        );
+    }
+
+    /// Run `change` while the entries have no index, so the index misses it.
+    fn behind_the_index(journal: &Path, change: &str) {
         let db = rusqlite::Connection::open(journal).expect("open");
         let (root, sql): (i64, String) = db
             .query_row(
@@ -1357,7 +1573,7 @@ mod tests {
              UPDATE sqlite_schema SET sql = replace(sql, ' PRIMARY KEY', '')
                  WHERE name = 'entries';
              PRAGMA writable_schema = RESET;
-             INSERT INTO entries SELECT * FROM entries WHERE path = '{path}';
+             {change}
              PRAGMA writable_schema = ON;
              UPDATE sqlite_schema SET sql = '{sql}' WHERE name = 'entries';
              INSERT INTO sqlite_schema(type, name, tbl_name, rootpage, sql)
@@ -1400,14 +1616,18 @@ mod tests {
             |guard, _| guard.restore_from_server().map(|_| ()),
             |guard, file| guard.forget(&[file.to_path_buf()]),
         ];
-        for forget in ways {
+        let damages: [fn(&Path, &str); 2] = [repeat_behind_the_index, exchange_behind_the_index];
+        for (forget, damage) in ways
+            .iter()
+            .flat_map(|way| damages.map(|damage| (way, damage)))
+        {
             let dir = root();
             let files = named(10);
             write_files(dir.path(), &refs(&files));
             let (guard, _manifest_dir) = guard_excluding_state_dir(dir.path(), guard_config(1, 60));
             journal(dir.path(), &files);
             let path = dir.path().join(".nextsync/state.db");
-            repeat_behind_the_index(&path, &files[0]);
+            damage(&path, &files[0]);
             let file = dir.path().join(&files[0]);
             fs::remove_file(&file).expect("remove");
 
