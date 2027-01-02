@@ -39,3 +39,23 @@ fn parse(body: &[u8]) -> Option<String> {
     let id = json.pointer("/ocs/data/id")?.as_str()?;
     (!id.is_empty() && !id.contains('/') && crate::is_safe_rel(id)).then(|| id.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(id: &str) -> Option<Vec<u8>> {
+        Some(format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#).into_bytes())
+    }
+
+    #[test]
+    fn two_accounts_on_one_server_keep_their_own_id() {
+        let server = "https://cloud.example.com/two-accounts";
+        let alice = "alice@example.com";
+        let bob = "bob@example.com";
+        assert_eq!(path_segment(server, alice, || answer("alice")), "alice");
+        assert_eq!(path_segment(server, bob, || answer("bob")), "bob");
+        assert_eq!(path_segment(server, alice, || None), "alice");
+        assert_eq!(path_segment(server, bob, || None), "bob");
+    }
+}
