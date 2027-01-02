@@ -2847,6 +2847,12 @@ msgstr "Pęk kluczy haseł niedostępny"
 msgid "Password keyring is not available"
 msgstr "Pęk kluczy haseł jest niedostępny"
 
+msgid "Could not read the password keyring: {error}"
+msgstr "Nie można odczytać pęku kluczy haseł: {error}"
+
+msgid "it did not answer in time"
+msgstr "nie odpowiedział na czas"
+
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is not available"
 msgstr "Synchronizacja zablokowana: pęk kluczy haseł jest niedostępny"

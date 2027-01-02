@@ -5,7 +5,9 @@
 
 use crate::core::engine_writes::EngineWrites;
 use crate::core::scheduler::{DeleteApproval, SyncOutcome, SyncResult, SyncRunner};
-use crate::nextcloud::credentials::{CredentialLookup, CredentialSource, KeyringCredentialSource};
+use crate::nextcloud::credentials::{
+    lookup_off_thread, CredentialLookup, CredentialSource, KeyringCredentialSource, LOOKUP_LIMIT,
+};
 use crate::nextcloud::sync_progress::SyncProgress;
 use crate::storage::config::{
     expanduser, AccountConfig, ConfigStore, DeleteGuardConfig, FolderConfig, NetworkConfig,
@@ -15,6 +17,7 @@ use native_engine::{CancelToken, Engine, EngineConfig, ExitState, Progress, Prog
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Whether a progress action writes (or removes) a local file, so the engine's
 /// own feedback must be ignored by the scheduler (issue #374). Uploads only
@@ -25,18 +28,19 @@ fn writes_locally(action: &str) -> bool {
     matches!(action, "download" | "delete" | "mkdir" | "conflict")
 }
 
-/// Counts the deletions the run applied locally. A failed run returns no
-/// summary, so this is the only signal the deletion guard can use to tell a
-/// local deletion caused by the server from a truncated local scan (#276).
+/// Counts the deletions a run attempted, here or on the server; those on the
+/// server are reported before the request, so refused ones count too. A failed
+/// run returns no summary, so this is what tells the deletion guard that its
+/// baseline may be stale (#276).
 struct CountingSink {
     inner: ChannelSink,
-    deleted_local: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    deletions_attempted: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ProgressSink for CountingSink {
     fn event(&self, p: Progress) {
         if p.action == "delete" {
-            self.deleted_local
+            self.deletions_attempted
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         self.inner.event(p);
@@ -82,6 +86,7 @@ pub struct NativeEngineRunner {
     network: NetworkConfig,
     progress: async_channel::Sender<SyncProgress>,
     credentials: Option<Arc<dyn CredentialSource>>,
+    keyring_limit: Duration,
     config_store: Option<ConfigStore>,
     cancel: CancelToken,
     another_sync_needed: Rc<Cell<bool>>,
@@ -102,6 +107,7 @@ impl NativeEngineRunner {
             network,
             progress,
             credentials: Some(Arc::new(KeyringCredentialSource)),
+            keyring_limit: LOOKUP_LIMIT,
             config_store: ConfigStore::new().ok(),
             cancel: CancelToken::new(),
             another_sync_needed: Rc::default(),
@@ -217,7 +223,7 @@ impl SyncRunner for NativeEngineRunner {
             if let Some((outcome, error)) = refused {
                 let result = SyncResult {
                     outcome,
-                    deleted_local: 0,
+                    deletions_attempted: 0,
                     error,
                     server_failure: None,
                 };
@@ -229,68 +235,68 @@ impl SyncRunner for NativeEngineRunner {
             glib::spawn_future_local(async move {
                 on_finished(SyncResult {
                     outcome: SyncOutcome::Failed,
-                    deleted_local: 0,
+                    deletions_attempted: 0,
                     error: None,
                     server_failure: None,
                 })
             });
             return;
         };
-        let password = match source.lookup(&self.account) {
-            CredentialLookup::Found(p) => p,
-            CredentialLookup::Missing => {
-                glib::spawn_future_local(async move {
-                    on_finished(SyncResult {
-                        outcome: SyncOutcome::NoCredentials,
-                        deleted_local: 0,
-                        error: None,
-                        server_failure: None,
-                    })
-                });
-                return;
-            }
-            CredentialLookup::Locked => {
-                source.request_unlock(
-                    &self.account,
-                    reasons.contains(&crate::core::triggers::Trigger::Manual),
-                );
-                glib::spawn_future_local(async move {
-                    on_finished(SyncResult {
-                        outcome: SyncOutcome::KeyringLocked,
-                        deleted_local: 0,
-                        error: None,
-                        server_failure: None,
-                    })
-                });
-                return;
-            }
-            CredentialLookup::Unavailable => {
-                glib::spawn_future_local(async move {
-                    on_finished(SyncResult {
-                        outcome: SyncOutcome::KeyringUnavailable,
-                        deleted_local: 0,
-                        error: None,
-                        server_failure: None,
-                    })
-                });
-                return;
-            }
-        };
-        let engine = Engine::new(self.config(&password));
-        let deleted_local = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        // Everything the run needs is taken now; the password comes last.
+        let mut cfg = self.config("");
+        let account = self.account.clone();
+        let limit = self.keyring_limit;
+        let manual = reasons.contains(&crate::core::triggers::Trigger::Manual);
+        let deletions_attempted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let sink = CountingSink {
             inner: ChannelSink {
                 sender: self.progress.clone(),
                 local_root: std::path::PathBuf::from(&self.folder.local_root),
                 engine_writes: self.engine_writes.clone(),
             },
-            deleted_local: std::sync::Arc::clone(&deleted_local),
+            deletions_attempted: std::sync::Arc::clone(&deletions_attempted),
         };
         let cancel = self.cancel.clone();
         let account_id = self.account.id.clone();
         let another_sync_needed = Rc::clone(&self.another_sync_needed);
         another_sync_needed.set(false);
         glib::spawn_future_local(async move {
+            // Issue #494: off this thread, which draws the window.
+            let answer = lookup_off_thread(&source, &account, limit).await;
+            let ended = |outcome, error| SyncResult {
+                outcome,
+                deletions_attempted: 0,
+                error,
+                server_failure: None,
+            };
+            // The folder was removed while the keyring was being read.
+            if cancel.is_cancelled() {
+                return on_finished(ended(SyncOutcome::Failed, None));
+            }
+            let password = match answer {
+                Some(CredentialLookup::Found(password)) => password,
+                Some(CredentialLookup::Missing) => {
+                    return on_finished(ended(SyncOutcome::NoCredentials, None));
+                }
+                Some(CredentialLookup::Locked) => {
+                    source.request_unlock(&account, manual);
+                    return on_finished(ended(SyncOutcome::KeyringLocked, None));
+                }
+                Some(CredentialLookup::Unavailable) => {
+                    return on_finished(ended(SyncOutcome::KeyringUnavailable, None));
+                }
+                Some(CredentialLookup::Failed(error)) => {
+                    eprintln!("keyring: lookup failed: {error}");
+                    return on_finished(ended(SyncOutcome::KeyringUnavailable, Some(error)));
+                }
+                None => {
+                    eprintln!("keyring: no answer after {} s", limit.as_secs());
+                    let error = t("it did not answer in time").to_string();
+                    return on_finished(ended(SyncOutcome::KeyringUnavailable, Some(error)));
+                }
+            };
+            cfg.password = password;
+            let engine = Engine::new(cfg);
             let result = gio::spawn_blocking(move || engine.run(&sink, &cancel)).await;
             if let Ok(Ok(summary)) = &result {
                 eprintln!(
@@ -350,7 +356,7 @@ impl SyncRunner for NativeEngineRunner {
             }
             on_finished(SyncResult {
                 outcome,
-                deleted_local: deleted_local.load(std::sync::atomic::Ordering::Relaxed),
+                deletions_attempted: deletions_attempted.load(std::sync::atomic::Ordering::Relaxed),
                 error,
                 server_failure,
             });
@@ -474,6 +480,7 @@ mod tests {
     use crate::core::triggers::Trigger;
     use crate::storage::config::{AccountConfig, FolderConfig, NetworkConfig};
     use native_engine::Engine;
+    use std::time::Duration;
 
     #[test]
     fn a_listing_over_ten_mebibytes_gives_the_folder_size() {
@@ -988,6 +995,203 @@ mod tests {
         }
     }
 
+    /// A keyring that only answers once the main loop has moved, and reports
+    /// whether it ever did.
+    struct SlowKeyring(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl CredentialSource for SlowKeyring {
+        fn lookup(&self, _: &AccountConfig) -> CredentialLookup {
+            let ticks = || self.0.load(std::sync::atomic::Ordering::SeqCst);
+            let start = ticks();
+            for _ in 0..200 {
+                if ticks() >= start + 3 {
+                    return CredentialLookup::Missing;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            CredentialLookup::Unavailable
+        }
+    }
+
+    /// Issue #494: a slow keyring does not freeze the window.
+    #[test]
+    fn the_main_loop_keeps_running_while_the_keyring_is_read() {
+        let context = glib::MainContext::new();
+        let outcome = context
+            .with_thread_default(|| {
+                let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let beat = ticks.clone();
+                let beating = glib::spawn_future_local(async move {
+                    loop {
+                        glib::timeout_future(Duration::from_millis(5)).await;
+                        beat.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                });
+                let (tx, _rx) = async_channel::bounded(4);
+                let mut runner = NativeEngineRunner::new(
+                    account(
+                        crate::nextcloud::provider::Provider::Nextcloud,
+                        "http://127.0.0.1:1",
+                    ),
+                    folder("/nonexistent"),
+                    NetworkConfig::default(),
+                    tx,
+                )
+                .with_credentials(Arc::new(SlowKeyring(ticks)));
+                runner.config_store = None;
+                let done = Rc::new(Cell::new(None));
+                let slot = Rc::clone(&done);
+                runner.start(&[], Box::new(move |result| slot.set(Some(result.outcome))));
+                while done.get().is_none() {
+                    context.iteration(true);
+                }
+                beating.abort();
+                done.get().unwrap()
+            })
+            .unwrap();
+        assert_eq!(outcome, SyncOutcome::NoCredentials);
+    }
+
+    /// A keyring that answers once the test lets it.
+    struct Gated(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+
+    impl CredentialSource for Gated {
+        fn lookup(&self, _: &AccountConfig) -> CredentialLookup {
+            let _ = self.0.lock().unwrap().recv();
+            CredentialLookup::Found("secret".into())
+        }
+    }
+
+    /// Runs one pass on a gated keyring, calling `meanwhile` while it reads.
+    fn gated_run(
+        url: &str,
+        root: &std::path::Path,
+        limit: Duration,
+        meanwhile: impl FnOnce(&mut NativeEngineRunner, std::sync::mpsc::Sender<()>),
+    ) -> SyncResult {
+        let (release, gate) = std::sync::mpsc::channel();
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let mut account = account(crate::nextcloud::provider::Provider::Nextcloud, url);
+                account.custom_proxy = None;
+                let (tx, _rx) = async_channel::bounded(4);
+                let mut runner = NativeEngineRunner::new(
+                    account,
+                    folder(root.to_str().unwrap()),
+                    NetworkConfig::default(),
+                    tx,
+                )
+                .with_credentials(Arc::new(Gated(std::sync::Mutex::new(gate))));
+                runner.config_store = None;
+                runner.keyring_limit = limit;
+                let done = Rc::new(std::cell::RefCell::new(None));
+                let slot = Rc::clone(&done);
+                runner.start(
+                    &[],
+                    Box::new(move |result| *slot.borrow_mut() = Some(result)),
+                );
+                meanwhile(&mut runner, release);
+                while done.borrow().is_none() {
+                    context.iteration(true);
+                }
+                let result = done.borrow_mut().take().unwrap();
+                result
+            })
+            .unwrap()
+    }
+
+    /// Issue #494: a run does not wait for a keyring that hangs.
+    #[test]
+    fn a_keyring_that_does_not_answer_ends_the_run() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let root = tempfile::tempdir().unwrap();
+        let mut held = None;
+        let result = gated_run(
+            "http://127.0.0.1:1",
+            root.path(),
+            Duration::from_millis(50),
+            |_, release| held = Some(release),
+        );
+        assert_eq!(result.outcome, SyncOutcome::KeyringUnavailable);
+        assert_eq!(result.error.as_deref(), Some("it did not answer in time"));
+        crate::util::i18n::reset_locale();
+    }
+
+    /// Issue #494: the limit a run really gets. The other tests shorten it.
+    #[test]
+    fn a_run_waits_thirty_seconds_for_the_keyring() {
+        let (tx, _rx) = async_channel::bounded(4);
+        let runner = NativeEngineRunner::new(
+            account(
+                crate::nextcloud::provider::Provider::Nextcloud,
+                "http://127.0.0.1:1",
+            ),
+            folder("/nonexistent"),
+            NetworkConfig::default(),
+            tx,
+        );
+        assert_eq!(runner.keyring_limit, Duration::from_secs(30));
+    }
+
+    /// Issue #494: a folder removed while the keyring is read does not sync.
+    #[test]
+    fn a_run_cancelled_during_the_lookup_does_not_start_the_engine() {
+        let server = super::webdav::Server::start();
+        server.mkdir("Docs");
+        server.write("Docs/a.txt", "a");
+        let root = tempfile::tempdir().unwrap();
+        let result = gated_run(&server.url, root.path(), LOOKUP_LIMIT, |runner, release| {
+            runner.cancel();
+            release.send(()).unwrap();
+        });
+        assert_eq!(result.outcome, SyncOutcome::Failed);
+        assert_eq!(result.error, None);
+        // The password never reached the server.
+        assert_eq!(server.user_lookups(), 0);
+        assert!(!root.path().join("a.txt").exists());
+    }
+
+    /// Issue #494: an unexpected keyring error carries its text.
+    #[test]
+    fn an_unknown_keyring_error_reaches_the_result() {
+        let root = tempfile::tempdir().unwrap();
+        let mut account = account(
+            crate::nextcloud::provider::Provider::Nextcloud,
+            "http://127.0.0.1:1",
+        );
+        account.custom_proxy = None;
+        let context = glib::MainContext::new();
+        let result = context
+            .with_thread_default(|| {
+                let (tx, _rx) = async_channel::bounded(4);
+                let mut runner = NativeEngineRunner::new(
+                    account,
+                    folder(root.path().to_str().unwrap()),
+                    NetworkConfig::default(),
+                    tx,
+                )
+                .with_credentials(Arc::new(FixedCredentials(
+                    CredentialLookup::Failed("bus closed".into()),
+                )));
+                runner.config_store = None;
+                let done = Rc::new(std::cell::RefCell::new(None));
+                let slot = Rc::clone(&done);
+                runner.start(
+                    &[],
+                    Box::new(move |result| *slot.borrow_mut() = Some(result)),
+                );
+                while done.borrow().is_none() {
+                    context.iteration(true);
+                }
+                let result = done.borrow_mut().take().unwrap();
+                result
+            })
+            .unwrap();
+        assert_eq!(result.outcome, SyncOutcome::KeyringUnavailable);
+        assert_eq!(result.error.as_deref(), Some("bus closed"));
+    }
+
     /// Issue #397: the keyring source is told whether the user asked for the
     /// run, which is what allows another unlock prompt.
     #[test]
@@ -1142,6 +1346,18 @@ mod tests {
     }
 
     fn run_folder(account: &AccountConfig, folder: &FolderConfig) -> SyncResult {
+        run_with(account, folder, DeleteApproval::None)
+    }
+
+    fn run_approved(account: &AccountConfig, folder: &FolderConfig) -> SyncResult {
+        run_with(account, folder, DeleteApproval::All)
+    }
+
+    fn run_with(
+        account: &AccountConfig,
+        folder: &FolderConfig,
+        approval: DeleteApproval,
+    ) -> SyncResult {
         let context = glib::MainContext::new();
         context
             .with_thread_default(|| {
@@ -1154,6 +1370,7 @@ mod tests {
                 )
                 .with_credentials(Arc::new(Password));
                 runner.config_store = None;
+                runner.set_delete_approval(approval);
                 let done = Rc::new(std::cell::RefCell::new(None));
                 let slot = Rc::clone(&done);
                 runner.start(
@@ -1167,6 +1384,54 @@ mod tests {
                 result
             })
             .unwrap()
+    }
+
+    /// Issue #507: the count includes the server deletions the run only asked
+    /// for, and refreshing the guard baseline on it is still right: what the
+    /// server kept stays missing, what it removed is not asked about again.
+    #[test]
+    fn refused_deletions_stay_in_the_guard_baseline() {
+        use crate::core::delete_guard::{DeleteGuard, DeleteGuardManifest};
+        for (refused, still_asked) in [(11, Some(11)), (1, None)] {
+            let server = super::webdav::Server::start();
+            server.mkdir("Docs");
+            let names: Vec<String> = (0..60).map(|i| format!("f{i:02}.txt")).collect();
+            for name in &names {
+                server.write(&format!("Docs/{name}"), name);
+            }
+            let root = tempfile::tempdir().unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let mut account = account(crate::nextcloud::provider::Provider::Nextcloud, &server.url);
+            account.custom_proxy = None;
+            account.sync.max_sync_retries = 0;
+            let folder = folder(root.path().to_str().unwrap());
+            let guard = DeleteGuard::new(
+                "pair".into(),
+                root.path(),
+                Vec::new(),
+                false,
+                DeleteGuardConfig::default(),
+                DeleteGuardManifest::new(state.path().join("manifest.json")),
+            );
+            assert_eq!(run_folder(&account, &folder).outcome, SyncOutcome::Success);
+            assert!(guard.record_current());
+
+            for (i, name) in names.iter().take(12).enumerate() {
+                std::fs::remove_file(root.path().join(name)).unwrap();
+                if i < refused {
+                    server.fail("DELETE", &format!("Docs/{name}"), 500, 1);
+                }
+            }
+            // The user approved the review, so the engine runs the deletions.
+            let result = run_approved(&account, &folder);
+            assert_eq!(result.outcome, SyncOutcome::Failed);
+            assert_eq!(result.deletions_attempted, 12);
+            assert!(guard.record_deletions());
+            assert_eq!(
+                guard.check().map(|alert| alert.missing_paths.len()),
+                still_asked
+            );
+        }
     }
 
     /// Issue #478: one refused upload and a run cut short by the server both

@@ -3094,6 +3094,12 @@ msgstr "Portachiavi password non disponibile"
 msgid "Password keyring is not available"
 msgstr "Il portachiavi delle password non è disponibile"
 
+msgid "Could not read the password keyring: {error}"
+msgstr "Impossibile leggere il portachiavi delle password: {error}"
+
+msgid "it did not answer in time"
+msgstr "non ha risposto in tempo"
+
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is not available"
 msgstr "Sincronizzazione bloccata: il portachiavi delle password non è disponibile"
