@@ -271,6 +271,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Network", "Síť"),
     ("Network error.", "Chyba sítě."),
     ("New", "Nové"),
+    ("New notifications from the server: {count}", "Nová oznámení ze serveru: {count}"),
     ("New shares, comments and mentions from your account", "Nové sdílené položky, komentáře a zmínky z vašeho účtu"),
     ("NextSync", "NextSync"),
     ("NextSync - {state}", "NextSync - {state}"),

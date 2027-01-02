@@ -692,9 +692,7 @@ pub(crate) fn sync_option_groups(
         .title(t("Use server push notifications"))
         .active(sync.remote_push_enabled)
         .build();
-    let push_status = libadwaita::ActionRow::builder()
-        .title(t("Push status"))
-        .build();
+    let push_status = crate::ui::plain_row(t("Push status"));
     push_status.set_visible(false);
     if let Some(subscribe) = callbacks.push_state.clone() {
         subscribe(&push_status);
@@ -1045,11 +1043,9 @@ fn build_advanced_page(
     logging_group.add(&log_retention);
 
     let log_dir = state_dir();
-    let log_folder = libadwaita::ActionRow::builder()
-        .title(t("Log folder"))
-        .subtitle(log_dir.to_string_lossy().into_owned())
-        .activatable(true)
-        .build();
+    let log_folder = crate::ui::plain_row(t("Log folder"));
+    log_folder.set_subtitle(&log_dir.to_string_lossy());
+    log_folder.set_activatable(true);
     let folder_icon = gtk4::Image::builder()
         .icon_name("folder-symbolic")
         .pixel_size(16)
@@ -2426,9 +2422,7 @@ impl ExclusionsDialog {
     fn refresh(&self) {
         self.listbox.remove_all();
         for pattern in self.patterns() {
-            let row = libadwaita::ActionRow::builder()
-                .title(pattern.as_str())
-                .build();
+            let row = crate::ui::plain_row(&pattern);
             let remove = gtk4::Button::builder()
                 .icon_name("user-trash-symbolic")
                 .valign(gtk4::Align::Center)

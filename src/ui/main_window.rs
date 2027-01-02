@@ -1620,13 +1620,11 @@ impl MainWindow {
                             count,
                             paths,
                         } => {
-                            let group_row = libadwaita::ExpanderRow::builder()
-                                .title(prefix)
-                                .subtitle(
-                                    plural(*count as u64, t("{count} file"), t("{count} files"))
-                                        .replace("{count}", &count.to_string()),
-                                )
-                                .build();
+                            let group_row = crate::ui::plain_expander_row(prefix);
+                            group_row.set_subtitle(
+                                &plural(*count as u64, t("{count} file"), t("{count} files"))
+                                    .replace("{count}", &count.to_string()),
+                            );
                             group_row.add_prefix(&gtk4::Image::from_icon_name("folder-symbolic"));
                             group_row.set_enable_expansion(false);
                             list.append(&group_row);
@@ -1652,11 +1650,7 @@ impl MainWindow {
                         )
                         .build();
                     for path in &loose_preview {
-                        let child = libadwaita::ActionRow::builder()
-                            .title(path)
-                            .activatable(false)
-                            .selectable(false)
-                            .build();
+                        let child = crate::ui::path_row(path);
                         loose_row.add_row(&child);
                         presence.add_row(path, &child, copies_of(path));
                     }
@@ -1696,21 +1690,17 @@ impl MainWindow {
                             count,
                             paths,
                         } => {
-                            let group_row = libadwaita::ExpanderRow::builder()
-                                .title(prefix)
-                                .subtitle(t("{count} files").replace("{count}", &count.to_string()))
-                                .build();
+                            let group_row = crate::ui::plain_expander_row(prefix);
+                            group_row.set_subtitle(
+                                &t("{count} files").replace("{count}", &count.to_string()),
+                            );
                             group_row.add_prefix(&gtk4::Image::from_icon_name("folder-symbolic"));
                             for path in paths.iter().take(GROUP_CHILD_CAP) {
                                 if shown_children >= TOTAL_CHILD_CAP {
                                     truncated = true;
                                     break;
                                 }
-                                let child = libadwaita::ActionRow::builder()
-                                    .title(path)
-                                    .activatable(false)
-                                    .selectable(false)
-                                    .build();
+                                let child = crate::ui::path_row(path);
                                 group_row.add_row(&child);
                                 presence.add_row(path, &child, copies_of(path));
                                 shown_children += 1;
@@ -1733,11 +1723,7 @@ impl MainWindow {
                             shown_rows += 1;
                         }
                         crate::core::delete_guard::DeletionReviewRow::File(path) => {
-                            let row = libadwaita::ActionRow::builder()
-                                .title(path)
-                                .activatable(false)
-                                .selectable(false)
-                                .build();
+                            let row = crate::ui::path_row(path);
                             list.append(&row);
                             presence.add_row(path, &row, copies_of(path));
                             shown_rows += 1;
@@ -4182,6 +4168,100 @@ mod tests {
                 window.content_stack.visible_child_name().as_deref(),
                 Some("account")
             );
+            reset_locale();
+        });
+    }
+
+    /// Issue #405: the person approves deletions from these lists.
+    #[test]
+    fn the_deletion_review_lists_names_literally() {
+        use crate::ui::test_helpers::{assert_shown, hostile_names, label_texts, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempfile::tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let mut account = window_account();
+            account.folders = vec![crate::storage::config::FolderConfig {
+                id: String::new(),
+                local_root: dir.path().join("sync").to_string_lossy().into_owned(),
+                remote_path: "/".to_string(),
+                space_id: None,
+                size_confirmed: false,
+            }];
+            store
+                .save(&Config {
+                    accounts: vec![account],
+                    ..Config::default()
+                })
+                .unwrap();
+            let config = store.load().unwrap();
+            let (account_id, folder_id) = (
+                config.accounts[0].id.clone(),
+                config.accounts[0].folders[0].id.clone(),
+            );
+            let app = libadwaita::Application::builder()
+                .application_id("io.github.gnacho.nextsync")
+                .build();
+            let mut manager = AccountManager::new(Rc::new(RefCell::new(
+                crate::core::debounce::FakeTimeoutSource::default(),
+            )));
+            manager.start(&config);
+            let scheduler = manager
+                .get(&account_id)
+                .unwrap()
+                .folders()
+                .get(&folder_id)
+                .unwrap()
+                .scheduler();
+            let window = MainWindow::new(
+                &app,
+                config,
+                store,
+                manager,
+                crate::core::log::LogBuffer::new(),
+                None,
+                Weak::new(),
+            );
+
+            // A few files are listed one by one, a mass deletion by folder.
+            let names = hostile_names();
+            let grouped: Vec<String> = (0..60).map(|n| format!("r&d <{n}/f.txt")).collect();
+            for many in [false, true] {
+                let mut missing = names.clone();
+                let group = if many { 60 } else { 12 };
+                missing.extend((0..group).map(|n| format!("a&b <i>/{n}&<.txt")));
+                if many {
+                    missing.extend(grouped.clone());
+                }
+                scheduler.set_delete_alert(crate::core::scheduler::DeleteAlert {
+                    reason: "mass_local_deletion".to_string(),
+                    missing_paths: missing,
+                    ..Default::default()
+                });
+                window.present_delete_review(&account_id, &folder_id);
+                let root: gtk4::Widget = window.window.clone().upcast();
+                pump_until(|| label_texts(&root).contains(&"a&b <i>".to_string()));
+                let mut expected = names.clone();
+                // "<b>x</b>" has a slash: it is a file inside a folder.
+                expected.push("a&b <i>".to_string());
+                if !many {
+                    expected.push("a&b <i>/0&<.txt".to_string());
+                }
+                assert_shown(&root, &expected);
+                window.window.visible_dialog().unwrap().force_close();
+            }
+
+            let conflicts = crate::ui::conflict_resolver::ConflictResolverWindow::new(
+                &app,
+                dir.path(),
+                crate::core::exclusions::ExclusionMatcher::defaults(),
+                Rc::new(crate::core::log::LogBuffer::new()),
+                Some(scheduler),
+                None,
+            );
+            assert_shown(conflicts.window().upcast_ref(), &names);
+            conflicts.window().destroy();
+            window.window.destroy();
             reset_locale();
         });
     }

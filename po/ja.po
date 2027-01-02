@@ -3025,3 +3025,7 @@ msgstr "サーバーが内部エラーを報告しました (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "サーバーは現在利用できません (HTTP {status})"
+
+#: src/core/server_notifications.rs
+msgid "New notifications from the server: {count}"
+msgstr "サーバーからの新しい通知: {count}"

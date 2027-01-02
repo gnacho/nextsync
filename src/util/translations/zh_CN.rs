@@ -247,6 +247,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Network", "网络"),
     ("Network error.", "网络错误。"),
     ("New", "新建"),
+    ("New notifications from the server: {count}", "来自服务器的新通知：{count}"),
     ("New shares, comments and mentions from your account", "您账户中的新共享、评论和提及"),
     ("NextSync", "NextSync"),
     ("NextSync - {state}", "NextSync - {state}"),

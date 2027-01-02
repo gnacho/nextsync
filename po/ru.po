@@ -3166,3 +3166,7 @@ msgstr "Сервер сообщил о внутренней ошибке (HTTP {
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "Сервер сейчас недоступен (HTTP {status})"
+
+#: src/core/server_notifications.rs
+msgid "New notifications from the server: {count}"
+msgstr "Новые уведомления от сервера: {count}"

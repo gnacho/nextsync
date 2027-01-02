@@ -268,13 +268,11 @@ impl FolderStatusRow {
             .and_then(|n| n.to_str())
             .map(|n| n.to_string())
             .unwrap_or_else(|| folder.local_root.clone());
-        let row = libadwaita::ActionRow::builder()
-            .title(name)
-            .title_lines(1)
-            .subtitle_lines(1)
-            .activatable(true)
-            .selectable(false)
-            .build();
+        let row = crate::ui::plain_row(&name);
+        row.set_title_lines(1);
+        row.set_subtitle_lines(1);
+        row.set_activatable(true);
+        row.set_selectable(false);
         // The bold folder name (issue #78) comes from the app-wide style
         // provider; the internal title label has no public handle.
         row.add_css_class("folder-source");
@@ -988,5 +986,33 @@ mod tests {
             "12.0 GiB en local"
         );
         reset_locale();
+    }
+
+    #[test]
+    fn folder_names_and_server_messages_are_shown_literally() {
+        use crate::ui::test_helpers::{assert_shown, hostile_names};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            for name in hostile_names() {
+                let folder = FolderConfig {
+                    id: "f1".to_string(),
+                    local_root: format!("/data/{}", name.replace('/', "|")),
+                    remote_path: "/".to_string(),
+                    space_id: None,
+                    size_confirmed: false,
+                };
+                let state = StateController::new(AppState::IdleOk);
+                let row = FolderStatusRow::new(
+                    folder,
+                    Some(state.clone()),
+                    FolderRowCallbacks::default(),
+                    None,
+                    None,
+                );
+                state.set(AppState::Error, &name);
+                assert_shown(row.row.upcast_ref(), &[name.replace('/', "|"), name]);
+            }
+            reset_locale();
+        });
     }
 }

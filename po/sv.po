@@ -2873,3 +2873,7 @@ msgstr "Servern rapporterade ett internt fel (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "Servern är inte tillgänglig just nu (HTTP {status})"
+
+#: src/core/server_notifications.rs
+msgid "New notifications from the server: {count}"
+msgstr "Nya aviseringar från servern: {count}"

@@ -135,12 +135,10 @@ fn present_trash_list(
         list.append(&row);
     }
     for item in &shown {
-        let row = libadwaita::ActionRow::builder()
-            .title(trash_row_title(item))
-            .subtitle(trash_row_subtitle(item))
-            .title_lines(1)
-            .subtitle_lines(1)
-            .build();
+        let row = crate::ui::plain_row(&trash_row_title(item));
+        row.set_subtitle(&trash_row_subtitle(item));
+        row.set_title_lines(1);
+        row.set_subtitle_lines(1);
         let icon = gtk4::Image::builder()
             .icon_name(if item.is_collection {
                 "folder-symbolic"
@@ -707,6 +705,34 @@ mod tests {
                 item("b.txt.d1678", None, None),
             ];
             present_trash_list(&items, window.upcast_ref::<gtk4::Widget>(), |_| {});
+            crate::util::i18n::reset_locale();
+        });
+    }
+
+    #[test]
+    fn trashed_names_are_shown_literally() {
+        use crate::ui::test_helpers::{assert_shown, hostile_names};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+            let window = libadwaita::Window::new();
+            let items: Vec<TrashItem> = hostile_names()
+                .iter()
+                .map(|name| TrashItem {
+                    filename: name.clone(),
+                    trash_name: format!("{name}.d1"),
+                    original_location: Some(format!("Docs/{name}")),
+                    deletion_time: None,
+                    is_collection: false,
+                })
+                .collect();
+            let dialog = present_trash_list(&items, window.upcast_ref(), |_| {});
+            let expected: Vec<String> = items
+                .iter()
+                .flat_map(|item| [trash_row_title(item), trash_row_subtitle(item)])
+                .collect();
+            assert_shown(dialog.upcast_ref(), &expected);
+            window.destroy();
             crate::util::i18n::reset_locale();
         });
     }

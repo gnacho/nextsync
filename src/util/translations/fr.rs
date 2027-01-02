@@ -271,6 +271,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Network", "Réseau"),
     ("Network error.", "Erreur réseau."),
     ("New", "Nouveau"),
+    ("New notifications from the server: {count}", "Nouvelles notifications du serveur : {count}"),
     ("New shares, comments and mentions from your account", "Nouveaux partages, commentaires et mentions de votre compte"),
     ("NextSync", "NextSync"),
     ("NextSync - {state}", "NextSync - {state}"),

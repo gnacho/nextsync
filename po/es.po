@@ -3036,3 +3036,7 @@ msgstr "El servidor ha informado de un error interno (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "El servidor no está disponible en este momento (HTTP {status})"
+
+#: src/core/server_notifications.rs
+msgid "New notifications from the server: {count}"
+msgstr "Notificaciones nuevas del servidor: {count}"

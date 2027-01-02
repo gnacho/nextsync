@@ -1241,18 +1241,16 @@ fn append_folder_row(ctx: &SetupContext, folder: &WizardFolder) {
     } else {
         folder.remote_path.as_str()
     };
-    let row = libadwaita::ActionRow::builder()
-        .title(crate::util::paths::fold_home(&folder.local_root))
-        // The folded path is for display; the absolute one stays a tooltip
-        // away (issue #75). The remote name drops its leading slash too
-        // (issue #91).
-        .tooltip_text(folder.local_root.as_str())
-        .subtitle(t("Remote: {remote}").replacen(
-            "{remote}",
-            remote_label.trim_start_matches('/'),
-            1,
-        ))
-        .build();
+    let row = crate::ui::plain_row(&crate::util::paths::fold_home(&folder.local_root));
+    // The folded path is for display; the absolute one stays a tooltip
+    // away (issue #75). The remote name drops its leading slash too
+    // (issue #91).
+    row.set_tooltip_text(Some(&folder.local_root));
+    row.set_subtitle(&t("Remote: {remote}").replacen(
+        "{remote}",
+        remote_label.trim_start_matches('/'),
+        1,
+    ));
     let icon = gtk4::Image::builder()
         .icon_name("folder-symbolic")
         .pixel_size(16)
@@ -2972,6 +2970,39 @@ mod tests {
                     .starts_with("DELETE /ocs/v2.php/core/apppassword"));
                 assert!(ctx.state.borrow().username.is_empty());
             });
+        });
+    }
+
+    #[test]
+    fn wizard_folders_are_shown_literally() {
+        use crate::ui::test_helpers::{assert_shown, hostile_names};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let parent = libadwaita::Window::new();
+            let dir = tempdir().unwrap();
+            let window = SetupWindow::new(
+                parent.upcast_ref::<gtk4::Widget>(),
+                ConfigStore::with_path(dir.path().join("settings.json")),
+                SetupCallbacks::default(),
+                None,
+            );
+            for name in hostile_names() {
+                append_folder_row(
+                    &window.context,
+                    &WizardFolder {
+                        local_root: format!("/data/{name}"),
+                        remote_path: format!("/{name}"),
+                        space_id: None,
+                    },
+                );
+                assert_shown(
+                    window.context.widgets.folder_list.upcast_ref(),
+                    &[format!("/data/{name}"), format!("Remote: {name}")],
+                );
+            }
+            parent.destroy();
+            reset_locale();
         });
     }
 }

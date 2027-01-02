@@ -14,6 +14,35 @@ pub(crate) fn opencloud_space_choice_label(space: &OpenCloudSpace) -> String {
     }
 }
 
+// libadwaita reads row titles and subtitles, and toasts, as Pango markup by
+// default. Text with a file name, a folder, an account or a server answer in it
+// goes through these (issue #405). The text is set after the row exists: a
+// builder hands it to the label before markup is off, which logs a warning.
+
+/// A row without markup. Set its subtitle with `set_subtitle`.
+pub(crate) fn plain_row(title: &str) -> libadwaita::ActionRow {
+    use libadwaita::prelude::*;
+    let row = libadwaita::ActionRow::builder().use_markup(false).build();
+    row.set_title(title);
+    row
+}
+
+pub(crate) fn plain_expander_row(title: &str) -> libadwaita::ExpanderRow {
+    use libadwaita::prelude::*;
+    let row = libadwaita::ExpanderRow::builder().use_markup(false).build();
+    row.set_title(title);
+    row
+}
+
+/// A row that only lists one path.
+pub(crate) fn path_row(path: &str) -> libadwaita::ActionRow {
+    use libadwaita::prelude::*;
+    let row = plain_row(path);
+    row.set_activatable(false);
+    row.set_selectable(false);
+    row
+}
+
 /// A toast for text that may have a path in it, whose `&` is not markup.
 pub(crate) fn plain_toast(message: &str) -> libadwaita::Toast {
     let toast = libadwaita::Toast::new("");
@@ -41,6 +70,66 @@ pub mod setup;
 pub mod startup_error;
 pub mod tray;
 pub mod tray_state;
+
+#[cfg(test)]
+mod tests {
+    use super::test_helpers::{assert_shown, gtk_smoke, hostile_names};
+    use libadwaita::prelude::*;
+
+    #[test]
+    fn rows_show_names_literally() {
+        gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            for name in hostile_names() {
+                let row = super::plain_row(&name);
+                row.set_subtitle(&name);
+                assert_shown(row.upcast_ref(), std::slice::from_ref(&name));
+                assert_shown(super::path_row(&name).upcast_ref(), &[name]);
+            }
+        });
+    }
+
+    #[test]
+    fn expander_rows_show_names_literally() {
+        gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            for name in hostile_names() {
+                let row = super::plain_expander_row(&name);
+                row.set_subtitle(&format!("sub {name}"));
+                assert_shown(row.upcast_ref(), &[name.clone(), format!("sub {name}")]);
+            }
+        });
+    }
+
+    #[test]
+    fn toasts_show_names_literally() {
+        gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            for name in hostile_names() {
+                let overlay = libadwaita::ToastOverlay::new();
+                overlay.add_toast(super::plain_toast(&name));
+                assert_shown(overlay.upcast_ref(), &[name]);
+            }
+        });
+    }
+
+    /// The space selectors list names the server chose.
+    #[test]
+    fn combo_rows_show_names_literally() {
+        gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            for name in hostile_names() {
+                let combo = libadwaita::ComboRow::new();
+                combo.set_model(Some(&gtk4::StringList::new(&[name.as_str()])));
+                let window = libadwaita::Window::new();
+                window.set_content(Some(&combo));
+                window.present();
+                assert_shown(combo.upcast_ref(), &[name]);
+                window.destroy();
+            }
+        });
+    }
+}
 
 #[cfg(test)]
 pub(crate) mod test_helpers {
@@ -138,6 +227,21 @@ pub(crate) mod test_helpers {
             .filter_map(|widget| widget.downcast::<gtk4::Label>().ok())
             .map(|label| label.text().to_string())
             .collect()
+    }
+
+    /// Names that break, or are changed by, a widget reading them as markup.
+    pub(crate) fn hostile_names() -> Vec<String> {
+        ["a&b", "<b>x</b>", "a<b", "&amp;", &"n".repeat(300)]
+            .map(str::to_string)
+            .to_vec()
+    }
+
+    /// Each of `texts` is on screen exactly as written.
+    pub(crate) fn assert_shown(root: &gtk4::Widget, texts: &[String]) {
+        let shown = label_texts(root);
+        for text in texts {
+            assert!(shown.contains(text), "{text:?} not in {shown:?}");
+        }
     }
 
     /// The entry row below `root` whose title starts with `title`.

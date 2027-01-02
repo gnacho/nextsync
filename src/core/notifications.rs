@@ -30,11 +30,25 @@ pub trait DesktopNotifier {
 /// Production notifier over org.freedesktop.Notifications (notify-rust).
 pub struct FreedesktopNotifier;
 
+/// A server that advertises `body-markup` reads the body as markup, and one
+/// that does not shows entities as typed. The summary is never markup.
+fn shown_body(body: &str, capabilities: &[String]) -> String {
+    if capabilities.iter().any(|name| name == "body-markup") {
+        glib::markup_escape_text(body).to_string()
+    } else {
+        body.to_string()
+    }
+}
+
+fn escaped_for_desktop(body: &str) -> String {
+    shown_body(body, &notify_rust::get_capabilities().unwrap_or_default())
+}
+
 impl DesktopNotifier for FreedesktopNotifier {
     fn send(&self, summary: &str, body: &str) {
         if let Err(error) = notify_rust::Notification::new()
             .summary(summary)
-            .body(body)
+            .body(&escaped_for_desktop(body))
             .appname("nextsync")
             .show()
         {
@@ -52,7 +66,7 @@ impl DesktopNotifier for FreedesktopNotifier {
         let mut notification = notify_rust::Notification::new();
         notification
             .summary(summary)
-            .body(body)
+            .body(&escaped_for_desktop(body))
             .appname("nextsync")
             .urgency(notify_rust::Urgency::Critical)
             .action("default", &action_label);
@@ -233,5 +247,16 @@ mod tests {
             sent.last_body(),
             Some("Synchronization was paused before 12 files could be deleted.".to_string()),
         );
+    }
+
+    #[test]
+    fn the_body_is_escaped_only_for_a_desktop_that_reads_markup() {
+        let body = r#"<a href="x">a&b</a>"#;
+        let markup = vec!["body".to_string(), "body-markup".to_string()];
+        assert_eq!(
+            shown_body(body, &markup),
+            "&lt;a href=&quot;x&quot;&gt;a&amp;b&lt;/a&gt;"
+        );
+        assert_eq!(shown_body(body, &["body".to_string()]), body);
     }
 }
