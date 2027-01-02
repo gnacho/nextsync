@@ -3019,6 +3019,14 @@ msgstr "ユーザー名は別のユーザーのものです"
 msgid "Synchronization blocked: the user name belongs to another user"
 msgstr "同期がブロックされました: ユーザー名は別のユーザーのものです"
 
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, rename them without backslashes or unreadable characters"
+msgstr "件は同期されていません。バックスラッシュや読み取れない文字を含まない名前に変更してください"
+
+#: src/nextcloud/native_runner.rs
+msgid "not uploaded, the storage on the server is full"
+msgstr "件はアップロードされていません。サーバーのストレージがいっぱいです"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "既定のリモートフォルダーは、すでに同期しているフォルダーと重複します。リモートフォルダーを選択してください。"
 
