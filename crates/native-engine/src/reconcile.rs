@@ -583,8 +583,10 @@ fn resolve_conflict(
     match policy {
         crate::ConflictPolicy::KeepBoth => None,
         crate::ConflictPolicy::KeepNewest => {
-            // Without its date, nothing says which one is newer (#383).
-            Some(if l.mtime > r.mtime? {
+            // Without its date, or with the same one, nothing says which one is
+            // newer (#383).
+            let theirs = r.mtime.filter(|theirs| *theirs != l.mtime)?;
+            Some(if l.mtime > theirs {
                 Action::Upload { rel: l.rel.clone() }
             } else {
                 Action::Download {

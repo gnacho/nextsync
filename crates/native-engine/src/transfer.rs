@@ -434,6 +434,9 @@ pub fn upload(
     cancel: &CancelToken,
     sink: &dyn ProgressSink,
     path: &str,
+    // Called with the SHA-1 of the file right before each request that can
+    // publish it. An error stops the upload (#382).
+    sending: &dyn Fn(&str) -> Result<()>,
 ) -> Result<Option<String>> {
     let size = std::fs::metadata(local)?.len();
     let mut reporter = ProgressReporter::new(sink, "upload", path, size);
@@ -461,6 +464,7 @@ pub fn upload(
                 max_retries,
                 cancel,
                 &mut reporter,
+                sending,
             ),
             crate::Provider::OpenCloud => tus(
                 client,
@@ -472,6 +476,7 @@ pub fn upload(
                 max_retries,
                 cancel,
                 &mut reporter,
+                sending,
             ),
         }
     } else {
@@ -489,11 +494,9 @@ pub fn upload(
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let cs = if size < CHECKSUM_LIMIT {
-                Some(format!("SHA1:{}", sha1_hex(local)?))
-            } else {
-                None
-            };
+            let sha1 = sha1_hex(local)?;
+            sending(&sha1)?;
+            let cs = (size < CHECKSUM_LIMIT).then(|| format!("SHA1:{sha1}"));
             match client.put_file(
                 dest_url,
                 local,
@@ -771,6 +774,7 @@ fn chunked_v2(
     max_retries: u32,
     cancel: &CancelToken,
     reporter: &mut ProgressReporter,
+    sending: &dyn Fn(&str) -> Result<()>,
 ) -> Result<Option<String>> {
     // A deterministic id keeps the same server-side upload folder across
     // attempts, so a retry can skip the chunks that already landed instead of
@@ -839,7 +843,8 @@ fn chunked_v2(
     // since changed (same size and mtime, different bytes). The server
     // validates this checksum on MOVE and rejects the file instead of
     // publishing corrupt content.
-    let checksum = format!("SHA1:{}", sha1_hex(local)?);
+    let sha1 = sha1_hex(local)?;
+    let checksum = format!("SHA1:{sha1}");
     let if_header;
     let mut move_headers: Vec<(&str, &str)> = vec![
         ("Destination", dest_url),
@@ -854,6 +859,7 @@ fn chunked_v2(
         if_header = if_header_for(dest_url, etag);
         move_headers.push(("If", &if_header));
     }
+    sending(&sha1)?;
     let moved = client.request_raw("MOVE", &src, &move_headers, None)?;
     let etag = crate::http::response_etag(&moved);
     let status = moved.status().as_u16();
@@ -881,6 +887,7 @@ fn tus(
     max_retries: u32,
     cancel: &CancelToken,
     reporter: &mut ProgressReporter,
+    sending: &dyn Fn(&str) -> Result<()>,
 ) -> Result<Option<String>> {
     // The destination URL is percent-encoded, but reva uses the decoded value
     // in Upload-Metadata as the file path inside the space (#420).
@@ -891,11 +898,11 @@ fn tus(
             .trim_start_matches('/'),
     );
     let size = std::fs::metadata(local)?.len();
-    let checksum = if size < CHECKSUM_LIMIT {
-        Some(format!("SHA1 {}", sha1_hex(local)?))
-    } else {
-        None
-    };
+    let mut sha1 = None;
+    if size < CHECKSUM_LIMIT {
+        sha1 = Some(sha1_hex(local)?);
+    }
+    let checksum = sha1.as_ref().map(|sha1| format!("SHA1 {sha1}"));
     let meta = tus_metadata_with_checksum(&rel, mtime, checksum.as_deref());
     let len = size.to_string();
     let mut last = None;
@@ -1036,6 +1043,13 @@ fn tus(
                     )));
                 }
                 read += n;
+            }
+            if offset + read as u64 == size {
+                let sha1 = match sha1.take() {
+                    Some(sha1) => sha1,
+                    None => sha1_hex(local)?,
+                };
+                sending(&sha1)?;
             }
             let off = offset.to_string();
             let cl = read.to_string();
@@ -1309,6 +1323,7 @@ mod chunk_resume_tests {
             &cancel,
             &sink,
             &name,
+            &|_| Ok(()),
         )
         .expect("upload resumes");
 
