@@ -775,13 +775,7 @@ mod tests {
         case.run();
         let mut excluded = case.config();
         excluded.exclude_patterns = vec!["sub".into()];
-        // A folder that cannot be read ends the run in the local scan.
-        use std::os::unix::fs::PermissionsExt;
-        let closed = case.path("closed");
-        std::fs::create_dir(&closed).unwrap();
-        std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
-        assert!(case.try_run(&excluded).is_err());
-        std::fs::remove_dir(&closed).unwrap();
+        case.run_that_dies(&excluded);
 
         assert_eq!(case.run().mounts_changed, ["docs/sub"]);
         assert!(case.read("docs/sub/a").is_none());
@@ -956,6 +950,16 @@ mod tests {
             self.mounts(&["disk"]);
         }
 
+        /// A folder that cannot be read ends the run in the local scan.
+        fn run_that_dies(&self, cfg: &EngineConfig) {
+            use std::os::unix::fs::PermissionsExt;
+            let closed = self.path("closed");
+            std::fs::create_dir(&closed).unwrap();
+            std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+            assert!(self.try_run(cfg).is_err());
+            std::fs::remove_dir(&closed).unwrap();
+        }
+
         /// A run that leaves the folder of the disk alone on both sides.
         fn run_apart(&self, cfg: &EngineConfig, what: &str) {
             let run = self.try_run(cfg).unwrap();
@@ -1101,7 +1105,8 @@ mod tests {
     /// "Restore from server" drops the rows of every file that is not here.
     #[test]
     fn restoring_the_files_does_not_release_a_folder_without_its_disk() {
-        let (case, with, _) = FILTERS[0].case();
+        let (case, mut with, _) = FILTERS[0].case();
+        with.conflict_policy = crate::ConflictPolicy::KeepNewest;
         case.unplug();
         case.run_apart(&with, "");
         let db = StateDb::open(&with.db_path()).unwrap();
@@ -1118,7 +1123,10 @@ mod tests {
         }
         let newer = case.server.read("disk/a.txt").unwrap();
         assert_eq!(newer, "newer on the server");
-        assert!(case.writes().iter().all(|w| w.contains("conflicted copy")));
+        // The journal cannot say which one is newer, so both are kept.
+        let writes = case.writes();
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        assert!(writes[0].contains("conflicted copy"), "{writes:?}");
     }
 
     /// Filters, disk, edits on the server and failed listings in any order.
@@ -1219,6 +1227,63 @@ mod tests {
                 assert_eq!(&case.read(file).unwrap(), text, "{seed} {steps:?}");
             }
         }
+    }
+
+    /// The run that drops the rows ends right after that, still with the disk.
+    #[test]
+    fn a_run_that_fails_with_the_disk_in_place_notes_what_it_dropped() {
+        let (case, with, without) = FILTERS[3].case();
+        case.run_that_dies(&without);
+        case.server.take_log();
+        case.unplug();
+        for _ in 0..2 {
+            case.run_apart(&with, "");
+        }
+    }
+
+    /// The journal is only complete again under filters that let in all that it
+    /// ever had, not under the first ones it dropped rows with.
+    #[test]
+    fn narrower_filters_do_not_make_the_journal_complete() {
+        let case = Case::synced(&["k"], &[]);
+        case.server.mkdir("disk");
+        case.server.write("disk/a.txt", "a");
+        case.server.write("disk/c", "c");
+        std::fs::create_dir(case.path("disk")).unwrap();
+        case.mounts(&["disk"]);
+        let all = case.config();
+        let mut narrow = case.config();
+        narrow.exclude_patterns = vec!["*.txt".into()];
+        let mut narrower = narrow.clone();
+        narrower.exclude_patterns.push("c".into());
+        for cfg in [&narrow, &narrower, &all, &narrow] {
+            case.try_run(cfg).unwrap();
+        }
+        case.server.remove("disk/c");
+        case.try_run(&narrow).unwrap();
+        case.server.take_log();
+        case.unplug();
+        for _ in 0..2 {
+            case.run_apart(&all, "");
+        }
+    }
+
+    /// What was deleted on the server while the filters left it out comes back,
+    /// also if the folder could not be listed when its disk did.
+    #[test]
+    fn a_failed_listing_does_not_turn_what_was_filtered_into_a_deletion() {
+        let (case, with, without) = FILTERS[0].case();
+        case.unplug();
+        case.run_apart(&with, "");
+        case.run_apart(&without, "");
+        case.server.remove("disk/a.txt");
+        case.plug();
+        case.server.fail("PROPFIND", "disk", 500, 1);
+        for _ in 0..3 {
+            case.try_run(&with).unwrap();
+        }
+        assert_eq!(case.read("disk/a.txt").unwrap(), "disk/a.txt");
+        assert_eq!(case.writes(), ["PUT disk/a.txt"]);
     }
 
     /// Excluded for good with its disk away: nothing is told or fails, and with
