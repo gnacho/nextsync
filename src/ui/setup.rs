@@ -985,6 +985,20 @@ fn account_unused(ctx: &SetupContext, account_id: &str) -> bool {
 
 /// A password saved for a sign-in the user left while the keyring worked.
 fn discard_abandoned(ctx: &SetupContext, visit: u64, stored: StoredCredential) {
+    // Written over what the wizard holds: this is the password it holds now.
+    let older = ctx
+        .state
+        .borrow()
+        .stored_credential
+        .as_ref()
+        .is_some_and(|held| held.account_id == stored.account_id && held.visit < visit);
+    if older {
+        let previous = ctx.state.borrow_mut().stored_credential.replace(stored);
+        if let Some(issued) = previous.and_then(|previous| previous.issued) {
+            revoke_unused_password(ctx, issued);
+        }
+        return;
+    }
     let replaced = {
         let state = ctx.state.borrow();
         let held = state
@@ -4639,6 +4653,46 @@ mod tests {
             assert_eq!(revoked_old.recv_timeout(wait).unwrap(), FIRST_PASSWORD);
             pump_for(500);
             assert_eq!(revoked_new.try_iter().count(), 0);
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn a_second_sign_in_left_midway_hands_its_password_to_the_wizard() {
+        use crate::nextcloud::credentials::cached_for_tests;
+        use crate::ui::test_helpers::pump_until;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, revoked) = revocation_server(200);
+            let (parent, mut window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let held = std::sync::Mutex::new(held);
+            window.context.save_password = std::sync::Arc::new(move |id: &str, password: &str| {
+                if password == "second" {
+                    let _ = held.lock().unwrap().recv();
+                }
+                seed_cache_for_tests(id, password);
+                Ok(())
+            });
+            let ctx = &window.context;
+            ctx.stack.set_visible_child_name("authentication");
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "first"));
+            pump_until(|| ctx.state.borrow().stored_credential.is_some());
+            ctx.stack.set_visible_child_name("authentication");
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "second"));
+            ctx.stack.set_visible_child_name("server");
+            release.send(()).unwrap();
+            let wait = std::time::Duration::from_secs(20);
+            pump_for(500);
+            assert_eq!(revoked.recv_timeout(wait).unwrap(), FIRST_PASSWORD);
+            let id = account_id(&server, "alice");
+            assert_eq!(cached_for_tests(&id).as_deref(), Some("second"));
+
+            window.close();
+            assert_eq!(
+                revoked.recv_timeout(wait).unwrap(),
+                basic_of("alice", "second")
+            );
             parent.destroy();
             reset_locale();
         });
