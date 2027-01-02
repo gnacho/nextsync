@@ -1,6 +1,6 @@
 //! Sync orchestration.
 
-use crate::db::{DbEntry, StateDb};
+use crate::db::{DbEntry, Sent, StateDb};
 use crate::http::{percent_encode_path, HttpClient, HttpOptions, RemoteEntry};
 use crate::local::{scan_all, LocalEntry};
 use crate::reconcile::{
@@ -82,6 +82,20 @@ pub fn signature_for(
     }
 }
 
+fn sent_version(l: &LocalEntry, sha1: &str) -> Sent {
+    Sent {
+        path: l.rel.clone(),
+        size: l.size,
+        mtime: l.mtime,
+        sha1: sha1.to_string(),
+    }
+}
+
+/// The signature of a version the server accepted and then took back (#383).
+fn taken_back(size: u64, mtime: i64) -> String {
+    format!("taken back:{size}:{mtime}")
+}
+
 /// Refuses a plan that would wipe a large share of the tracked tree, or a
 /// stampede of remote deletions. Modelled on the official engine, which aborts
 /// when every file looks deleted and no file looked untouched
@@ -131,8 +145,9 @@ pub fn check_delete_guard(
 }
 
 /// Drops transfers that already failed [`BLACKLIST_AFTER`] runs in a row with
-/// the same signature, until [`blacklist_seconds`] have gone by. Returns the
-/// filtered plan and how many entries went.
+/// the same signature, until [`blacklist_seconds`] have gone by. An upload the
+/// server took back waits until the file changes (#383). Returns the filtered
+/// plan and how many entries went.
 pub fn filter_blacklisted(
     plan: Vec<Action>,
     local: &BTreeMap<&str, &LocalEntry>,
@@ -147,6 +162,12 @@ pub fn filter_blacklisted(
             let signature = signature_for(action, local, remote);
             if signature.is_empty() {
                 return true;
+            }
+            if let (Action::Upload { rel }, Some(l)) = (action, local.get(action.rel())) {
+                if matches!(db.failure(rel, &taken_back(l.size, l.mtime)), Ok(Some(_))) {
+                    skipped += 1;
+                    return false;
+                }
             }
             match db.failure(action.rel(), &signature) {
                 // A clock set back must not extend the wait, hence `abs`.
@@ -579,18 +600,29 @@ struct Outcome<'a> {
 /// `meta` key for the names the user was already told about (#451).
 const TOLD_UNSYNCED: &str = "unsynced_local";
 
-/// Stands for the ETag of a folder that the journal does not know. It matches
-/// none, and it is never stored.
+/// Stands for an ETag that the journal does not know. It matches none.
 const UNKNOWN_ETAG: &str = "(unknown)";
 
-fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+/// Whether the server has in `url`, at the version `etag`, what `local` holds.
+/// It reads up to the first difference and writes nothing.
+fn same_on_server(
+    http: &HttpClient,
+    url: &str,
+    etag: &str,
+    local: &Path,
+    cancel: &CancelToken,
+) -> Result<bool> {
     use std::io::{BufRead, BufReader};
-    let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
-    if a.metadata()?.len() != b.metadata()?.len() {
+    let fetched = http.get_reader_from(url, 0)?;
+    if fetched.is_other_version(Some(etag)) {
         return Ok(false);
     }
-    let (mut a, mut b) = (BufReader::new(a), BufReader::new(b));
+    let mut a = BufReader::new(std::fs::File::open(local)?);
+    let mut b = BufReader::with_capacity(64 * 1024, fetched.reader);
     loop {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let (left, right) = (a.fill_buf()?, b.fill_buf()?);
         let n = left.len().min(right.len());
         if left[..n] != right[..n] {
@@ -602,6 +634,56 @@ fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
         a.consume(n);
         b.consume(n);
     }
+}
+
+/// The SHA-1 of what the server has in `url`, at the version `etag` or not at
+/// all.
+fn sha1_on_server(
+    http: &HttpClient,
+    url: &str,
+    etag: &str,
+    cancel: &CancelToken,
+) -> Result<Option<String>> {
+    use sha1::{Digest, Sha1};
+    use std::io::Read;
+    let mut fetched = http.get_reader_from(url, 0)?;
+    if fetched.is_other_version(Some(etag)) {
+        return Ok(None);
+    }
+    let mut hasher = Sha1::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let n = fetched
+            .reader
+            .read(&mut buf)
+            .map_err(|e| Error::Transport(e.to_string()))?;
+        if n == 0 {
+            return Ok(Some(format!("{:x}", hasher.finalize())));
+        }
+        hasher.update(&buf[..n]);
+    }
+}
+
+/// Make sure that `copy`, put back under its old name, is seen as an edit. The
+/// journal has `size` and `mtime` there, and an edit is told by those (#433).
+/// Two seconds, because FAT rounds the date down to an even one.
+fn tell_apart(copy: &Path, size: u64, mtime: i64) -> std::io::Result<()> {
+    let meta = std::fs::metadata(copy)?;
+    if meta.len() == size && mtime_of_meta(&meta) == Some(mtime) {
+        std::fs::File::open(copy)?
+            .set_modified(meta.modified()? + std::time::Duration::from_secs(2))?;
+    }
+    Ok(())
+}
+
+/// What an upload worker tells the thread that writes the journal.
+enum Upload {
+    /// About to be sent. It waits for the answer, or for the channel to close.
+    Sending(Sent, std::sync::mpsc::Sender<()>),
+    Done(String, Option<String>),
 }
 
 /// The folders a file did not fit in during this run, with its size. There is
@@ -731,12 +813,27 @@ impl Engine {
         {
             return Err(unknown_user());
         }
+        // The server may pass an upload on to the folders above it only later,
+        // or not at all if it takes the file back: look at each one (#383).
+        let unconfirmed = db.unconfirmed_uploads()?;
+        let sent = db.sent()?;
+        let mut unsure: HashSet<String> = HashSet::new();
+        for rel in unconfirmed.iter().chain(sent.iter().map(|s| &s.path)) {
+            let mut dir = parent_dir(rel);
+            while !dir.is_empty() {
+                let above = parent_dir(&dir);
+                unsure.insert(dir);
+                dir = above;
+            }
+        }
         // Versions before this one stored folders holding a name they could not
         // use as seen. Until one run has listed everything, no stored ETag
         // stands in for a listing. The rows are left as they are, because their
         // ETags still guard the recursive deletes (#412).
         let walk_all = db.get_meta(FULL_WALK)?.as_deref() != Some(FULL_WALK_DONE);
-        let reusable = !walk_all
+        let reusable = unconfirmed.is_empty()
+            && sent.is_empty()
+            && !walk_all
             && !db_entries.is_empty()
             && root_etag.is_some()
             && db.get_meta("root_etag")? == root_etag;
@@ -752,22 +849,42 @@ impl Engine {
                     fileid: e.fileid.clone(),
                     mtime: Some(e.mtime),
                     checksum: None,
+                    processing: false,
                 })
                 .collect();
             (entries, true, Vec::new(), None, Vec::new())
         } else {
             let cached: &[DbEntry] = if walk_all { &[] } else { &db_entries };
-            self.discover_remote(&http, &endpoints, cached, sink, cancel)?
+            self.discover_remote(&http, &endpoints, cached, &unsure, sink, cancel)?
         };
         // Drop everything the engine is configured to ignore before planning.
         // The local scan already skips these, so keeping them in the remote set
         // would turn every ignored entry into a server-side deletion (#271).
-        let remote: Vec<RemoteEntry> = remote
+        let mut remote: Vec<RemoteEntry> = remote
             .into_iter()
             .filter(|entry| !crate::local::ignored(&entry.path, entry.is_dir, &self.cfg))
             .collect();
         let scan = scan_all(&self.cfg.local_root, &self.cfg)?;
         let (local, unsynced) = (scan.entries, scan.unsynced);
+        self.recognize_sent(
+            &db,
+            (&http, &endpoints),
+            sent,
+            &mut db_entries,
+            &local,
+            &mut remote,
+            complete,
+            cancel,
+        )?;
+        self.confirm_uploads(
+            &db,
+            unconfirmed,
+            &mut db_entries,
+            &local,
+            &remote,
+            &rejected,
+            complete,
+        )?;
         let plan = reconcile(&local, &remote, &db_entries, complete, conflict_policy);
         let loc: BTreeMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
         let rem: BTreeMap<&str, &RemoteEntry> =
@@ -844,6 +961,21 @@ impl Engine {
             .into_iter()
             .filter(|a| !matches!(a, Action::DeleteRemote { rel } if waiting.contains(rel)))
             .collect();
+        // OpenCloud gives no content while it processes a file, so what needs
+        // it is left for a later run. It is no error, and asking for that run
+        // at once would repeat it for as long as the processing lasts (#383).
+        let planned = plan.len();
+        let plan: Vec<Action> = plan
+            .into_iter()
+            .filter(|a| {
+                !(matches!(a, Action::Download { .. } | Action::Conflict { .. })
+                    && rem.get(a.rel()).is_some_and(|r| r.processing))
+            })
+            .collect();
+        let in_processing = planned - plan.len();
+        if in_processing > 0 {
+            eprintln!("{in_processing} files left for later, the server is still processing them");
+        }
 
         let total_actions = plan.iter().filter(|a| a.is_write()).count();
         let allowed_to_delete =
@@ -1146,11 +1278,16 @@ impl Engine {
             let failures = std::sync::Mutex::new(Vec::<String>::new());
             let dirs = std::sync::Mutex::new(BTreeSet::<String>::new());
             let full = FullFolders::default();
-            let ok_paths = std::sync::Mutex::new(Vec::<(String, Option<String>)>::new());
             let failed_paths = std::sync::Mutex::new(Vec::new());
+            let (finished, arrivals) = std::sync::mpsc::channel::<Upload>();
+            let mut journaled = Ok(());
             std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    scope.spawn(|| loop {
+                let (http, endpoints, loc, rem) = (&http, &endpoints, &loc, &rem);
+                let (upload_jobs, next, done) = (&upload_jobs, &next, &done);
+                let (failures, dirs, failed_paths) = (&failures, &dirs, &failed_paths);
+                let full = &full;
+                for finished in vec![finished; workers] {
+                    scope.spawn(move || loop {
                         if cancel.is_cancelled() {
                             break;
                         }
@@ -1158,23 +1295,30 @@ impl Engine {
                         let Some(action) = upload_jobs.get(index) else {
                             break;
                         };
+                        // Nothing is sent until it is noted. The note is
+                        // dropped if the journal fails, and that ends the run.
+                        let sending = |sent: Sent| {
+                            let (noted, wait) = std::sync::mpsc::channel();
+                            let _ = finished.send(Upload::Sending(sent, noted));
+                            wait.recv().map_err(|_| Error::Cancelled)
+                        };
                         let size = loc.get(action.rel()).map_or(0, |l| l.size);
                         let is_new = !rem.contains_key(action.rel());
                         let sent = if is_new && full.has_no_room(action.rel(), size) {
                             Err(Error::Http {
                                 status: 507,
-                                url: self.url(&endpoints, action.rel()),
+                                url: self.url(endpoints, action.rel()),
                                 body: "not sent, its folder is full".into(),
                             })
                         } else {
-                            self.run_upload(&http, &endpoints, action, &loc, &rem, sink, cancel)
+                            self.run_upload(
+                                http, endpoints, action, loc, rem, sink, cancel, &sending,
+                            )
                         };
                         match sent {
                             Ok((dir, etag)) => {
                                 done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                                if let Ok(mut paths) = ok_paths.lock() {
-                                    paths.push((action.rel().to_string(), etag));
-                                }
+                                let _ = finished.send(Upload::Done(action.rel().to_string(), etag));
                                 if let Ok(mut dirs) = dirs.lock() {
                                     dirs.insert(dir);
                                 }
@@ -1194,7 +1338,7 @@ impl Engine {
                                 if let Ok(mut paths) = failed_paths.lock() {
                                     paths.push((
                                         action.rel().to_string(),
-                                        failure_signature(&e, action, &loc, &rem),
+                                        failure_signature(&e, action, loc, rem),
                                         e.to_string(),
                                         e.server_failure(true),
                                     ));
@@ -1206,15 +1350,31 @@ impl Engine {
                         }
                     });
                 }
-            });
-            summary.uploaded += done.load(std::sync::atomic::Ordering::SeqCst);
-            summary.over_quota += full.refused();
-            if let Ok(paths) = ok_paths.into_inner() {
-                for (path, etag) in paths {
+                // Written down one by one: whatever ends the run, the next one
+                // must not take them for changes of someone else (#382).
+                for upload in arrivals {
+                    let (path, etag) = match upload {
+                        Upload::Sending(sent, noted) => {
+                            if journaled.is_ok() {
+                                journaled = db.note_sent(&sent);
+                            }
+                            if journaled.is_ok() {
+                                let _ = noted.send(());
+                            }
+                            continue;
+                        }
+                        Upload::Done(path, etag) => (path, etag),
+                    };
+                    if journaled.is_ok() {
+                        journaled = self.journal_upload(&db, &path, etag.as_deref(), loc, rem);
+                    }
                     let _ = db.clear_failure(&path);
                     uploaded.insert(path, etag);
                 }
-            }
+            });
+            journaled?;
+            summary.uploaded += done.load(std::sync::atomic::Ordering::SeqCst);
+            summary.over_quota += full.refused();
             if let Ok(entries) = failed_paths.into_inner() {
                 for (path, signature, error, server_failure) in entries {
                     summary.note_server_failure(server_failure);
@@ -1232,13 +1392,6 @@ impl Engine {
                     .iter()
                     .find_map(|f| f.strip_prefix("auth:").map(str::to_string))
                 {
-                    // The settle below never runs: record the uploads that
-                    // already finished, or the next run reads them as files
-                    // that never reached the server and plans them as
-                    // conflicts (#415).
-                    for (path, etag) in &uploaded {
-                        let _ = self.journal_upload(&db, path, etag.as_deref(), &loc, &rem);
-                    }
                     return Err(Error::Auth(message));
                 }
             }
@@ -1347,10 +1500,6 @@ impl Engine {
                         if matches!(e, Error::Auth(_) | Error::Cancelled)
                             || e.is_damaged_journal() =>
                     {
-                        // As above: the uploads are not journaled yet (#415).
-                        for (path, etag) in &uploaded {
-                            let _ = self.journal_upload(&db, path, etag.as_deref(), &loc, &rem);
-                        }
                         return Err(e);
                     }
                     Err(e) => {
@@ -1419,7 +1568,8 @@ impl Engine {
         if let Err(e) = StateDb::mark_synced(&self.cfg.db_path(), &identity) {
             eprintln!("the folder could not be marked as synchronized: {e}");
         }
-        let reconciled = complete && summary.errors == 0 && !summary.another_sync_needed;
+        let reconciled =
+            complete && summary.errors == 0 && !summary.another_sync_needed && in_processing == 0;
         summary.journal_rebuilt = db.take_rebuilt(reconciled)?;
         let _ = total_actions;
         Ok(summary)
@@ -1526,6 +1676,7 @@ impl Engine {
         rem: &BTreeMap<&str, &RemoteEntry>,
         sink: &dyn ProgressSink,
         cancel: &CancelToken,
+        sending: &dyn Fn(Sent) -> Result<()>,
     ) -> Result<(String, Option<String>)> {
         let Action::Upload { rel } = action else {
             return Err(Error::Config("not an upload action".into()));
@@ -1556,6 +1707,7 @@ impl Engine {
             cancel,
             sink,
             rel,
+            &|sha1| sending(sent_version(entry, sha1)),
         )?;
         Ok((parent_dir(rel), etag))
     }
@@ -1661,6 +1813,7 @@ impl Engine {
                     cancel,
                     sink,
                     rel,
+                    &|sha1| db.note_sent(&sent_version(entry, sha1)),
                 )?;
                 {
                     refresh.insert(parent_dir(rel));
@@ -1687,11 +1840,18 @@ impl Engine {
                 if let Some(parent) = dst.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                if src.exists() && crate::rename::move_file(&src, &dst)?.is_some() {
-                    progress("conflict", to);
-                    *conflicts += 1;
+                let mut set_aside = None;
+                if src.exists() {
+                    set_aside = crate::rename::move_file(&src, &dst)?;
                 }
                 db.rename(from, to)?;
+                if let Some(copy) = set_aside {
+                    progress("conflict", to);
+                    *conflicts += 1;
+                    if let Some(entry) = db.entry(to)? {
+                        tell_apart(&copy, entry.size, entry.mtime)?;
+                    }
+                }
                 Ok(())
             }
             Action::MoveRemote { from, to } => {
@@ -1702,8 +1862,21 @@ impl Engine {
                 Ok(())
             }
             Action::Conflict { rel } => {
-                progress("conflict", rel);
                 let path = self.local_path(rel);
+                // The dates may differ and the content not: an upload of this
+                // computer that was never written down, or a lost row (#382,
+                // #467). Nothing is set aside before knowing.
+                if let (Some(l), Some(r)) = (loc.get(rel.as_str()), rem.get(rel.as_str())) {
+                    if !l.is_dir
+                        && !r.is_dir
+                        && l.size == r.size
+                        && same_on_server(http, &self.url(ep, rel), &r.etag, &path, cancel)?
+                    {
+                        db.clear_failure(rel)?;
+                        return self.record(db, action, loc, rem);
+                    }
+                }
+                progress("conflict", rel);
                 let remote_is_dir = rem.get(rel.as_str()).map(|r| r.is_dir).unwrap_or(false);
                 // A conflict on a directory is a planner artefact (a type
                 // change or a stale journal), never user content. Renaming it
@@ -1726,6 +1899,8 @@ impl Engine {
                     // below fails, a surviving row would read as "deleted
                     // locally" and take the server copy with it (#355).
                     db.remove(rel)?;
+                    // Putting the copy back asks for it to be sent again.
+                    db.clear_failure(rel)?;
                     std::fs::rename(&path, &target)?;
                     set_aside = Some(target);
                 }
@@ -1761,16 +1936,12 @@ impl Engine {
                     None,
                     set_aside.as_deref(),
                 )?;
+                *conflicts += 1;
                 if let Some(entry) = rem.get(rel.as_str()) {
                     self.record_download(db, entry, &meta)?;
                 }
-                // Without its row, a file whose dates differ looks like a
-                // conflict even if both sides are equal (#467).
-                match set_aside {
-                    Some(copy) if db.recovering()? && same_content(&copy, &dest)? => {
-                        std::fs::remove_file(copy)?;
-                    }
-                    _ => *conflicts += 1,
+                if let Some(copy) = set_aside {
+                    tell_apart(&copy, meta.size, meta.mtime)?;
                 }
                 Ok(())
             }
@@ -2118,10 +2289,11 @@ impl Engine {
         })
     }
 
-    /// Journal a file this run uploaded, with the ETag the upload returned.
-    /// The full settle re-lists the server to trust that ETag, but a run that
-    /// ends with a rejection half way cannot re-list; recording the finished
-    /// uploads here stops the next run re-planning them as conflicts (#415).
+    /// Journal a file this run uploaded, with the ETag the upload returned. A
+    /// run that ends half way never gets to `settle_directories`, and the next
+    /// one would plan its uploads as conflicts (#382, #415). Without an ETag
+    /// nothing tells it from a later version of someone else, so only the note
+    /// of what was sent stays, and the next run compares the contents.
     fn journal_upload(
         &self,
         db: &StateDb,
@@ -2130,18 +2302,206 @@ impl Engine {
         loc: &BTreeMap<&str, &LocalEntry>,
         rem: &BTreeMap<&str, &RemoteEntry>,
     ) -> Result<()> {
-        let Some(l) = loc.get(rel) else {
+        let (Some(l), Some(etag)) = (loc.get(rel), etag) else {
             return Ok(());
         };
-        db.upsert(&DbEntry {
+        let entry = DbEntry {
             path: rel.to_string(),
             is_dir: false,
             size: l.size,
             mtime: l.mtime,
-            etag: etag.unwrap_or_default().to_string(),
+            etag: etag.to_string(),
             fileid: rem.get(rel).and_then(|r| r.fileid.clone()),
             inode: l.inode,
-        })
+        };
+        db.record_upload(&entry, self.cfg.provider == Provider::Nextcloud)
+    }
+
+    /// Find out which files on the server are the ones that were sent and have
+    /// no entry: the ETag never came, or the run ended before noting it.
+    ///
+    /// Only the contents prove it. A file of the same size and date can be of
+    /// someone else, so one that is not ours gets a row like neither side, and
+    /// both versions are kept (#382).
+    #[allow(clippy::too_many_arguments)]
+    fn recognize_sent(
+        &self,
+        db: &StateDb,
+        (http, ep): (&HttpClient, &Endpoints),
+        sent: Vec<Sent>,
+        entries: &mut Vec<DbEntry>,
+        local: &[LocalEntry],
+        remote: &mut [RemoteEntry],
+        complete: bool,
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        if sent.is_empty() {
+            return Ok(());
+        }
+        let local: BTreeMap<&str, &LocalEntry> =
+            local.iter().map(|l| (l.rel.as_str(), l)).collect();
+        let mut listed: BTreeMap<String, &mut RemoteEntry> =
+            remote.iter_mut().map(|r| (r.path.clone(), r)).collect();
+        let mut rows: BTreeMap<String, DbEntry> =
+            entries.drain(..).map(|e| (e.path.clone(), e)).collect();
+        for sent in sent {
+            let rel = sent.path.as_str();
+            let there = listed.get_mut(rel);
+            if there.is_none() && !complete {
+                continue;
+            }
+            // Without a file here, the one on the server is not deleted for it.
+            let here = local.get(rel).filter(|l| !l.is_dir);
+            let (Some(r), Some(l)) = (there.filter(|r| !r.is_dir), here) else {
+                if !self.cfg.dry_run {
+                    db.forget_sent(rel)?;
+                }
+                continue;
+            };
+            let known = rows.get(rel);
+            if known.is_some_and(|row| row.etag == r.etag) {
+                // It did not arrive: the server has the version before it.
+                if !self.cfg.dry_run {
+                    db.forget_sent(rel)?;
+                }
+                continue;
+            }
+            let mut decided = true;
+            let sha1 = if r.size != sent.size {
+                None
+            } else if r.processing {
+                decided = false;
+                None
+            } else {
+                match sha1_on_server(http, &self.url(ep, rel), &r.etag, cancel) {
+                    Ok(sha1) => sha1,
+                    Err(e @ (Error::Auth(_) | Error::Cancelled)) => return Err(e),
+                    Err(e) => {
+                        eprintln!("{rel}: cannot tell whether its upload arrived: {e}");
+                        decided = false;
+                        // It is being processed since it was listed.
+                        r.processing |= matches!(e, Error::Http { status: 425, .. });
+                        None
+                    }
+                }
+            };
+            let ours = sha1.is_some_and(|sha1| sha1 == sent.sha1);
+            if !ours && known.is_some() {
+                if decided && !self.cfg.dry_run {
+                    db.forget_sent(rel)?;
+                }
+                continue;
+            }
+            let row = DbEntry {
+                path: sent.path.clone(),
+                is_dir: false,
+                size: sent.size,
+                mtime: if ours { sent.mtime } else { -1 },
+                etag: if ours {
+                    r.etag.clone()
+                } else {
+                    UNKNOWN_ETAG.to_string()
+                },
+                fileid: r.fileid.clone(),
+                inode: l.inode,
+            };
+            if decided && !self.cfg.dry_run {
+                db.record_upload(&row, true)?;
+                if ours {
+                    db.clear_failure(rel)?;
+                }
+            }
+            rows.insert(sent.path, row);
+        }
+        entries.extend(rows.into_values());
+        Ok(())
+    }
+
+    /// Find out what became of the uploads the server could still take back.
+    ///
+    /// OpenCloud can refuse a file after processing it, and then it deletes it
+    /// or puts the version before it back (#383). Only the ETag it was accepted
+    /// with proves that the file there is ours. Any other one may have taken
+    /// its place, and then the content that was sent is nowhere else, so the
+    /// file here is neither deleted nor replaced without a conflict.
+    #[allow(clippy::too_many_arguments)]
+    fn confirm_uploads(
+        &self,
+        db: &StateDb,
+        unconfirmed: Vec<String>,
+        entries: &mut Vec<DbEntry>,
+        local: &[LocalEntry],
+        remote: &[RemoteEntry],
+        rejected: &[Rejected],
+        complete: bool,
+    ) -> Result<()> {
+        if unconfirmed.is_empty() {
+            return Ok(());
+        }
+        let local: BTreeMap<&str, &LocalEntry> =
+            local.iter().map(|l| (l.rel.as_str(), l)).collect();
+        let listed: BTreeMap<&str, &RemoteEntry> =
+            remote.iter().map(|r| (r.path.as_str(), r)).collect();
+        let ids: HashSet<&str> = remote.iter().filter_map(|r| r.fileid.as_deref()).collect();
+        let mut rows: BTreeMap<String, DbEntry> =
+            entries.drain(..).map(|e| (e.path.clone(), e)).collect();
+        for rel in unconfirmed {
+            let Some(row) = rows.get_mut(&rel) else {
+                // Not ours to judge without the version it was accepted as.
+                if !self.cfg.dry_run {
+                    db.confirm_upload(&rel)?;
+                }
+                continue;
+            };
+            let there = listed.get(rel.as_str()).copied();
+            let undecided = match there {
+                Some(r) => r.etag.is_empty() || (r.etag == row.etag && r.processing),
+                // It may be where the listing did not get to, or renamed.
+                None => {
+                    let id = row.fileid.as_deref();
+                    !complete
+                        || id.is_some_and(|id| ids.contains(id))
+                        || rejected.iter().any(|r| {
+                            !r.ignored
+                                && (r.is_dir || r.fileid.is_none() || r.fileid.as_deref() == id)
+                        })
+                }
+            };
+            if undecided {
+                continue;
+            }
+            if there.is_some_and(|r| r.etag == row.etag) {
+                if !self.cfg.dry_run {
+                    db.confirm_upload(&rel)?;
+                }
+                continue;
+            }
+            let unchanged = local
+                .get(rel.as_str())
+                .is_some_and(|l| !l.is_dir && l.size == row.size && l.mtime == row.mtime);
+            if unchanged && !self.cfg.dry_run {
+                let why = "the server no longer has what was uploaded. \
+                           It is not sent again until it changes here";
+                eprintln!("{rel}: {why}");
+                db.record_failure(&rel, &taken_back(row.size, row.mtime), why)?;
+            }
+            if there.is_some() {
+                // A row like neither side: without one, a file of the same size
+                // and date would be taken for this one. Its ETag is already
+                // not the one there.
+                row.mtime = -1;
+                if !self.cfg.dry_run {
+                    db.record_upload(row, true)?;
+                }
+            } else {
+                if !self.cfg.dry_run {
+                    db.remove(&rel)?;
+                }
+                rows.remove(&rel);
+            }
+        }
+        entries.extend(rows.into_values());
+        Ok(())
     }
 
     /// Decide which directory ETags the next run may trust.
@@ -2229,14 +2589,16 @@ impl Engine {
                 // Prefer the ETag the upload itself returned: the listing below
                 // may already show a newer version saved by someone else, and
                 // taking its ETag would record their version as ours (#413).
-                // Without one, only trust the listed ETag while the size still
-                // matches what we sent.
+                // Without one, the next run compares the contents.
                 let etag = match run.uploaded.get(&entry.path).and_then(|e| e.clone()) {
                     Some(uploaded) if !uploaded.is_empty() => uploaded,
-                    _ if entry.size == local.size => entry.etag.clone(),
                     _ => continue,
                 };
-                db.upsert(&DbEntry {
+                // Until it is processed, the server may still take it back.
+                // Nextcloud never does, so there another ETag is just a later
+                // version.
+                let kept = self.cfg.provider == Provider::Nextcloud || entry.etag == etag;
+                let row = DbEntry {
                     path: entry.path.clone(),
                     is_dir: false,
                     size: local.size,
@@ -2244,7 +2606,8 @@ impl Engine {
                     etag: etag.clone(),
                     fileid: entry.fileid.clone(),
                     inode: local.inode,
-                })?;
+                };
+                db.record_upload(&row, kept && !entry.processing)?;
                 journal.insert(entry.path.clone(), (false, etag));
             }
 
@@ -2470,11 +2833,13 @@ impl Engine {
         http: &HttpClient,
         ep: &Endpoints,
         cached: &[DbEntry],
+        unsure: &HashSet<String>,
         sink: &dyn ProgressSink,
         cancel: &CancelToken,
     ) -> Result<Discovered> {
         let cached_by_path: BTreeMap<String, &DbEntry> = cached
             .iter()
+            .filter(|entry| !unsure.contains(&entry.path))
             .map(|entry| (entry.path.clone(), entry))
             .collect();
         let workers = std::env::var("NATIVE_DISCOVERY_WORKERS")
@@ -2582,6 +2947,7 @@ impl Engine {
                                 fileid: cached.fileid.clone(),
                                 mtime: Some(cached.mtime),
                                 checksum: None,
+                                processing: false,
                             }),
                     );
                     continue;
@@ -3073,6 +3439,7 @@ mod tests {
                 &http,
                 &endpoints,
                 cached,
+                &HashSet::new(),
                 &crate::NullSink,
                 &CancelToken::new(),
             )

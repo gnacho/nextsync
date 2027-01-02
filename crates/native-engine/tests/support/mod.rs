@@ -11,15 +11,17 @@ use std::sync::{Arc, Mutex};
 
 const USER_ENDPOINT: &str = "/ocs/v2.php/cloud/user";
 const GRAPH_ENDPOINT: &str = "/graph/v1.0/me";
-/// `getlastmodified` of every file, and the same instant in epoch seconds.
-const MODIFIED: &str = "Sun, 06 Nov 1994 08:49:37 GMT";
+/// `getlastmodified` of every file, unless told otherwise.
 pub const MODIFIED_EPOCH: i64 = 784_111_777;
 
 struct Node {
     content: Option<Vec<u8>>,
     etag: u64,
     id: u64,
-    modified: String,
+    mtime: i64,
+    /// Listed instead of `mtime`, whatever it says.
+    modified: Option<String>,
+    processing: bool,
 }
 
 struct Failure {
@@ -78,6 +80,21 @@ struct State {
     moves_change_etags: bool,
     /// A change only moves the ETag of the entry and of its folder.
     etags_stay_below: bool,
+    /// Files keep the date sent with them, as on a real server.
+    keeps_dates: bool,
+    /// An upload is answered without its ETag.
+    hides_upload_etags: bool,
+    /// An upload stays in post-processing until told otherwise.
+    processes_uploads: bool,
+    /// How every PROPFIND is answered once a file has been uploaded.
+    listings_after_upload: Option<u16>,
+    uploaded: bool,
+    /// Listings leave out the ETag of this file.
+    without_etag: Option<String>,
+    /// The next upload is stored, but its answer never arrives.
+    loses_upload_answer: bool,
+    /// How the next chunked upload to be assembled is refused.
+    assembly_failure: Option<u16>,
     /// The `Destination` of every file moved, as it was sent.
     destinations: Vec<String>,
     /// The `X-OC-Mtime` of every file that was stored.
@@ -124,16 +141,15 @@ impl State {
         self.clock += 1;
         let id = self.nodes.get(path).map_or(self.clock, |node| node.id);
         let etag = 0;
-        let modified = MODIFIED.to_string();
-        self.nodes.insert(
-            path.to_string(),
-            Node {
-                content,
-                etag,
-                id,
-                modified,
-            },
-        );
+        let node = Node {
+            content,
+            etag,
+            id,
+            mtime: MODIFIED_EPOCH,
+            modified: None,
+            processing: false,
+        };
+        self.nodes.insert(path.to_string(), node);
         self.touch(path);
     }
 
@@ -147,6 +163,13 @@ impl State {
             .is_some_and(|date| date.parse::<i64>().unwrap() <= 24 * 60 * 60);
         self.dates.push(date);
         self.put(path, Some(body));
+        self.uploaded = true;
+        let (dates, processing) = (self.keeps_dates, self.processes_uploads);
+        let node = self.nodes.get_mut(path).unwrap();
+        node.processing = processing;
+        if let Some(date) = headers.get("x-oc-mtime").filter(|_| dates) {
+            node.mtime = date.parse().unwrap();
+        }
         if refused {
             500
         } else {
@@ -245,7 +268,7 @@ impl Server {
     /// List `path` with this `getlastmodified`.
     pub fn set_modified(&self, path: &str, date: &str) {
         let mut state = self.state.lock().unwrap();
-        state.nodes.get_mut(path).unwrap().modified = date.to_string();
+        state.nodes.get_mut(path).unwrap().modified = Some(date.to_string());
     }
 
     /// Answer 507 to any file larger than `room`, and to the chunks of one
@@ -279,6 +302,42 @@ impl Server {
             .lock()
             .unwrap()
             .put(path, Some(content.as_bytes().to_vec()));
+    }
+
+    /// Whether to keep the date of every upload from now on.
+    pub fn keep_dates(&self, keep: bool) {
+        self.state.lock().unwrap().keeps_dates = keep;
+    }
+
+    /// Set the date of a file, as the upload of another client would.
+    pub fn set_date(&self, path: &str, mtime: i64) {
+        let mut state = self.state.lock().unwrap();
+        state.nodes.get_mut(path).unwrap().mtime = mtime;
+    }
+
+    /// Answer uploads without an ETag from now on.
+    pub fn hide_upload_etags(&self) {
+        self.state.lock().unwrap().hides_upload_etags = true;
+    }
+
+    /// Answer every PROPFIND with `status` once a file has been uploaded, or
+    /// as usual again with `None`.
+    pub fn fail_listings_after_upload(&self, status: Option<u16>) {
+        let mut state = self.state.lock().unwrap();
+        state.listings_after_upload = status;
+        state.uploaded = false;
+    }
+
+    /// Leave every upload in post-processing from now on, as OpenCloud does.
+    pub fn process_uploads(&self) {
+        self.state.lock().unwrap().processes_uploads = true;
+    }
+
+    /// While a file is in post-processing, OpenCloud lists it with `425 TOO
+    /// EARLY` and answers 425 to a GET. Its ETag does not change afterwards.
+    pub fn set_processing(&self, path: &str, processing: bool) {
+        let mut state = self.state.lock().unwrap();
+        state.nodes.get_mut(path).unwrap().processing = processing;
     }
 
     /// Delete a file or a whole collection, as another client would.
@@ -335,6 +394,21 @@ impl Server {
             status,
             left: times,
         });
+    }
+
+    /// List this file, if any, without its ETag from now on.
+    pub fn hide_listed_etag(&self, path: Option<&str>) {
+        self.state.lock().unwrap().without_etag = path.map(str::to_string);
+    }
+
+    /// Store the next upload and hang up without an answer.
+    pub fn lose_the_next_upload_answer(&self) {
+        self.state.lock().unwrap().loses_upload_answer = true;
+    }
+
+    /// Refuse to assemble the next chunked upload, with `status`.
+    pub fn fail_next_assembly(&self, status: u16) {
+        self.state.lock().unwrap().assembly_failure = Some(status);
     }
 
     /// Answer every `method` on `path` with these bytes, status line and all.
@@ -501,19 +575,35 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
         return;
     }
     let (status, body) = respond(&mut shared.lock().unwrap(), &method, &path, &headers, body);
+    let sent = method == "PUT" && !path.contains("dav/uploads/")
+        || method == "MOVE" && path.ends_with("/.file");
+    if sent && status < 300 {
+        let mut state = shared.lock().unwrap();
+        if std::mem::take(&mut state.loses_upload_answer) {
+            return;
+        }
+    }
     let (etag, pace, answer_delay) = {
         let state = shared.lock().unwrap();
-        let etag = state.nodes.get(&path).map(|node| node.etag);
+        // Nextcloud answers the MOVE that ends a chunked upload with the ETag
+        // of the file too (`FilesPlugin.php`, `afterBind`).
+        let target = if sent && method == "MOVE" {
+            let target = native_engine::http::percent_decode(&headers["destination"]);
+            let root = format!("/remote.php/dav/files/{}/", state.user);
+            target.split_once(&root).map(|(_, to)| to.to_string())
+        } else {
+            matches!(method.as_str(), "GET" | "PUT").then(|| path.clone())
+        };
+        let etag = target.and_then(|path| state.nodes.get(&path).map(|node| node.etag));
+        let etag = etag.filter(|_| !sent || !state.hides_upload_etags);
         (etag, state.pace, state.answer_delay)
     };
     if method == "PUT" {
         std::thread::sleep(answer_delay);
     }
     let etag = match etag {
-        Some(etag) if matches!(method.as_str(), "GET" | "PUT") => {
-            format!("ETag: \"e{etag}\"\r\n")
-        }
-        _ => String::new(),
+        Some(etag) => format!("ETag: \"e{etag}\"\r\n"),
+        None => String::new(),
     };
     let _ = write!(
         stream,
@@ -618,6 +708,9 @@ fn respond(
     }
     match method {
         "PROPFIND" => {
+            if let Some(status) = state.listings_after_upload.filter(|_| state.uploaded) {
+                return (status, Vec::new());
+            }
             if !state.nodes.contains_key(path) {
                 return (404, Vec::new());
             }
@@ -641,17 +734,31 @@ fn respond(
                 } else {
                     ""
                 };
+                let etag = if state.without_etag.as_ref() == Some(name) {
+                    String::new()
+                } else {
+                    format!("<d:getetag>\"e{}\"</d:getetag>", node.etag)
+                };
+                let modified = (node.modified.clone()).unwrap_or_else(|| http_date(node.mtime));
+                let status = if node.processing {
+                    "425 TOO EARLY"
+                } else {
+                    "200 OK"
+                };
                 xml.push_str(&format!(
                     "<d:response><d:href>{root}/{name}{slash}</d:href><d:propstat><d:prop>\
-                     <d:getetag>\"e{}\"</d:getetag><d:getlastmodified>{}</d:getlastmodified>\
-                     <oc:fileid>{}</oc:fileid>{kind}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
-                    node.etag, node.modified, node.id
+                     {etag}<d:getlastmodified>{modified}</d:getlastmodified>\
+                     <oc:fileid>{}</oc:fileid>{kind}</d:prop><d:status>HTTP/1.1 {status}</d:status></d:propstat></d:response>",
+                    node.id
                 ));
             }
             xml.push_str("</d:multistatus>");
             (207, xml.into_bytes())
         }
         "GET" => {
+            if state.nodes.get(path).is_some_and(|n| n.processing) {
+                return (425, Vec::new());
+            }
             let Some(content) = state.nodes.get(path).and_then(|n| n.content.clone()) else {
                 return (404, Vec::new());
             };
@@ -758,6 +865,9 @@ fn respond_upload(
             (201, Vec::new())
         }
         "MOVE" => {
+            if let Some(status) = state.assembly_failure.take() {
+                return (status, Vec::new());
+            }
             let destination = native_engine::http::percent_decode(&headers["destination"]);
             let root = format!("/remote.php/dav/files/{}/", state.user);
             let Some((_, target)) = destination.split_once(&root) else {
@@ -779,4 +889,33 @@ fn respond_upload(
         }
         _ => (404, Vec::new()),
     }
+}
+
+/// Without the name of the day, which nobody reads.
+fn http_date(epoch: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let leap = |year: i64| (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let (mut days, seconds) = (epoch.div_euclid(86_400), epoch.rem_euclid(86_400));
+    let mut year = 1970;
+    while days >= 365 + i64::from(leap(year)) {
+        days -= 365 + i64::from(leap(year));
+        year += 1;
+    }
+    let february = 28 + i64::from(leap(year));
+    let lengths = [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut month = 0;
+    while days >= lengths[month] {
+        days -= lengths[month];
+        month += 1;
+    }
+    format!(
+        "Day, {:02} {} {year} {:02}:{:02}:{:02} GMT",
+        days + 1,
+        MONTHS[month],
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
 }

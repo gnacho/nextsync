@@ -50,6 +50,24 @@ pub struct DbEntry {
     pub inode: u64,
 }
 
+/// A version of a file that was sent to the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub path: String,
+    pub size: u64,
+    pub mtime: i64,
+    pub sha1: String,
+}
+
+fn read_sent(r: &Row) -> rusqlite::Result<Sent> {
+    Ok(Sent {
+        path: r.get(0)?,
+        size: r.get::<_, i64>(1)? as u64,
+        mtime: r.get(2)?,
+        sha1: r.get(3)?,
+    })
+}
+
 pub struct StateDb {
     conn: Connection,
 }
@@ -228,6 +246,20 @@ impl StateDb {
                 at INTEGER NOT NULL
             );",
         )?;
+        // Files the server accepted and may still take back, each with its
+        // entry. Older versions leave the table alone, and without it there is
+        // just nothing to confirm, so the version stays as it is (#383).
+        // The other one has what was sent and has no entry yet, so that the
+        // contents on the server can tell whether it arrived (#382).
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS uploads(path TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS sent(
+                path TEXT PRIMARY KEY,
+                size INTEGER NOT NULL,
+                mtime INTEGER NOT NULL,
+                sha1 TEXT NOT NULL
+            );",
+        )?;
         Ok(Self { conn })
     }
 
@@ -294,19 +326,27 @@ impl StateDb {
     pub fn remove(&self, path: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM entries WHERE path = ?1", params![path])?;
-        Ok(())
+        self.forget_sent(path)?;
+        self.confirm_upload(path)
     }
 
+    /// An upload to confirm goes along: the server can still take it back
+    /// under its new name.
     pub fn rename(&self, from: &str, to: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE OR REPLACE entries SET path = ?2 WHERE path = ?1",
-            params![from, to],
-        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        for table in ["entries", "uploads"] {
+            tx.execute(
+                &format!("UPDATE OR REPLACE {table} SET path = ?2 WHERE path = ?1"),
+                params![from, to],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
     pub fn clear(&self) -> Result<()> {
-        self.conn.execute("DELETE FROM entries", [])?;
+        self.conn
+            .execute_batch("DELETE FROM entries; DELETE FROM uploads; DELETE FROM sent;")?;
         Ok(())
     }
 
@@ -370,6 +410,8 @@ impl StateDb {
         for (rowid, path) in rows {
             self.conn
                 .execute("DELETE FROM entries WHERE rowid = ?1", params![rowid])?;
+            self.forget_sent(path)?;
+            self.confirm_upload(path)?;
             self.clear_failure(path)?;
         }
         self.conn
@@ -491,6 +533,62 @@ impl StateDb {
                 at = ?4",
             params![path, signature, error, crate::http::now_epoch()],
         )?;
+        Ok(())
+    }
+
+    /// Journal a file the server accepted, with the ETag it has there. Unless
+    /// it is `confirmed`, the server may still take it back (#383).
+    pub fn record_upload(&self, entry: &DbEntry, confirmed: bool) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.upsert(entry)?;
+        self.forget_sent(&entry.path)?;
+        if confirmed {
+            self.confirm_upload(&entry.path)?;
+        } else {
+            tx.execute(
+                "INSERT OR IGNORE INTO uploads(path) VALUES(?1)",
+                params![entry.path],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Note what is about to be sent. It proves nothing by itself: the server
+    /// has it only if the contents there have the same SHA-1 (#382).
+    pub fn note_sent(&self, sent: &Sent) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO sent(path, size, mtime, sha1) VALUES(?1, ?2, ?3, ?4)",
+            params![sent.path, sent.size as i64, sent.mtime, sent.sha1],
+        )?;
+        Ok(())
+    }
+
+    /// What was sent and may or may not have arrived.
+    pub fn sent(&self) -> Result<Vec<Sent>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, size, mtime, sha1 FROM sent")?;
+        let sent = stmt.query_map([], read_sent)?;
+        Ok(sent.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn forget_sent(&self, path: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM sent WHERE path = ?1", params![path])?;
+        Ok(())
+    }
+
+    /// The accepted uploads the server may still take back.
+    pub fn unconfirmed_uploads(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT path FROM uploads")?;
+        let paths = stmt.query_map([], |r| r.get(0))?;
+        Ok(paths.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn confirm_upload(&self, path: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM uploads WHERE path = ?1", params![path])?;
         Ok(())
     }
 
@@ -736,6 +834,8 @@ struct Salvage {
     entries: Vec<DbEntry>,
     meta: Vec<(String, String)>,
     failures: Vec<(String, String, i64, String, i64)>,
+    uploads: Vec<String>,
+    sent: Vec<Sent>,
     /// Rows that could not be read.
     lost: usize,
 }
@@ -771,10 +871,24 @@ impl Salvage {
                 }
             },
         );
+        let mut uploads = Vec::new();
+        // Without them, a file the server takes back is a deletion or a change
+        // like any other. Older journals do not have the table.
+        let _ = scan(conn, "SELECT path FROM uploads NOT INDEXED", |r| {
+            uploads.extend(r.get::<_, String>(0));
+        });
+        let mut sent = Vec::new();
+        let _ = scan(
+            conn,
+            "SELECT path, size, mtime, sha1 FROM sent NOT INDEXED",
+            |r| sent.extend(read_sent(r)),
+        );
         Ok(Self {
             entries,
             meta: read_meta(conn)?,
             failures,
+            uploads,
+            sent,
             lost,
         })
     }
@@ -796,6 +910,15 @@ impl Salvage {
                  VALUES(?1, ?2, ?3, ?4, ?5)",
                 params![row.0, row.1, row.2, row.3, row.4],
             )?;
+        }
+        for path in &self.uploads {
+            tx.execute(
+                "INSERT OR IGNORE INTO uploads(path) VALUES(?1)",
+                params![path],
+            )?;
+        }
+        for sent in &self.sent {
+            db.note_sent(sent)?;
         }
         db.forget_rows(&[])?;
         let mut notice = "the synchronization history was damaged and has been rebuilt".to_string();
@@ -1113,6 +1236,28 @@ mod tests {
             fileid: Some("1".into()),
             inode: 42,
         }
+    }
+
+    #[test]
+    fn a_removed_file_has_no_upload_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = StateDb::open(&dir.path().join("s.db")).unwrap();
+        for path in ["gone", "kept"] {
+            db.record_upload(&entry(path), false).unwrap();
+            db.note_sent(&Sent {
+                path: path.into(),
+                size: 3,
+                mtime: 10,
+                sha1: "f".into(),
+            })
+            .unwrap();
+        }
+
+        db.remove("gone").unwrap();
+
+        assert_eq!(db.unconfirmed_uploads().unwrap(), ["kept"]);
+        let sent: Vec<String> = db.sent().unwrap().into_iter().map(|s| s.path).collect();
+        assert_eq!(sent, ["kept"]);
     }
 
     #[test]

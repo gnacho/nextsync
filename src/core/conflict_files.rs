@@ -481,11 +481,12 @@ pub fn promote_copy(conflict: &ConflictFile, trash: &dyn Fn(&Path) -> io::Result
             Ok(current) => {
                 // The engine tells a change by size and modification second. A
                 // copy matching the working file in both would never be sent.
+                // Two seconds, because FAT rounds the date down to an even one.
                 if current.len() == copy.len()
                     && modified_seconds(&current).floor() == modified_seconds(&copy).floor()
                 {
                     fs::File::open(&conflict.path)?
-                        .set_modified(copy.modified()? + Duration::from_secs(1))?;
+                        .set_modified(copy.modified()? + Duration::from_secs(2))?;
                 }
                 trash(&conflict.original_path)?;
             }

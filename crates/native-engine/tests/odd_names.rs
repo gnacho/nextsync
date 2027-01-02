@@ -601,6 +601,47 @@ fn a_rebuilt_journal_deletes_nothing_it_cannot_explain() {
     }
 }
 
+/// The server may still take the upload back (#383) when the file gets a name
+/// that cannot travel. It stays there, and is deleted once that name is gone.
+#[test]
+fn an_upload_to_confirm_that_gets_a_bad_name_stays_on_the_server() {
+    for processed in [false, true] {
+        let (server, root) = synced(&["old.txt", "keep.txt"]);
+        let root = root.path();
+        let sync = || {
+            let mut cfg = config(&server, root);
+            cfg.provider = Provider::OpenCloud;
+            cfg.space_id = Some("space".to_string());
+            let run = Engine::new(cfg).run(&NullSink, &CancelToken::new());
+            assert_eq!(run.unwrap().errors, 0);
+        };
+        server.set_space("space");
+        std::fs::remove_dir_all(root.join(".nextsync")).unwrap();
+        sync();
+        server.process_uploads();
+        write(root, "old.txt", "edited, and longer");
+        sync();
+        let bad = at(root, BAD[0]);
+        std::fs::rename(root.join("old.txt"), &bad).unwrap();
+        server.set_processing("old.txt", !processed);
+        server.take_log();
+        for _ in 0..2 {
+            sync();
+            save(&bad, "saved");
+        }
+        server.set_processing("old.txt", false);
+        sync();
+        assert_eq!(work(&server), [""; 0], "{processed}");
+        assert_eq!(
+            server.read("old.txt").as_deref(),
+            Some("edited, and longer")
+        );
+        std::fs::remove_file(bad).unwrap();
+        sync();
+        assert_eq!(work(&server), ["DELETE old.txt"], "{processed}");
+    }
+}
+
 #[test]
 fn without_a_journal_the_old_file_comes_back() {
     let (server, root, bad) = saved_under_a_bad_name(&["old.txt", "keep.txt"]);

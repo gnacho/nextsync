@@ -350,7 +350,13 @@ fn keeping_the_newest_drops_nothing_after_a_rebuild() {
 #[test]
 fn a_recovery_lasts_until_a_run_reconciles_everything() {
     type Unfinished = fn(&Synced);
-    let unfinished: [(&str, Unfinished); 5] = [
+    let unfinished: [(&str, Unfinished); 6] = [
+        ("processing", |s| {
+            std::fs::remove_file(s.local(0)).unwrap();
+            s.server.set_processing(&path_on_server(0), true);
+            assert_eq!(s.run_newest(|_| {}).unwrap().errors, 0);
+            s.server.set_processing(&path_on_server(0), false);
+        }),
         ("failed", |s| {
             // Without its row and its file, so that this run cannot record it.
             std::fs::remove_file(s.local(0)).unwrap();
@@ -394,6 +400,81 @@ fn a_recovery_lasts_until_a_run_reconciles_everything() {
         let db = StateDb::open(&synced.journal()).unwrap();
         assert!(!db.recovering().unwrap(), "{how}");
     }
+}
+
+/// What the server may still take back is not forgotten: it would be deleted
+/// here as well, or replaced (#383).
+#[test]
+fn an_upload_to_confirm_survives_a_rebuild() {
+    let synced = Synced::new();
+    synced.server.process_uploads();
+    std::fs::write(synced.root.path().join("sub/new.txt"), "only here").unwrap();
+    std::fs::write(synced.local(1), "edited here").unwrap();
+    assert_eq!(synced.sync().uploaded, 2);
+    repeat(&synced.journal(), 0..1);
+    synced.server.remove("docs/sub/new.txt");
+    synced.server.write(&path_on_server(1), "version one of 1");
+
+    let summary = synced.sync();
+
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!((summary.deleted_local, summary.conflicts), (0, 1));
+    assert!(synced.holds("only here") && synced.holds("edited here"));
+}
+
+/// Neither is what was sent without reading the answer (#382).
+#[test]
+fn an_upload_without_an_answer_survives_a_rebuild() {
+    let synced = Synced::new();
+    std::fs::write(synced.local(1), "edited here").unwrap();
+    synced.server.lose_the_next_upload_answer();
+    synced.sync();
+    repeat(&synced.journal(), 0..1);
+    std::fs::write(synced.local(1), "edited here again").unwrap();
+
+    let summary = synced.sync();
+
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!((summary.uploaded, summary.conflicts), (1, 0));
+    assert!(synced.holds("edited here again"));
+}
+
+/// What a name that cannot travel keeps on the server (#451) is remembered
+/// along with the uploads to confirm, and a rebuild loses neither.
+#[test]
+fn held_names_and_uploads_survive_a_rebuild_together() {
+    let synced = Synced::new();
+    let bad = synced.root.path().join("sub/a\\o");
+    std::fs::rename(synced.local(3), &bad).unwrap();
+    synced.sync();
+    // Saved by an editor: only the memory says which file it was.
+    std::fs::write(synced.root.path().join("sub/save"), "saved, and longer").unwrap();
+    std::fs::rename(synced.root.path().join("sub/save"), &bad).unwrap();
+    synced.server.process_uploads();
+    std::fs::write(synced.root.path().join("sub/new.txt"), "only here").unwrap();
+    assert_eq!(synced.sync().uploaded, 1);
+    std::fs::write(synced.local(1), "edited here").unwrap();
+    synced.server.lose_the_next_upload_answer();
+    synced.sync();
+    std::fs::remove_file(synced.local(5)).unwrap();
+    repeat(&synced.journal(), 0..1);
+    synced.server.remove("docs/sub/new.txt");
+    synced.server.set_processing(&path_on_server(1), false);
+
+    let summary = synced.sync();
+
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!((summary.deleted_local, summary.conflicts), (0, 0));
+    // Without the memory, no deletion could be told from the name.
+    assert_eq!((summary.uploaded, summary.deleted_remote), (0, 1));
+    assert!(!synced.server.exists(&path_on_server(5)));
+    assert!(synced.holds("only here") && synced.holds("edited here"));
+    assert!(synced.server.exists(&path_on_server(3)));
+    // It was the name that kept it.
+    std::fs::remove_file(bad).unwrap();
+    synced.sync();
+    synced.sync();
+    assert!(!synced.server.exists(&path_on_server(3)));
 }
 
 /// The user is told by the first run that ends, even if it has to go on.
@@ -839,6 +920,36 @@ fn a_change_that_finds_the_journal_damaged_repairs_it() {
     for n in 2..FILES {
         assert!(synced.local(n).is_file() && synced.server.exists(&path_on_server(n)));
     }
+}
+
+/// The same while an upload is noted down. What was sent is known by the note
+/// made before, so the edit that follows leaves no copy (#382).
+#[test]
+fn an_upload_that_finds_the_journal_damaged_is_recognized_later() {
+    let synced = Synced::new();
+    std::fs::write(synced.local(0), "edited here").unwrap();
+    let journal = synced.journal();
+    synced.server.on("PUT", &path_on_server(0), move || {
+        behind_the_index(&journal, "entries", |conn| {
+            conn.execute("UPDATE entries SET rowid = 9999 WHERE path = ?1", [name(0)])
+                .unwrap();
+        });
+    });
+
+    let error = synced.run().unwrap_err();
+    assert!(error.is_damaged_journal(), "{error}");
+    let sent = synced.server.read(&path_on_server(0));
+    assert_eq!(sent.as_deref(), Some("edited here"));
+    synced.assert_sound();
+
+    std::fs::write(synced.local(0), "edited here again").unwrap();
+    let summary = synced.sync();
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!((summary.uploaded, summary.conflicts), (1, 0));
+    assert_eq!(
+        synced.server.read(&path_on_server(0)).as_deref(),
+        Some("edited here again")
+    );
 }
 
 /// The rows below a folder that went away are removed later, after a folder

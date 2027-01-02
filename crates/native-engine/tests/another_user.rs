@@ -183,6 +183,73 @@ fn a_journal_without_a_user_adopts_the_current_one() {
     assert_stopped(sync(&server, root.path()));
 }
 
+/// The tables the journal has for the uploads, each with its rows.
+fn upload_tables(root: &Path) -> Vec<(String, i64)> {
+    let db = rusqlite::Connection::open(native_engine::journal_path(root)).unwrap();
+    ["sent", "uploads"]
+        .into_iter()
+        .filter_map(|table| {
+            let count = format!("SELECT COUNT(*) FROM {table}");
+            let rows = db.query_row(&count, [], |r| r.get(0)).ok()?;
+            Some((table.to_string(), rows))
+        })
+        .collect()
+}
+
+fn in_journal(root: &Path, statements: &str) {
+    rusqlite::Connection::open(native_engine::journal_path(root))
+        .unwrap()
+        .execute_batch(statements)
+        .unwrap();
+}
+
+/// A journal made before the uploads were kept apart knows its user already.
+#[test]
+fn a_journal_without_uploads_goes_on_with_its_user() {
+    let (server, root) = synced();
+    sync(&server, root.path()).unwrap();
+    in_journal(root.path(), "DROP TABLE uploads; DROP TABLE sent;");
+
+    // The user is checked before the tables are there.
+    server.set_user("eve");
+    restart(&server);
+    assert_stopped(sync(&server, root.path()));
+    assert_eq!(upload_tables(root.path()), []);
+
+    server.set_user("ana");
+    restart(&server);
+    server.take_log();
+    let summary = sync(&server, root.path()).unwrap();
+    assert_eq!((summary.downloaded, summary.uploaded), (0, 0));
+    let log = server.take_log();
+    assert!(!log.iter().any(|line| line.starts_with("GET")), "{log:?}");
+    assert_eq!(log.len(), 2, "the tree is not listed again: {log:?}");
+    assert_eq!(user_of(root.path()).as_deref(), Some("ana"));
+    let empty = [("sent".to_string(), 0), ("uploads".to_string(), 0)];
+    assert_eq!(upload_tables(root.path()), empty);
+}
+
+/// What was sent as Ana is not looked for among the files of Eve.
+#[test]
+fn another_user_does_not_settle_the_uploads_left() {
+    for restarted in [true, false] {
+        let (server, root) = synced();
+        in_journal(
+            root.path(),
+            "INSERT INTO uploads VALUES('f0.txt');
+            INSERT INTO sent VALUES('f1.txt', 3, 1, 'f');",
+        );
+        becomes_eve(&server, "docs/f0.txt");
+        server.write("docs/f1.txt", "eve");
+        if restarted {
+            restart(&server);
+        }
+        assert_stopped(sync(&server, root.path()));
+        let left = [("sent".to_string(), 1), ("uploads".to_string(), 1)];
+        assert_eq!(upload_tables(root.path()), left);
+    }
+}
+
 /// Servers that never say who the user is work as before, and the login name
 /// is not taken for an id.
 #[test]

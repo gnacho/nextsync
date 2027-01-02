@@ -15,6 +15,8 @@ pub struct RemoteEntry {
     pub fileid: Option<String>,
     pub mtime: Option<i64>,
     pub checksum: Option<String>,
+    /// OpenCloud has the file but does not give its content yet (#383).
+    pub processing: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -515,19 +517,22 @@ pub fn parse_multistatus(xml: &str, request_url: &str) -> Result<Vec<RemoteEntry
         let mut fileid = None;
         let mut mtime = None;
         let mut checksum: Option<String> = None;
+        let mut processing = false;
         for propstat in resp
             .descendants()
             .filter(|n| n.has_tag_name(("DAV:", "propstat")))
         {
-            let ok = propstat
+            let status = propstat
                 .descendants()
                 .find(|n| n.has_tag_name(("DAV:", "status")))
-                .and_then(|n| n.text())
-                .map(|t| t.contains("200"))
-                .unwrap_or(true);
-            if !ok {
+                .and_then(|n| n.text());
+            // OpenCloud lists a file it is still processing with 425 instead
+            // of 200. Its properties are already the final ones (#383).
+            let too_early = status.is_some_and(|t| t.contains("425"));
+            if !too_early && !status.is_none_or(|t| t.contains("200")) {
                 continue;
             }
+            processing |= too_early;
             for prop in propstat
                 .descendants()
                 .find(|n| n.has_tag_name(("DAV:", "prop")))
@@ -574,6 +579,7 @@ pub fn parse_multistatus(xml: &str, request_url: &str) -> Result<Vec<RemoteEntry
             checksum,
             fileid,
             mtime,
+            processing,
         });
     }
     // A listing of a folder names at least the folder itself.
