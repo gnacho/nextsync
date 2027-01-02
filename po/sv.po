@@ -2105,6 +2105,39 @@ msgstr "{count} av {total} objekt återställdes från serverns papperskorg."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Objekt som inte kunde återställas ligger kvar i serverns papperskorg."
 
+msgid "{count} item was not tried."
+msgstr "{count} objekt försöktes inte."
+
+msgid "{count} items were not tried."
+msgstr "{count} objekt försöktes inte återställa."
+
+msgid "Restore from the server trash?"
+msgstr "Återställ från serverns papperskorg?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "{count} objekt i serverns papperskorg återställs."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "{count} objekt i serverns papperskorg kommer att återställas."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Detta omfattar även objekt som inte visas i listan."
+
+msgid "The server did not allow the restore."
+msgstr "Servern tillät inte återställningen."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Redan återställd eller borttagen ur serverns papperskorg."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "Filen är låst på servern. Försök igen senare."
+
+msgid "Not enough free space on the server."
+msgstr "Det finns inte tillräckligt med ledigt utrymme på servern."
+
+msgid "The server returned HTTP {status}."
+msgstr "Servern svarade med HTTP {status}."
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "Återställ från serverns papperskorg…"
@@ -2709,6 +2742,10 @@ msgstr "Ändringsövervakningen avbröts för {folder}: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} och {other} är samma lokala mapp, eller så innehåller den ena den andra. Välj separata mappar."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} och {other} är samma lokala mapp, eller så innehåller den ena den andra. Redigera filen så att de blir separata mappar och importera den sedan igen."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Den här mappen kan inte flyttas till papperskorgen eftersom den överlappar {folder}, som också synkroniseras."
@@ -2734,6 +2771,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "Dina konton, mappar och inställningar ersätts med dem i filen. Den nuvarande konfigurationen sparas som {file}."
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Dessa konton tas bort: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "Importen tar inte bort några filer."
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "Ersätt"
 
@@ -2748,6 +2793,18 @@ msgstr "Ingenting synkroniseras. Filen har inte ändrats: rätta eller flytta de
 #: src/nextcloud/push.rs
 msgid "Reconnecting in {seconds} seconds"
 msgstr "Återansluter om {seconds} sekunder"
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "inte synkroniserade, namnet kan inte användas på det här systemet"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Vissa borttagningar tillämpas inte så länge de här namnen finns:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "kunde inte listas:"
 
 #: src/core/scheduler.rs
 msgid "Password keyring is locked. Unlock it to synchronize."

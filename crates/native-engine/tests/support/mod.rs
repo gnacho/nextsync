@@ -33,6 +33,15 @@ struct Hook {
     run: Box<dyn FnOnce() + Send>,
 }
 
+/// A whole HTTP response, sent as it is.
+struct Canned {
+    method: &'static str,
+    path: String,
+    response: Vec<u8>,
+    /// Wait between the five pieces the response is sent in.
+    pause: std::time::Duration,
+}
+
 #[derive(Default)]
 struct State {
     /// The user id. Paths of any other user answer 404, as Nextcloud does
@@ -43,6 +52,7 @@ struct State {
     user_lookups: usize,
     /// Chunks of unfinished uploads, by `<transfer>/<chunk>`.
     chunks: BTreeMap<String, Vec<u8>>,
+    canned: Vec<Canned>,
     nodes: BTreeMap<String, Node>,
     clock: u64,
     failures: Vec<Failure>,
@@ -242,6 +252,39 @@ impl Server {
         });
     }
 
+    /// Answer every `method` on `path` with these bytes, status line and all.
+    pub fn answer_raw(&self, method: &'static str, path: &str, response: Vec<u8>) {
+        let mut state = self.state.lock().unwrap();
+        state
+            .canned
+            .retain(|c| c.method != method || c.path != path);
+        state.canned.push(Canned {
+            method,
+            path: path.to_string(),
+            response,
+            pause: Default::default(),
+        });
+    }
+
+    /// Send what `answer_raw` set up in five pieces, `pause` apart.
+    pub fn trickle(&self, pause: std::time::Duration) {
+        for canned in &mut self.state.lock().unwrap().canned {
+            canned.pause = pause;
+        }
+    }
+
+    /// Answer every `method` on `path` with this status and body.
+    pub fn answer(&self, method: &'static str, path: &str, status: u16, body: impl AsRef<[u8]>) {
+        let body = body.as_ref();
+        let mut response = format!(
+            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        self.answer_raw(method, path, response);
+    }
+
     /// Call `run` once, when the next `method` on `path` arrives.
     pub fn on(&self, method: &'static str, path: &str, run: impl FnOnce() + Send + 'static) {
         self.state.lock().unwrap().hooks.push(Hook {
@@ -355,6 +398,25 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
         };
         std::thread::sleep(delay);
         shared.lock().unwrap().listing -= 1;
+    }
+    let canned = {
+        let mut state = shared.lock().unwrap();
+        let found = state
+            .canned
+            .iter()
+            .find(|c| c.method == method && c.path == path)
+            .map(|c| (c.response.clone(), c.pause));
+        if found.is_some() {
+            state.log.push(format!("{method} {path}"));
+        }
+        found
+    };
+    if let Some((response, pause)) = canned {
+        for piece in response.chunks(response.len().div_ceil(5).max(1)) {
+            std::thread::sleep(pause);
+            let _ = stream.write_all(piece);
+        }
+        return;
     }
     let (status, body) = respond(&mut shared.lock().unwrap(), &method, &path, &headers, body);
     let (etag, pace, answer_delay) = {

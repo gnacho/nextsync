@@ -2105,6 +2105,39 @@ msgstr "Przywrócono {count} z {total} elementów z kosza serwera."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Elementy, których nie udało się przywrócić, pozostają w koszu serwera."
 
+msgid "{count} item was not tried."
+msgstr "Liczba elementów, których nie próbowano przywrócić: {count}."
+
+msgid "{count} items were not tried."
+msgstr "Nie próbowano przywrócić elementów (liczba: {count})."
+
+msgid "Restore from the server trash?"
+msgstr "Przywrócić z kosza na serwerze?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "Liczba elementów z kosza na serwerze do przywrócenia: {count}."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "Elementy z kosza na serwerze zostaną przywrócone (liczba: {count})."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Obejmuje to także elementy niewidoczne na liście."
+
+msgid "The server did not allow the restore."
+msgstr "Serwer nie zezwolił na przywrócenie."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Już przywrócono lub usunięto z kosza na serwerze."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "Plik jest zablokowany na serwerze. Spróbuj ponownie później."
+
+msgid "Not enough free space on the server."
+msgstr "Za mało wolnego miejsca na serwerze."
+
+msgid "The server returned HTTP {status}."
+msgstr "Serwer zwrócił HTTP {status}."
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "Przywróć z kosza serwera…"
@@ -2709,6 +2742,10 @@ msgstr "Monitorowanie zmian zostało przerwane dla {folder}: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} i {other} to ten sam folder lokalny lub jeden zawiera drugi. Wybierz oddzielne foldery."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} i {other} to ten sam folder lokalny lub jeden zawiera drugi. Popraw plik tak, aby były to oddzielne foldery, i zaimportuj go ponownie."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Tego folderu nie można przenieść do kosza, ponieważ pokrywa się z {folder}, który też jest synchronizowany."
@@ -2734,6 +2771,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "Konta, foldery i preferencje zostaną zastąpione tymi z pliku. Bieżąca konfiguracja zostanie zapisana jako {file}."
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Te konta zostaną usunięte: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "Import nie usuwa żadnych plików."
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "Zastąp"
 
@@ -2748,6 +2793,18 @@ msgstr "Nic nie jest synchronizowane. Plik nie został zmieniony: popraw go lub 
 #: src/nextcloud/push.rs
 msgid "Reconnecting in {seconds} seconds"
 msgstr "Ponowne połączenie za {seconds} s"
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "niezsynchronizowane, tej nazwy nie można użyć w tym systemie"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Niektóre usunięcia nie są stosowane, dopóki istnieją te nazwy:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "nie udało się wyświetlić zawartości:"
 
 #: src/core/scheduler.rs
 msgid "Password keyring is locked. Unlock it to synchronize."

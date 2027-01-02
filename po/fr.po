@@ -2398,6 +2398,39 @@ msgstr ""
 "Les éléments qui n'ont pas pu être restaurés restent dans la corbeille du "
 "serveur."
 
+msgid "{count} item was not tried."
+msgstr "{count} élément n'a pas été tenté."
+
+msgid "{count} items were not tried."
+msgstr "{count} éléments n'ont pas été tentés."
+
+msgid "Restore from the server trash?"
+msgstr "Restaurer depuis la corbeille du serveur ?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "{count} élément de la corbeille du serveur sera restauré."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "{count} éléments de la corbeille du serveur seront restaurés."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Cela inclut des éléments qui ne sont pas affichés dans la liste."
+
+msgid "The server did not allow the restore."
+msgstr "Le serveur n'a pas autorisé la restauration."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Déjà restauré ou retiré de la corbeille du serveur."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "Le fichier est verrouillé sur le serveur. Réessayez plus tard."
+
+msgid "Not enough free space on the server."
+msgstr "Espace libre insuffisant sur le serveur."
+
+msgid "The server returned HTTP {status}."
+msgstr "Le serveur a renvoyé HTTP {status}."
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "Restaurer depuis la corbeille du serveur…"
@@ -3048,6 +3081,10 @@ msgstr "La surveillance des modifications a été interrompue pour {folder} : {r
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} et {other} sont le même dossier local, ou l'un contient l'autre. Choisissez des dossiers distincts."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} et {other} sont le même dossier local, ou l'un contient l'autre. Modifiez le fichier pour que ce soient des dossiers distincts, puis importez-le à nouveau."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Ce dossier ne peut pas être mis à la corbeille, car il chevauche {folder}, qui est également synchronisé."
@@ -3073,6 +3110,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "Vos comptes, dossiers et préférences seront remplacés par ceux du fichier. La configuration actuelle sera enregistrée dans {file}."
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Ces comptes seront supprimés : {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "L'importation ne supprime aucun fichier."
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "Remplacer"
 
@@ -3087,6 +3132,18 @@ msgstr "Rien n'est synchronisé. Le fichier n'a pas été modifié : corrigez-le
 #: src/nextcloud/push.rs
 msgid "Reconnecting in {seconds} seconds"
 msgstr "Reconnexion dans {seconds} secondes"
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "non synchronisé(s), le nom ne peut pas être utilisé sur ce système"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Certaines suppressions ne sont pas appliquées tant que ces noms existent :"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "impossible de lister :"
 
 #: src/core/scheduler.rs
 msgid "Password keyring is locked. Unlock it to synchronize."
