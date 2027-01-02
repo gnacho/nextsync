@@ -835,6 +835,11 @@ impl ConfigStore {
     /// [`ConfigStore::remove_folder`].
     pub fn import(&self, imported: &Config) -> Result<(), ConfigError> {
         let current = self.load();
+        let mut imported = imported.clone();
+        if let Ok(current) = &current {
+            keep_current_folders(current, &mut imported);
+        }
+        let imported = &imported;
         // Importing the same file again must not lose the earlier copy.
         if current.as_ref() != Ok(imported) {
             self.back_up()?;
@@ -1053,9 +1058,33 @@ fn folders_on(accounts: &[AccountConfig], local_root: &str) -> usize {
         .count()
 }
 
+/// A pair that is already configured stays as it is here, however the import
+/// writes it. Its deletion guard manifest and its id follow the local path as
+/// written: another spelling would drop deletions waiting for an answer.
+fn keep_current_folders(current: &Config, imported: &mut Config) {
+    let known: Vec<_> = current
+        .accounts
+        .iter()
+        .flat_map(|account| folder_pairs(account).into_iter().zip(&account.folders))
+        .collect();
+    for account in &mut imported.accounts {
+        let pairs = folder_pairs(account);
+        for (folder, pair) in account.folders.iter_mut().zip(pairs) {
+            let mut same = known.iter().filter(|(old, _)| *old == pair);
+            // Old settings may have a pair twice: the same spelling wins.
+            let old = same
+                .clone()
+                .find(|(_, old)| old.id == folder.id)
+                .or_else(|| same.next());
+            if let Some((_, old)) = old {
+                *folder = (*old).clone();
+            }
+        }
+    }
+}
+
 /// What makes a folder pair, including the space its fingerprint leaves out.
-/// A trailing slash or a symlink does not make it another pair: its journal
-/// stays.
+/// A trailing slash or a symlink does not make it another pair.
 fn folder_pairs(account: &AccountConfig) -> Vec<(String, Option<String>)> {
     account
         .folders
@@ -3166,6 +3195,77 @@ mod tests {
 
         assert!(identified.is_file() && unidentified.is_file());
         assert!(!previous(&identified).exists() && !previous(&unidentified).exists());
+    }
+
+    /// The deletion guard's manifest, the folder id and the runtime behind it
+    /// follow the path as written: another spelling must not replace it.
+    #[test]
+    fn importing_a_folder_written_another_way_changes_nothing_of_it() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let root = dir.path().join("one");
+        std::fs::create_dir(&root).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let mut folder = folder_fixture(root.to_str().unwrap(), "/A");
+        folder.size_confirmed = true;
+        store.add_folder(&alice, &folder).unwrap();
+        let before = store.load().unwrap();
+        let original = std::fs::read(dir.path().join("settings.json")).unwrap();
+
+        let (parent, link) = (dir.path().display(), link.display());
+        for spelling in [
+            format!("{parent}/one/"),
+            format!("{parent}/./one"),
+            format!("{parent}/one/../one"),
+            link.to_string(),
+        ] {
+            let mut exported = before.clone();
+            exported.general.autostart = !before.general.autostart;
+            exported.accounts[0].folders[0] = folder_fixture(&spelling, "/A/");
+            let imported = parse_export(&serde_json::to_vec(&exported).unwrap()).unwrap();
+            std::fs::write(dir.path().join("settings.json"), &original).unwrap();
+
+            store.import(&imported).unwrap();
+            // The same file again must not replace the copy.
+            store.import(&imported).unwrap();
+
+            let saved = store.load().unwrap();
+            assert_eq!(
+                saved.accounts[0].folders, before.accounts[0].folders,
+                "{spelling}"
+            );
+            assert_eq!(saved.general, exported.general);
+            assert_eq!(std::fs::read(store.backup_path()).unwrap(), original);
+        }
+    }
+
+    /// Settings from before issue #371 may hold one folder under two spellings,
+    /// each with its own state.
+    #[test]
+    fn an_import_does_not_swap_two_spellings_of_one_folder() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let mut alice = account_fixture("https://cloud.example.com", "alice");
+        alice.folders = vec![
+            folder_fixture("/data/nc", "/A"),
+            folder_fixture("/data/nc/", "/A"),
+        ];
+        store
+            .save(&Config {
+                accounts: vec![alice],
+                ..Config::default()
+            })
+            .unwrap();
+        let mut imported = store.load().unwrap();
+        imported.accounts[0].folders.remove(0);
+
+        store.import(&imported).unwrap();
+
+        assert_eq!(store.load().unwrap(), imported);
     }
 
     #[test]

@@ -15,7 +15,10 @@ use nextsync::nextcloud::credentials::{CredentialLookup, CredentialSource};
 use nextsync::nextcloud::native_runner::NativeEngineRunner;
 use nextsync::nextcloud::provider::Provider;
 use nextsync::state::{AppState, StateController};
-use nextsync::storage::config::{AccountConfig, ConflictPolicy, DeleteGuardConfig, FolderConfig};
+use nextsync::storage::config::{
+    parse_export, AccountConfig, Config, ConfigStore, ConflictPolicy, DeleteGuardConfig,
+    FolderConfig,
+};
 use nextsync::ui::deletion_restore::{promotion, restore_copies};
 use nextsync::util::i18n::t;
 use std::cell::{Cell, RefCell};
@@ -1448,5 +1451,108 @@ fn files_removed_during_an_upload_are_reviewed_before_deleting() {
         folder.approve();
         assert_eq!(folder.deletes(), LOST);
         assert_eq!(folder.present_remotely(), 200 - LOST);
+    });
+}
+
+// ---- deletions waiting for an answer survive an import (#487) --------------
+
+/// Run `folder` from settings, as the app does: the guard's manifest is the one
+/// of the configured path, not the test's own.
+fn attach(folder: &mut Fixture, config: &Config) {
+    let account = config.accounts[0].clone();
+    let pair = account.folders[0].clone();
+    let (progress, _) = async_channel::bounded(256);
+    let runner =
+        NativeEngineRunner::new(account.clone(), pair.clone(), Default::default(), progress)
+            .with_credentials(Arc::new(Password));
+    folder.timers.borrow_mut().pending.clear();
+    folder.scheduler = Scheduler::new(
+        StateController::new(AppState::IdleOk),
+        TriggerSettings::from(&account.sync),
+        Box::new(runner),
+        folder.timers.clone(),
+        None,
+        None,
+    );
+    folder
+        .scheduler
+        .set_guard(Some(Box::new(DeleteGuard::for_folder(&account, &pair))));
+    let counter = folder.runs.clone();
+    folder
+        .scheduler
+        .set_on_completed(Some(Box::new(move |_| counter.set(counter.get() + 1))));
+}
+
+/// 30 of 200 files are gone and the guard has asked about them; the settings are
+/// then imported with the folder written as `spelling` says. Below the engine's
+/// own guard, so only the manifest stands between them and the server.
+fn a_pending_deletion_survives_an_import(spelling: impl Fn(&Path) -> String) {
+    with_context(|context| {
+        let mut folder =
+            Fixture::with_files(context, Provider::Nextcloud, ConflictPolicy::KeepBoth, 200);
+        let store = ConfigStore::with_path(folder.state.path().join("settings.json"));
+        let mut account = AccountConfig {
+            server_url: folder.server.url.clone(),
+            login_name: "user".into(),
+            ..AccountConfig::default()
+        };
+        account.sync.max_sync_retries = 1;
+        let id = store.add_account(&account).unwrap();
+        store
+            .add_folder(
+                &id,
+                &FolderConfig {
+                    id: String::new(),
+                    local_root: folder.root.path().to_string_lossy().into_owned(),
+                    remote_path: "/docs".into(),
+                    space_id: None,
+                    size_confirmed: true,
+                },
+            )
+            .unwrap();
+        let before = store.load().unwrap();
+        attach(&mut folder, &before);
+        folder.sync();
+        folder.lose(30);
+        folder.alert();
+
+        let mut exported = before.clone();
+        exported.accounts[0].folders[0].local_root = spelling(folder.root.path());
+        let imported = parse_export(&serde_json::to_vec(&exported).unwrap()).unwrap();
+        store.import(&imported).unwrap();
+        attach(&mut folder, &store.load().unwrap());
+
+        let runs = folder.runs.get();
+        folder.scheduler.request(Trigger::Manual);
+        folder.pump("a run or the alert", || {
+            folder.runs.get() > runs || folder.scheduler.delete_alert().is_some()
+        });
+
+        assert!(folder.scheduler.delete_alert().is_some(), "no alert");
+        assert_eq!((folder.deletes(), folder.present_remotely()), (0, 200));
+    });
+}
+
+#[test]
+fn an_import_with_a_trailing_slash_keeps_deletions_waiting() {
+    a_pending_deletion_survives_an_import(|root| format!("{}/", root.display()));
+}
+
+#[test]
+fn an_import_through_a_symlink_keeps_deletions_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("link");
+    a_pending_deletion_survives_an_import(|root| {
+        std::os::unix::fs::symlink(root, &link).unwrap();
+        link.to_string_lossy().into_owned()
+    });
+}
+
+#[test]
+fn an_import_with_dot_segments_keeps_deletions_waiting() {
+    a_pending_deletion_survives_an_import(|root| {
+        let (parent, name) = (root.parent().unwrap(), root.file_name().unwrap());
+        let (parent, name) = (parent.display(), name.to_string_lossy());
+        format!("{parent}/./{name}/../{name}")
     });
 }
