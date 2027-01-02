@@ -160,7 +160,7 @@ impl Mounts for Kernel {
     }
 
     fn is_untriggered_automount(&self, path: &Path) -> std::io::Result<bool> {
-        Ok(file_system(path)? == libc::AUTOFS_SUPER_MAGIC as i64)
+        Ok(file_system(path)? == libc::AUTOFS_SUPER_MAGIC)
     }
 
     fn is_mount_point(&self, path: &Path, dir: &Path) -> std::io::Result<bool> {
@@ -178,7 +178,7 @@ fn open_to_ask(dir: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// The type of the file system `dir` is on, as in statfs(2).
-fn file_system(dir: &Path) -> std::io::Result<i64> {
+fn file_system(dir: &Path) -> std::io::Result<libc::c_long> {
     let open = open_to_ask(dir)?;
     let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: the descriptor is open, and `info` is only read once filled in.
@@ -188,7 +188,7 @@ fn file_system(dir: &Path) -> std::io::Result<i64> {
         }
         info.assume_init()
     };
-    Ok(info.f_type as i64)
+    Ok(info.f_type as libc::c_long)
 }
 
 fn mount_id(dir: &Path) -> std::io::Result<u64> {
@@ -575,7 +575,7 @@ mod tests {
         assert!(Kernel.is_mount_point(proc, top).unwrap());
         assert!(!Kernel.is_untriggered_automount(&sub).unwrap());
         assert!(!Kernel.is_untriggered_automount(proc).unwrap());
-        assert_eq!(file_system(proc).unwrap(), libc::PROC_SUPER_MAGIC as i64);
+        assert_eq!(file_system(proc).unwrap(), libc::PROC_SUPER_MAGIC);
     }
 
     #[test]
