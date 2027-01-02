@@ -3010,6 +3010,12 @@ msgstr "Llavero de contraseñas no disponible"
 msgid "Password keyring is not available"
 msgstr "El llavero de contraseñas no está disponible"
 
+msgid "Could not read the password keyring: {error}"
+msgstr "No se pudo leer el llavero de contraseñas: {error}"
+
+msgid "it did not answer in time"
+msgstr "no respondió a tiempo"
+
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is not available"
 msgstr "Sincronización bloqueada: el llavero de contraseñas no está disponible"
