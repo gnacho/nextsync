@@ -48,6 +48,8 @@ pub enum AppState {
     KeyringLocked,
     /// No password keyring service answers.
     KeyringUnavailable,
+    /// The server gives the login to another user than before.
+    AnotherUser,
     /// A mass deletion is awaiting review.
     DeleteReview,
 }
@@ -69,6 +71,7 @@ impl AppState {
             Self::AuthRequired => "auth_required",
             Self::KeyringLocked => "keyring_locked",
             Self::KeyringUnavailable => "keyring_unavailable",
+            Self::AnotherUser => "another_user",
             Self::DeleteReview => "delete_review",
         }
     }
@@ -127,7 +130,7 @@ pub fn severity(state: AppState) -> i32 {
     match state {
         AppState::DeleteReview => 100,
         AppState::Error => 90,
-        AppState::AuthRequired => 80,
+        AppState::AuthRequired | AppState::AnotherUser => 80,
         AppState::KeyringLocked | AppState::KeyringUnavailable => 70,
         AppState::Offline => 60,
         AppState::Syncing => 50,

@@ -15,6 +15,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 /// Consecutive failed runs after which a path is skipped for a while, or until
 /// its signature changes. The official engine uses three (nc-desktop
@@ -533,6 +534,21 @@ impl Default for ExitState {
     }
 }
 
+/// Who says the user of a run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Said {
+    /// The server, asked by this run.
+    Now,
+    /// The server, asked by another folder a moment ago.
+    Recently,
+    /// Not the server: it failed to answer.
+    Not,
+}
+
+fn unknown_user() -> Error {
+    Error::Transport("the server did not say which user this is".into())
+}
+
 pub struct Engine {
     cfg: EngineConfig,
 }
@@ -614,7 +630,21 @@ impl Engine {
             proxy: self.cfg.proxy.clone(),
             timeout: self.cfg.timeout,
         })?;
-        let endpoints = self.endpoints(&http)?;
+        let (mut user, mut said) = self.user(&http)?;
+        let mut endpoints = self.endpoints(&http, user.as_deref())?;
+        let mut probed = None;
+        if said == Said::Recently {
+            // To anybody else this folder has no ETag, so the server is asked
+            // again before anything is created or planned.
+            probed = Some(self.root_etag(&http, &endpoints)?);
+            if probed == Some(None) {
+                (user, said) = self.ask_user(&http, user)?;
+                endpoints = self.endpoints(&http, user.as_deref())?;
+                if said == Said::Not {
+                    probed = None;
+                }
+            }
+        }
         std::fs::create_dir_all(&self.cfg.local_root)?;
         let root_failure = if self.cfg.dry_run {
             None
@@ -624,6 +654,9 @@ impl Engine {
 
         let identity = journal_identity(&self.cfg, &endpoints);
         let db = StateDb::open_for(&self.cfg.db_path(), &identity, self.cfg.dry_run)?;
+        if let (Some(user), false) = (&user, self.cfg.dry_run) {
+            db.adopt_user(user)?;
+        }
         let mut db_entries = db.load_all()?;
         // Until a run has reconciled everything after a rebuild, a missing row
         // may be the one that said which side changed. So nothing is dropped
@@ -646,7 +679,19 @@ impl Engine {
         // the same one the journal already describes, so the full PROPFIND walk
         // can be skipped. Both Nextcloud and OpenCloud bump the root ETag when
         // any descendant changes, so this still sees nested edits.
-        let root_etag = self.root_etag(&http, &endpoints)?;
+        let root_etag = match probed {
+            Some(etag) => etag,
+            None => self.root_etag(&http, &endpoints)?,
+        };
+        // Nextcloud shows the folder of another user as an empty one without
+        // an ETag. Unless the server said who this is, that is not a listing.
+        if self.cfg.provider == Provider::Nextcloud
+            && said == Said::Not
+            && root_etag.is_none()
+            && !db_entries.is_empty()
+        {
+            return Err(unknown_user());
+        }
         // Versions before this one stored folders holding a name they could not
         // use as seen. Until one run has listed everything, no stored ETag
         // stands in for a listing. The rows are left as they are, because their
@@ -2199,13 +2244,77 @@ impl Engine {
         format!("{}/{}", ep.remote_root, percent_encode_path(rel))
     }
 
-    fn endpoints(&self, http: &HttpClient) -> Result<Endpoints> {
+    /// The id of the user this run is for, and who says so. The login or its
+    /// password may have gone to another user since the last run. Then the
+    /// journal is not of these files, and following it would delete or
+    /// overwrite the local ones, so the run stops before it lists or writes
+    /// anything (#396).
+    fn user(&self, http: &HttpClient) -> Result<(Option<String>, Said)> {
+        let synced = self.user_of(&self.cfg.db_path())?;
+        // Only the paths of Nextcloud hold the id, which is what shows a shared
+        // answer to be outdated. And nothing is adopted from one.
+        if let (Some(user), Provider::Nextcloud) = (&synced, self.cfg.provider) {
+            let (base, login) = (&self.cfg.base_url, &self.cfg.username);
+            let recent = crate::user_id::recent(base, login, &self.cfg.password, Instant::now());
+            if recent.is_some_and(|id| crate::user_id::same(user, &id)) {
+                return Ok((synced, Said::Recently));
+            }
+        }
+        self.ask_user(http, synced)
+    }
+
+    /// Ask the server, and compare with `synced`, the id in the journal. One
+    /// without it takes the id, unless another folder of the account was
+    /// synchronized with somebody else.
+    fn ask_user(
+        &self,
+        http: &HttpClient,
+        synced: Option<String>,
+    ) -> Result<(Option<String>, Said)> {
+        let (base, login) = (&self.cfg.base_url, &self.cfg.username);
+        let mut known: Vec<String> = synced.iter().cloned().collect();
+        if synced.is_none() {
+            for journal in &self.cfg.sibling_journals {
+                known.extend(self.user_of(journal)?);
+            }
+        }
+        let differs = |id: &str| known.iter().any(|user| !crate::user_id::same(user, id));
+        let asked = Instant::now();
+        let answer = http.current_user(base, self.cfg.provider);
+        if answer
+            .as_ref()
+            .or(known.first())
+            .is_some_and(|id| differs(id))
+        {
+            return Err(Error::AnotherUser);
+        }
+        match answer {
+            Some(id) => {
+                crate::user_id::remember(base, login, &id);
+                crate::user_id::share(base, login, &self.cfg.password, &id, asked);
+                Ok((Some(id), Said::Now))
+            }
+            None if synced.is_none() && !known.is_empty() => Err(unknown_user()),
+            None => Ok((synced, Said::Not)),
+        }
+    }
+
+    fn user_of(&self, journal: &Path) -> Result<Option<String>> {
+        let account = account_identity(&self.cfg.base_url, &self.cfg.username);
+        crate::db::user_of(journal, self.cfg.provider, &account)
+    }
+
+    fn endpoints(&self, http: &HttpClient, user: Option<&str>) -> Result<Endpoints> {
         match self.cfg.provider {
             Provider::Nextcloud => {
-                let user =
-                    crate::user_id::path_segment(&self.cfg.base_url, &self.cfg.username, || {
-                        http.current_user(&self.cfg.base_url)
-                    });
+                let user = match user {
+                    Some(id) => crate::user_id::encode(id),
+                    None => {
+                        crate::user_id::path_segment(&self.cfg.base_url, &self.cfg.username, || {
+                            None
+                        })
+                    }
+                };
                 let base = format!("{}/remote.php/dav/files/{user}", self.cfg.base_url);
                 let root = join_remote(&base, &self.cfg.remote_path);
                 Ok(Endpoints {

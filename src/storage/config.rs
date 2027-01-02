@@ -995,6 +995,21 @@ impl ConfigStore {
     }
 }
 
+/// The users of the server that the folders of `account` were synchronized
+/// with, as their journals say (issue #396). Reads files.
+pub fn synced_users(account: &AccountConfig) -> Vec<String> {
+    let identity = native_engine::account_identity(&account.server_url, &account.login_name);
+    let provider = account.provider.into();
+    let user_of = |folder: &FolderConfig| {
+        let journal = native_engine::journal_path(&expanduser(&folder.local_root));
+        native_engine::db::user_of(&journal, provider, &identity).unwrap_or_else(|error| {
+            eprintln!("could not read {}: {error}", journal.display());
+            None
+        })
+    };
+    account.folders.iter().filter_map(user_of).collect()
+}
+
 /// Every configured local folder, in any account.
 pub fn local_roots(accounts: &[AccountConfig]) -> impl Iterator<Item = &str> {
     accounts
@@ -3414,7 +3429,15 @@ mod tests {
         let store = ConfigStore::with_path(dir.path().join("settings.json"));
         let server = "https://forget-user-id.example.com";
         let answer = |id: &str| format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#).into_bytes();
-        let confirm = |id| native_engine::user_id::confirm(server, "ana@example.com", &answer(id));
+        let confirm = |id| {
+            native_engine::user_id::confirm(
+                native_engine::Provider::Nextcloud,
+                server,
+                "ana@example.com",
+                &answer(id),
+                &[],
+            )
+        };
         let account: AccountConfig = serde_json::from_value(serde_json::json!({
             "id": account_id(server, "ana@example.com"),
             "server_url": server,
@@ -3427,5 +3450,39 @@ mod tests {
         assert!(!confirm("eve"));
         assert!(store.remove_account(&id).unwrap());
         assert!(confirm("eve"));
+    }
+
+    /// Issue #396: right after the start, only the journals know who the login
+    /// was. One of another account says nothing about this one.
+    #[test]
+    fn the_journals_of_an_account_say_who_its_user_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+        let folders = ["mine", "old", "moved", "new"].map(
+            |name| serde_json::json!({"id": name, "local_root": root(name), "remote_path": "/"}),
+        );
+        let account: AccountConfig = serde_json::from_value(serde_json::json!({
+            "id": "a",
+            "server_url": "https://cloud.example.com",
+            "login_name": "ana@example.com",
+            "folders": folders,
+        }))
+        .unwrap();
+        for (name, login, user) in [
+            ("mine", "ana@example.com", Some("ana")),
+            ("old", "ana@example.com", None),
+            ("moved", "eve@example.com", Some("eve")),
+        ] {
+            let journal = native_engine::journal_path(Path::new(&root(name)));
+            let db = native_engine::StateDb::open(&journal).unwrap();
+            let owner = native_engine::account_identity(&account.server_url, login);
+            db.set_meta("identity", &format!("nextcloud\n{owner}\n/"))
+                .unwrap();
+            if let Some(user) = user {
+                db.set_meta("user_id", user).unwrap();
+            }
+        }
+
+        assert_eq!(synced_users(&account), ["ana"]);
     }
 }

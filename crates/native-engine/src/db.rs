@@ -14,6 +14,10 @@ const SCHEMA_VERSION: i64 = 3;
 /// `meta` key naming the remote folder the journal describes (#371).
 const IDENTITY: &str = "identity";
 
+/// `meta` key with the server's id of the user the journal was made with
+/// (#396). Older versions leave it alone.
+const USER_ID: &str = "user_id";
+
 /// `meta` key with the time of the last full check (#467).
 const CHECKED: &str = "checked";
 
@@ -170,6 +174,14 @@ impl StateDb {
         std::fs::File::open(&fresh)?.sync_all()?;
         std::fs::rename(&fresh, &mark)?;
         sync_parent(&mark);
+        Ok(())
+    }
+
+    /// Keep the user the journal is of, unless it says one already.
+    pub(crate) fn adopt_user(&self, id: &str) -> Result<()> {
+        if self.get_meta(USER_ID)?.is_none() {
+            self.set_meta(USER_ID, id)?;
+        }
         Ok(())
     }
 
@@ -518,6 +530,41 @@ pub fn peek(path: &Path) -> Result<Vec<DbEntry>> {
     Ok(entries.into_values().collect())
 }
 
+/// The user of the server whose files the journal at `path` describes, `None`
+/// when it does not say. Neither does one of another `account`, as
+/// [`crate::account_identity`] names it: the folder changed hands on purpose
+/// (#371). Like [`peek`], it changes nothing and reads a damaged journal too.
+pub fn user_of(path: &Path, provider: crate::Provider, account: &str) -> Result<Option<String>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    let (mut identity, mut user) = (None, None);
+    let read = scan(
+        &conn,
+        "SELECT key, value FROM meta NOT INDEXED WHERE key IN ('identity', 'user_id')",
+        |r| {
+            if let (Ok(key), Ok(value)) = (r.get::<_, String>(0), r.get::<_, String>(1)) {
+                let found = if key == IDENTITY {
+                    &mut identity
+                } else {
+                    &mut user
+                };
+                *found = Some(value);
+            }
+        },
+    );
+    match read {
+        Ok(_) => {}
+        // An empty file has no tables yet.
+        Err(Error::Db(e)) if e.sqlite_error_code() == Some(ErrorCode::Unknown) => {}
+        Err(e) => return Err(e),
+    }
+    let account = format!("{}\n{account}\n", provider.as_str());
+    Ok(user.filter(|_| identity.is_none_or(|stored| stored.starts_with(&account))))
+}
+
 fn connect(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -852,7 +899,8 @@ fn without_repeats(entries: Vec<DbEntry>) -> Vec<DbEntry> {
 
 /// The `meta` rows of a damaged journal, oldest first. A journal without an
 /// identity is adopted, so it must be certain that it never had one: read as
-/// history of another remote folder, it would delete local files (#371).
+/// history of another remote folder, it would delete local files (#371). The
+/// same goes for its user, unless what is left says that it had none (#396).
 fn read_meta(conn: &Connection) -> Result<Vec<(String, String)>> {
     let mut meta: Vec<(String, String)> = Vec::new();
     let whole = scan(
@@ -886,6 +934,19 @@ fn read_meta(conn: &Connection) -> Result<Vec<(String, String)>> {
         return Err(Error::Journal(
             "it does not say which remote folder it belongs to".into(),
         ));
+    }
+    if !meta.iter().any(|(key, _)| key == USER_ID) {
+        let mut indexed = false;
+        let whole_index = scan(
+            conn,
+            "SELECT 1 FROM meta INDEXED BY sqlite_autoindex_meta_1 WHERE key = 'user_id'",
+            |_| indexed = true,
+        )?;
+        if indexed || !(whole || whole_index) {
+            return Err(Error::Journal(
+                "it does not say which user it belongs to".into(),
+            ));
+        }
     }
     meta.retain(|(key, _)| key != CHECKED);
     Ok(meta)
