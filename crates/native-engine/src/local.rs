@@ -246,9 +246,11 @@ mod tests {
         EngineConfig::new(Provider::Nextcloud, "http://x", "u", "p", root, "")
     }
 
+    type Change = Box<dyn FnMut(&str)>;
+
     thread_local! {
         /// What the next scan of a whole run does as it notes each entry.
-        pub(super) static DURING_THE_SCAN: std::cell::Cell<Option<Box<dyn FnMut(&str)>>> =
+        pub(super) static DURING_THE_SCAN: std::cell::Cell<Option<Change>> =
             const { std::cell::Cell::new(None) };
     }
 
