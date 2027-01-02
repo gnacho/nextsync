@@ -2857,3 +2857,19 @@ msgstr "Toto uživatelské jméno nyní patří jiné osobě. Nic nebylo uložen
 
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "Výchozí vzdálená složka by se překrývala se složkou, kterou již synchronizujete. Vyberte vzdálenou složku."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Změny v této části se projeví po restartování NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "Server nemohl uložit změny (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "Server ohlásil vnitřní chybu (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "Server teď není k dispozici (HTTP {status})"

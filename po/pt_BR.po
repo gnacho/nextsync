@@ -3028,3 +3028,19 @@ msgstr "Este nome de usuário agora pertence a outra pessoa. Nada foi salvo. Rem
 
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "A pasta remota padrão se sobreporia a uma que você já sincroniza. Escolha uma pasta remota."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "As alterações nesta seção são aplicadas depois de reiniciar o NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "O servidor não conseguiu salvar as alterações (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "O servidor informou um erro interno (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "O servidor não está disponível no momento (HTTP {status})"

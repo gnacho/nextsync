@@ -2939,3 +2939,19 @@ msgstr "此用户名现在属于另一个人。未保存任何内容。请删除
 
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "默认的远程文件夹会与您已同步的某个文件夹重叠。请选择一个远程文件夹。"
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "此处的更改在重新启动 NextSync 后生效。"
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "服务器无法保存更改（HTTP {status}）"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "服务器报告了内部错误（HTTP {status}）"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "服务器当前不可用 (HTTP {status})"

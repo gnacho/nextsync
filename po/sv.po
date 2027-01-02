@@ -2857,3 +2857,19 @@ msgstr "Det här användarnamnet tillhör nu någon annan. Inget sparades. Ta bo
 
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "Standardmappen på servern skulle överlappa en mapp som du redan synkroniserar. Välj en fjärrmapp."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Ändringar här börjar gälla när du har startat om NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "Servern kunde inte spara ändringarna (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "Servern rapporterade ett internt fel (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "Servern är inte tillgänglig just nu (HTTP {status})"

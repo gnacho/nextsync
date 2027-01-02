@@ -2857,3 +2857,19 @@ msgstr "Deze gebruikersnaam is nu van iemand anders. Er is niets opgeslagen. Ver
 
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "De standaard externe map zou overlappen met een map die u al synchroniseert. Kies een externe map."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Wijzigingen in deze sectie gelden nadat je NextSync opnieuw hebt gestart."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "De server kon de wijzigingen niet opslaan (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "De server meldde een interne fout (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "De server is momenteel niet beschikbaar (HTTP {status})"

@@ -3150,3 +3150,19 @@ msgstr "Это имя пользователя теперь принадлежи
 
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "Удалённая папка по умолчанию пересеклась бы с уже синхронизируемой. Выберите удалённую папку."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Изменения в этом разделе вступят в силу после перезапуска NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "Серверу не удалось сохранить изменения (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "Сервер сообщил о внутренней ошибке (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "Сервер сейчас недоступен (HTTP {status})"

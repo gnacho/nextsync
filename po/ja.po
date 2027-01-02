@@ -3009,3 +3009,19 @@ msgstr "このユーザー名は現在、別の人のものです。何も保存
 
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "既定のリモートフォルダーは、すでに同期しているフォルダーと重複します。リモートフォルダーを選択してください。"
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "ここでの変更は NextSync の再起動後に適用されます。"
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "サーバーが変更を保存できませんでした (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "サーバーが内部エラーを報告しました (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "サーバーは現在利用できません (HTTP {status})"

@@ -90,6 +90,8 @@ pub struct SettingsCallbacks {
     pub on_reconfigure: Option<SettingsCallback>,
     /// The Wi-Fi allow list or the quiet hours were saved.
     pub on_environment_changed: Option<SettingsCallback>,
+    /// The notification or log preferences were saved.
+    pub on_preferences_changed: Option<SettingsCallback>,
     /// Invoked after the user re-enters credentials ("Sign in again",
     /// issue #72): lifts the credential-rejection gate and reconciles.
     pub on_credentials_renewed: Option<SettingsCallback>,
@@ -351,6 +353,7 @@ fn account_connection_group(
 ) -> libadwaita::PreferencesGroup {
     let connection = libadwaita::PreferencesGroup::builder()
         .title(t("Connection"))
+        .description(t("Changes here apply after you restart NextSync."))
         .build();
     let proxy = libadwaita::EntryRow::new();
     proxy.set_title(t("Custom HTTP proxy"));
@@ -468,6 +471,10 @@ fn build_general_page(
             );
             if paths::is_flatpak() {
                 request_sandbox_autostart(&store, row, &settling, row.is_active(), true);
+            } else if let Err(error) =
+                autostart::AutostartManager::new(None).set_enabled(row.is_active())
+            {
+                eprintln!("Settings: could not update the autostart entry: {error}");
             }
         });
     }
@@ -588,6 +595,10 @@ fn build_general_page(
     quiet_start.set_show_apply_button(true);
     quiet_end.set_show_apply_button(true);
     // Connected after the handlers that save, so the file is already written.
+    notifications.connect_active_notify({
+        let changed = callbacks.on_preferences_changed.clone();
+        move |_| invoke(&changed)
+    });
     quiet.connect_active_notify({
         let changed = callbacks.on_environment_changed.clone();
         move |_| invoke(&changed)
@@ -1021,6 +1032,14 @@ fn build_advanced_page(
             save_logging(&store, &save_logs_guard, &retention_guard);
         });
     }
+    save_logs.connect_active_notify({
+        let changed = callbacks.on_preferences_changed.clone();
+        move |_| invoke(&changed)
+    });
+    log_retention.connect_value_notify({
+        let changed = callbacks.on_preferences_changed.clone();
+        move |_| invoke(&changed)
+    });
 
     logging_group.add(&save_logs);
     logging_group.add(&log_retention);
@@ -1422,16 +1441,6 @@ fn save_general(
     if hours_valid || !quiet.is_active() {
         quiet_start.remove_css_class("error");
         quiet_end.remove_css_class("error");
-    }
-    // Reflect the startup preference in the desktop session immediately
-    // (atomic desktop-entry write under ~/.config/autostart). Under Flatpak
-    // only the startup switch itself talks to the portal.
-    if paths::is_flatpak() {
-        return;
-    }
-    let enabled = autostart.is_active();
-    if let Err(error) = crate::core::autostart::AutostartManager::new(None).set_enabled(enabled) {
-        eprintln!("Settings: could not update the autostart entry: {error}");
     }
 }
 
@@ -3691,6 +3700,68 @@ mod tests {
             row.set_text("HomeNet");
             row.emit_by_name::<()>("apply", &[]);
             assert_eq!(*announced.borrow(), vec![Some("HomeNet".to_owned())]);
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn the_autostart_switch_writes_and_removes_the_entry() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let _guard = crate::util::test_env::lock();
+            let dir = tempdir().unwrap();
+            let previous = std::env::var_os("XDG_CONFIG_HOME");
+            std::env::set_var("XDG_CONFIG_HOME", dir.path());
+            set_locale(Locale::English);
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let general = GeneralConfig {
+                autostart: false,
+                ..GeneralConfig::default()
+            };
+            let page = build_general_page(&store, &general, &SettingsCallbacks::default());
+            let switch = find_switch(page.upcast_ref(), "Start NextSync when I sign in");
+            let entry = paths::autostart_dir().join(format!("{}.desktop", autostart::APP_ID));
+            let written = [true, false].map(|on| {
+                switch.as_ref().unwrap().set_active(on);
+                entry.exists()
+            });
+            reset_locale();
+            match previous {
+                Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+            assert_eq!(written, [true, false]);
+        });
+    }
+
+    #[test]
+    fn notification_and_log_preferences_are_announced_once_saved() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let announced = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let callbacks = SettingsCallbacks {
+                on_preferences_changed: Some(std::rc::Rc::new({
+                    let announced = announced.clone();
+                    let store = store.clone();
+                    move || {
+                        let saved = store.load().unwrap();
+                        announced
+                            .borrow_mut()
+                            .push((saved.general.show_notifications, saved.logging.save_logs));
+                    }
+                })),
+                ..SettingsCallbacks::default()
+            };
+            let page = build_general_page(&store, &GeneralConfig::default(), &callbacks);
+            find_switch(page.upcast_ref(), "Show desktop notifications")
+                .expect("the General page exposes the notifications switch")
+                .set_active(false);
+            let page = build_advanced_page(&store, &LoggingConfig::default(), &callbacks);
+            find_switch(page.upcast_ref(), "Save log files")
+                .expect("the Advanced page exposes the log switch")
+                .set_active(false);
+            assert_eq!(*announced.borrow(), vec![(false, true), (false, false)]);
             reset_locale();
         });
     }
