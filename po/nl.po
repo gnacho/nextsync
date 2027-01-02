@@ -2696,9 +2696,6 @@ msgstr "Mijn lokale bestanden behouden en gepauzeerd blijven"
 msgid "Push authentication failed after several attempts."
 msgstr "Push-authenticatie is na meerdere pogingen mislukt."
 
-msgid "Push authentication failed."
-msgstr "Push-authenticatie is mislukt."
-
 msgid "Push notifications are disabled."
 msgstr "Pushmeldingen zijn uitgeschakeld."
 
@@ -2793,6 +2790,31 @@ msgstr "Kan de configuratie niet laden"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Er wordt niets gesynchroniseerd. Het bestand is niet gewijzigd: herstel of verplaats het en open NextSync opnieuw."
 
+msgid "Already synced"
+msgstr "Al gesynchroniseerd"
+
+msgid "Inside a synced folder"
+msgstr "In een gesynchroniseerde map"
+
+msgid "Contains a synced folder"
+msgstr "Bevat een gesynchroniseerde map"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "App Tokens verlopen, kies dus een lange geldigheidsduur."
+
+msgid "The App Token may have expired."
+msgstr "Mogelijk is de App Token verlopen."
+
+msgid "No remote folder is left unsynced."
+msgstr "Er is geen niet-gesynchroniseerde externe map meer."
+
+msgid "There are no remote folders."
+msgstr "Er zijn geen externe mappen."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Opnieuw verbinden over {seconds} seconden"
+
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"
 msgstr "niet gesynchroniseerd, de naam kan niet op dit systeem worden gebruikt"
@@ -2840,3 +2862,22 @@ msgstr "niet gesynchroniseerd, hernoem ze zonder backslashes of onleesbare teken
 #: src/nextcloud/native_runner.rs
 msgid "not uploaded, the storage on the server is full"
 msgstr "niet geüpload, de opslag op de server is vol"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "De standaard externe map zou overlappen met een map die u al synchroniseert. Kies een externe map."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Wijzigingen in deze sectie gelden nadat je NextSync opnieuw hebt gestart."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "De server kon de wijzigingen niet opslaan (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "De server meldde een interne fout (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "De server is momenteel niet beschikbaar (HTTP {status})"

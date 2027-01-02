@@ -2974,9 +2974,6 @@ msgstr "Meine lokalen Dateien behalten und pausiert bleiben"
 msgid "Push authentication failed after several attempts."
 msgstr "Die Push-Authentifizierung ist nach mehreren Versuchen fehlgeschlagen."
 
-msgid "Push authentication failed."
-msgstr "Die Push-Authentifizierung ist fehlgeschlagen."
-
 msgid "Push notifications are disabled."
 msgstr "Push-Benachrichtigungen sind deaktiviert."
 
@@ -3077,6 +3074,31 @@ msgstr "Die Konfiguration konnte nicht geladen werden"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Es wird nichts synchronisiert. Die Datei wurde nicht verändert: Korrigieren oder verschieben Sie sie und öffnen Sie NextSync erneut."
 
+msgid "Already synced"
+msgstr "Bereits synchronisiert"
+
+msgid "Inside a synced folder"
+msgstr "In einem synchronisierten Ordner"
+
+msgid "Contains a synced folder"
+msgstr "Enthält einen synchronisierten Ordner"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "App-Tokens laufen ab, wählen Sie daher eine lange Gültigkeitsdauer."
+
+msgid "The App Token may have expired."
+msgstr "Möglicherweise ist das App-Token abgelaufen."
+
+msgid "No remote folder is left unsynced."
+msgstr "Es ist kein nicht synchronisierter Ordner mehr übrig."
+
+msgid "There are no remote folders."
+msgstr "Es gibt keine entfernten Ordner."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Neue Verbindung in {seconds} Sekunden"
+
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"
 msgstr "nicht synchronisiert, der Name kann auf diesem System nicht verwendet werden"
@@ -3124,3 +3146,22 @@ msgstr "nicht synchronisiert, bitte ohne umgekehrte Schrägstriche oder unlesbar
 #: src/nextcloud/native_runner.rs
 msgid "not uploaded, the storage on the server is full"
 msgstr "nicht hochgeladen, der Speicherplatz auf dem Server ist voll"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "Der vorgegebene entfernte Ordner würde sich mit einem bereits synchronisierten überschneiden. Wählen Sie einen entfernten Ordner."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Änderungen in diesem Abschnitt gelten erst nach einem Neustart von NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "Der Server konnte die Änderungen nicht speichern (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "Der Server hat einen internen Fehler gemeldet (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "Der Server ist derzeit nicht verfügbar (HTTP {status})"

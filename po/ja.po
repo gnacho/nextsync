@@ -2848,9 +2848,6 @@ msgstr "ローカルファイルを保持して一時停止のままにする"
 msgid "Push authentication failed after several attempts."
 msgstr "複数回の試行後、プッシュ認証に失敗しました。"
 
-msgid "Push authentication failed."
-msgstr "プッシュ認証に失敗しました。"
-
 msgid "Push notifications are disabled."
 msgstr "プッシュ通知は無効です。"
 
@@ -2945,6 +2942,31 @@ msgstr "設定を読み込めませんでした"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "同期は行われていません。ファイルは変更されていません。修正するか別の場所に移動してから、NextSync を開き直してください。"
 
+msgid "Already synced"
+msgstr "同期済み"
+
+msgid "Inside a synced folder"
+msgstr "同期済みフォルダー内"
+
+msgid "Contains a synced folder"
+msgstr "同期済みフォルダーを含む"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "アプリトークンには有効期限があるため、長い期間を選んでください。"
+
+msgid "The App Token may have expired."
+msgstr "アプリトークンの有効期限が切れた可能性があります。"
+
+msgid "No remote folder is left unsynced."
+msgstr "未同期のリモートフォルダーはありません。"
+
+msgid "There are no remote folders."
+msgstr "リモートフォルダーはありません。"
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "{seconds} 秒後に再接続します"
+
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"
 msgstr "件は同期されていません。このシステムでは使用できない名前です"
@@ -2992,3 +3014,22 @@ msgstr "件は同期されていません。バックスラッシュや読み取
 #: src/nextcloud/native_runner.rs
 msgid "not uploaded, the storage on the server is full"
 msgstr "件はアップロードされていません。サーバーのストレージがいっぱいです"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "既定のリモートフォルダーは、すでに同期しているフォルダーと重複します。リモートフォルダーを選択してください。"
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "ここでの変更は NextSync の再起動後に適用されます。"
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "サーバーが変更を保存できませんでした (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "サーバーが内部エラーを報告しました (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "サーバーは現在利用できません (HTTP {status})"

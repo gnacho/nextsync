@@ -33,6 +33,7 @@ pub mod folder_status;
 pub mod main_window;
 pub(crate) mod open;
 pub mod pending_changes;
+pub(crate) mod remote_picker;
 pub mod safety_review;
 pub mod server_trash;
 pub mod settings;
@@ -42,9 +43,122 @@ pub mod tray;
 pub mod tray_state;
 
 #[cfg(test)]
-mod test_helpers {
+pub(crate) mod test_helpers {
     use std::sync::mpsc;
     use std::sync::OnceLock;
+
+    use gtk4::prelude::*;
+
+    /// A loopback WebDAV server whose root holds `folders`. Returns its URL.
+    pub(crate) fn dav_server(folders: &[&str]) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let folders: Vec<String> = folders.iter().map(|name| name.to_string()).collect();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                // The whole request: closing with part of the body unread
+                // resets the connection and loses the answer.
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                while !is_complete(&request) {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => request.extend_from_slice(&chunk[..read]),
+                    }
+                }
+                let listing;
+                let (status, body) = if request.starts_with(b"PROPFIND") {
+                    listing = listing_of(&request, &folders);
+                    ("207 Multi-Status", listing.as_str())
+                } else if request.starts_with(b"GET /graph/v1.0/me ") {
+                    ("200 OK", r#"{"id":"alice"}"#)
+                } else if request.starts_with(b"GET /graph/v1.0/drives ") {
+                    let drives = r#"{"value":[{"id":"one","name":"One","driveType":"project"},
+                        {"id":"two","name":"Two","driveType":"project"}]}"#;
+                    ("200 OK", drives)
+                } else {
+                    ("404 Not Found", "")
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        url
+    }
+
+    /// The multistatus of `folders` under the path the PROPFIND asked for.
+    fn listing_of(request: &[u8], folders: &[String]) -> String {
+        let text = String::from_utf8_lossy(request);
+        let root = text.split_whitespace().nth(1).unwrap_or("/");
+        let entries: String = folders
+            .iter()
+            .map(|name| {
+                format!(
+                    "<d:response><d:href>{root}{name}/</d:href>\
+                     <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>\
+                     </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                )
+            })
+            .collect();
+        format!("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">{entries}</d:multistatus>")
+    }
+
+    fn is_complete(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request).to_ascii_lowercase();
+        let Some((headers, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(0);
+        body.len() >= length
+    }
+
+    /// Every widget below `root`, itself included.
+    pub(crate) fn descendants(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
+        let mut all = vec![root.clone()];
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            all.extend(descendants(&widget));
+            child = widget.next_sibling();
+        }
+        all
+    }
+
+    /// The text of every label below `root`.
+    pub(crate) fn label_texts(root: &gtk4::Widget) -> Vec<String> {
+        descendants(root)
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk4::Label>().ok())
+            .map(|label| label.text().to_string())
+            .collect()
+    }
+
+    /// The entry row below `root` whose title starts with `title`.
+    pub(crate) fn entry_row(root: &gtk4::Widget, title: &str) -> libadwaita::EntryRow {
+        use libadwaita::prelude::*;
+        descendants(root)
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<libadwaita::EntryRow>().ok())
+            .find(|row| row.title().starts_with(title))
+            .expect("no such entry row")
+    }
+
+    /// Run the main loop until `done` answers true, for at most half a minute.
+    pub(crate) fn pump_until(done: impl Fn() -> bool) {
+        let context = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !done() && std::time::Instant::now() < deadline {
+            context.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 
     /// Run a GTK smoke test on a single shared worker thread, skipping when no
     /// display is available. With `NEXTSYNC_TEST_REQUIRE_DISPLAY` set, as in

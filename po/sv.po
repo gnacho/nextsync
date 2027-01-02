@@ -2696,9 +2696,6 @@ msgstr "Behåll mina lokala filer och förbli pausad"
 msgid "Push authentication failed after several attempts."
 msgstr "Push-autentiseringen misslyckades efter flera försök."
 
-msgid "Push authentication failed."
-msgstr "Push-autentiseringen misslyckades."
-
 msgid "Push notifications are disabled."
 msgstr "Push-meddelanden är inaktiverade."
 
@@ -2793,6 +2790,31 @@ msgstr "Det gick inte att läsa in konfigurationen"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Ingenting synkroniseras. Filen har inte ändrats: rätta eller flytta den och öppna sedan NextSync igen."
 
+msgid "Already synced"
+msgstr "Synkroniseras redan"
+
+msgid "Inside a synced folder"
+msgstr "Inuti en synkroniserad mapp"
+
+msgid "Contains a synced folder"
+msgstr "Innehåller en synkroniserad mapp"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "Apptoken går ut, så välj en lång giltighetstid."
+
+msgid "The App Token may have expired."
+msgstr "Apptoken kan ha gått ut."
+
+msgid "No remote folder is left unsynced."
+msgstr "Det finns ingen osynkroniserad fjärrmapp kvar."
+
+msgid "There are no remote folders."
+msgstr "Det finns inga fjärrmappar."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Återansluter om {seconds} sekunder"
+
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"
 msgstr "inte synkroniserade, namnet kan inte användas på det här systemet"
@@ -2840,3 +2862,22 @@ msgstr "inte synkroniserade, byt namn utan omvända snedstreck eller oläsliga t
 #: src/nextcloud/native_runner.rs
 msgid "not uploaded, the storage on the server is full"
 msgstr "inte uppladdade, lagringen på servern är full"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "Standardmappen på servern skulle överlappa en mapp som du redan synkroniserar. Välj en fjärrmapp."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Ändringar här börjar gälla när du har startat om NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "Servern kunde inte spara ändringarna (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "Servern rapporterade ett internt fel (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "Servern är inte tillgänglig just nu (HTTP {status})"

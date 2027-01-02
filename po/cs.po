@@ -2696,9 +2696,6 @@ msgstr "Ponechat mé místní soubory a zůstat pozastaveno"
 msgid "Push authentication failed after several attempts."
 msgstr "Ověření push se po několika pokusech nezdařilo."
 
-msgid "Push authentication failed."
-msgstr "Ověření push se nezdařilo."
-
 msgid "Push notifications are disabled."
 msgstr "Push oznámení jsou vypnuta."
 
@@ -2793,6 +2790,31 @@ msgstr "Konfiguraci se nepodařilo načíst"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nic se nesynchronizuje. Soubor nebyl změněn: opravte ho nebo přesuňte a znovu otevřete NextSync."
 
+msgid "Already synced"
+msgstr "Již synchronizováno"
+
+msgid "Inside a synced folder"
+msgstr "Uvnitř synchronizované složky"
+
+msgid "Contains a synced folder"
+msgstr "Obsahuje synchronizovanou složku"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "Tokeny aplikace vyprší, proto zvolte dlouhou dobu platnosti."
+
+msgid "The App Token may have expired."
+msgstr "Token aplikace mohl vypršet."
+
+msgid "No remote folder is left unsynced."
+msgstr "Nezbývá žádná nesynchronizovaná vzdálená složka."
+
+msgid "There are no remote folders."
+msgstr "Žádné vzdálené složky."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Opětovné připojení za {seconds} s"
+
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"
 msgstr "nesynchronizováno, název nelze v tomto systému použít"
@@ -2840,3 +2862,22 @@ msgstr "nesynchronizováno, přejmenujte je bez zpětných lomítek a nečiteln�
 #: src/nextcloud/native_runner.rs
 msgid "not uploaded, the storage on the server is full"
 msgstr "neodesláno, úložiště na serveru je plné"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "Výchozí vzdálená složka by se překrývala se složkou, kterou již synchronizujete. Vyberte vzdálenou složku."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Změny v této části se projeví po restartování NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "Server nemohl uložit změny (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "Server ohlásil vnitřní chybu (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "Server teď není k dispozici (HTTP {status})"

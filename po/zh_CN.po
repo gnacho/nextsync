@@ -2778,9 +2778,6 @@ msgstr "保留我的本地文件并保持暂停"
 msgid "Push authentication failed after several attempts."
 msgstr "推送身份验证在多次尝试后失败。"
 
-msgid "Push authentication failed."
-msgstr "推送身份验证失败。"
-
 msgid "Push notifications are disabled."
 msgstr "推送通知已禁用。"
 
@@ -2875,6 +2872,31 @@ msgstr "无法加载配置"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "当前没有进行任何同步。该文件未被更改：请修复或移走它，然后重新打开 NextSync。"
 
+msgid "Already synced"
+msgstr "已同步"
+
+msgid "Inside a synced folder"
+msgstr "位于已同步的文件夹内"
+
+msgid "Contains a synced folder"
+msgstr "包含已同步的文件夹"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "应用令牌会过期，请选择较长的有效期。"
+
+msgid "The App Token may have expired."
+msgstr "应用令牌可能已过期。"
+
+msgid "No remote folder is left unsynced."
+msgstr "没有未同步的远程文件夹了。"
+
+msgid "There are no remote folders."
+msgstr "没有远程文件夹。"
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "{seconds} 秒后重新连接"
+
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"
 msgstr "项未同步，此系统无法使用该名称"
@@ -2922,3 +2944,22 @@ msgstr "项未同步，请重命名，去掉反斜杠或无法识别的字符"
 #: src/nextcloud/native_runner.rs
 msgid "not uploaded, the storage on the server is full"
 msgstr "项未上传，服务器存储空间已满"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "默认的远程文件夹会与您已同步的某个文件夹重叠。请选择一个远程文件夹。"
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "此处的更改在重新启动 NextSync 后生效。"
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "服务器无法保存更改（HTTP {status}）"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "服务器报告了内部错误（HTTP {status}）"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "服务器当前不可用 (HTTP {status})"

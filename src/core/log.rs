@@ -178,17 +178,16 @@ impl LogBuffer {
     }
 
     /// Reconfigure disk writes and retention. `retention_days` is clamped to
-    /// `1..=365`; disabling disk writes closes the current daily file.
+    /// `1..=365`; disabling disk writes closes the current daily file. A new
+    /// retention prunes the old files with the next line.
     pub fn configure(&self, save_to_disk: bool, retention_days: i64) {
         let retention_days = retention_days.clamp(1, 365);
         let mut inner = self.inner.borrow_mut();
         if inner.save_to_disk == save_to_disk && inner.retention_days == retention_days {
             return;
         }
-        if inner.save_to_disk && !save_to_disk {
-            inner.stream = None;
-            inner.active_date = None;
-        }
+        inner.stream = None;
+        inner.active_date = None;
         inner.save_to_disk = save_to_disk;
         inner.retention_days = retention_days;
     }
@@ -725,6 +724,28 @@ mod tests {
         assert_eq!(
             daily_names(directory.path()),
             vec!["test-2026-08-05.log".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_shorter_retention_applies_with_the_next_line() {
+        let directory = tempfile::tempdir().unwrap();
+        let current = Rc::new(RefCell::new("2026-08-05".to_owned()));
+        let logger = LogBuffer::with_options(LogBufferOptions {
+            save_to_disk: true,
+            date_provider: Some(provider(current.clone())),
+            ..options(directory.path())
+        });
+        for day in ["2026-08-05", "2026-08-06"] {
+            *current.borrow_mut() = day.to_owned();
+            logger.append("Day");
+        }
+        logger.configure(true, 1);
+        logger.append("later the same day");
+        logger.close();
+        assert_eq!(
+            daily_names(directory.path()),
+            vec!["test-2026-08-06.log".to_owned()]
         );
     }
 
