@@ -5,7 +5,7 @@ mod support;
 
 use native_engine::http::{parse_multistatus, HttpClient, HttpOptions};
 use native_engine::transfer::upload;
-use native_engine::{Engine, EngineConfig, NullSink, Provider, SyncSummary};
+use native_engine::{Engine, EngineConfig, Error, NullSink, Provider, StateDb, SyncSummary};
 use std::path::Path;
 use support::Server;
 
@@ -370,7 +370,7 @@ fn a_backslash_name_does_not_stop_server_deletions_from_arriving() {
     let summary = sync(&server, root.path());
     assert_eq!(summary.deleted_local, 1, "{summary:?}");
     assert!(!root.path().join("docs/a.txt").exists());
-    assert!(!summary.local_deletions_held);
+    assert!(summary.deletions_held_by.is_empty());
 }
 
 #[test]
@@ -416,11 +416,153 @@ fn a_backslash_folder_holds_server_deletions_back() {
         (0, 1),
         "{summary:?}"
     );
-    assert!(summary.local_deletions_held);
+    assert!(!summary.deletions_held_by.is_empty());
     assert!(root.path().join("docs/a.txt").exists());
 
     server.remove("x\\y");
     let summary = sync(&server, root.path());
     assert_eq!(summary.deleted_local, 1, "{summary:?}");
     assert!(summary.not_synced.is_empty());
+}
+
+#[test]
+fn a_run_rejected_at_the_end_does_not_settle_a_folder_with_a_hidden_name() {
+    let (server, root) = synced();
+    let server = std::sync::Arc::new(server);
+    server.mkdir("docs/deep");
+    server.write("docs/deep/x\\y.txt", "never shown");
+    std::fs::write(root.path().join("z.txt"), "z").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    server.on("PUT", "z.txt", move || {
+        let _ = tx.send(());
+    });
+    server.slow_answers(std::time::Duration::from_millis(150));
+    let other = std::sync::Arc::clone(&server);
+    let rejecter = std::thread::spawn(move || {
+        rx.recv().unwrap();
+        other.fail("PROPFIND", "", 401, 1);
+    });
+    let run = Engine::new(config(&server, root.path())).run(&NullSink, &Default::default());
+    assert!(matches!(run, Err(Error::Auth(_))), "{run:?}");
+    rejecter.join().unwrap();
+
+    sync(&server, root.path());
+    sync(&server, root.path());
+    std::fs::remove_dir_all(root.path().join("docs")).unwrap();
+    sync(&server, root.path());
+    assert!(server.exists("docs/deep/x\\y.txt"));
+}
+
+/// A journal left by the version before: folders with a name it could not use
+/// were stored as seen and up to date.
+#[test]
+fn a_journal_written_while_blind_does_not_lose_the_hidden_file() {
+    let (server, root) = synced();
+    server.mkdir("docs/deep");
+    server.write("docs/deep/x\\y.txt", "never shown");
+    sync(&server, root.path());
+    let db = StateDb::open(&native_engine::journal_path(root.path())).unwrap();
+    for dir in ["docs/deep", "docs"] {
+        db.set_etag(dir, server.etag(dir).trim_matches('"'))
+            .unwrap();
+    }
+    db.set_meta("root_etag", server.etag("").trim_matches('"'))
+        .unwrap();
+    db.set_meta("full_walk", "").unwrap();
+    drop(db);
+
+    std::fs::remove_dir_all(root.path().join("docs")).unwrap();
+    sync(&server, root.path());
+    assert!(server.exists("docs/deep/x\\y.txt"));
+}
+
+#[test]
+fn a_subfolder_that_cannot_be_listed_is_named_with_the_reason() {
+    let (server, root) = synced();
+    server.write("docs/new.txt", "new");
+    server.answer("PROPFIND", "docs", 207, multistatus(""));
+
+    let summary = sync(&server, root.path());
+    assert_eq!(summary.errors, 1, "{summary:?}");
+    assert_eq!(summary.unlisted.len(), 1, "{summary:?}");
+    assert_eq!(summary.unlisted[0].0, "docs");
+    assert!(
+        summary.unlisted[0].1.contains("the listing is empty"),
+        "{summary:?}"
+    );
+}
+
+#[test]
+fn a_hidden_folder_with_a_backslash_holds_nothing_back() {
+    let (server, root) = synced();
+    server.mkdir(".cache\\x");
+    server.remove("other.txt");
+
+    let summary = sync(&server, root.path());
+    assert_eq!(summary.deleted_local, 1, "{summary:?}");
+    assert!(summary.not_synced.is_empty(), "{summary:?}");
+    assert!(summary.deletions_held_by.is_empty(), "{summary:?}");
+}
+
+#[test]
+fn a_folder_kept_on_the_server_says_which_name_keeps_it() {
+    let (server, root) = synced();
+    server.write("docs/x\\y.txt", "never shown");
+    sync(&server, root.path());
+    std::fs::remove_dir_all(root.path().join("docs")).unwrap();
+
+    let summary = sync(&server, root.path());
+    assert_eq!(summary.deletions_held_by, ["docs/x\\y.txt"], "{summary:?}");
+    assert!(server.exists("docs/x\\y.txt"));
+}
+
+#[test]
+fn a_listing_is_trusted_only_for_the_folder_asked_for() {
+    let url = format!("http://host{PREFIX}/docs");
+    let beside = multistatus(&response("docs2/a.txt"));
+    assert!(parse_multistatus(&beside, &url).is_err());
+    assert!(parse_multistatus(&multistatus(""), &url).is_err());
+    let absolute =
+        multistatus(&response("docs/a.txt")).replace(PREFIX, &format!("http://other{PREFIX}"));
+    assert_eq!(parse_multistatus(&absolute, &url).unwrap()[0].path, "a.txt");
+}
+
+#[test]
+fn a_flood_of_attributes_is_refused() {
+    let element = "<a b='' c='' d='' e='' f='' g='' h='' i='' j='' k=''/>";
+    let xml = multistatus(&element.repeat(200_001));
+    let error = parse_multistatus(&xml, "").unwrap_err().to_string();
+    assert!(error.contains("too many attributes"), "{error}");
+}
+
+#[test]
+fn a_folder_that_could_not_be_listed_after_the_update_is_still_looked_into() {
+    let (server, root) = synced();
+    server.mkdir("docs/deep");
+    server.write("docs/deep/x\\y.txt", "never shown");
+    sync(&server, root.path());
+    let db = StateDb::open(&native_engine::journal_path(root.path())).unwrap();
+    db.set_etag("docs/deep", server.etag("docs/deep").trim_matches('"'))
+        .unwrap();
+    db.set_meta("full_walk", "").unwrap();
+    drop(db);
+
+    server.fail("PROPFIND", "docs", 403, 1);
+    assert_eq!(sync(&server, root.path()).errors, 1);
+    sync(&server, root.path());
+    std::fs::remove_dir_all(root.path().join("docs")).unwrap();
+    sync(&server, root.path());
+    assert!(server.exists("docs/deep/x\\y.txt"));
+}
+
+#[test]
+fn a_folder_deleted_here_keeps_a_hidden_entry_it_never_showed() {
+    let (server, root) = synced();
+    server.mkdir("docs/.cache\\x");
+    sync(&server, root.path());
+    std::fs::remove_dir_all(root.path().join("docs")).unwrap();
+
+    let summary = sync(&server, root.path());
+    assert_eq!(summary.deletions_held_by, ["docs/.cache\\x"], "{summary:?}");
+    assert!(server.exists("docs/.cache\\x"));
 }

@@ -2761,5 +2761,9 @@ msgid "not synchronized, the name cannot be used on this system"
 msgstr "nesynchronizováno, název nelze v tomto systému použít"
 
 #: src/nextcloud/native_runner.rs
-msgid "Deletions made on the server are not applied here while these names exist."
-msgstr "Dokud tyto názvy existují, smazání provedená na serveru se zde neprojeví."
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Některá smazání se neprovedou, dokud existují tyto názvy:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "nepodařilo se vypsat:"

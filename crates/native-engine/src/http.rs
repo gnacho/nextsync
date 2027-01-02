@@ -388,9 +388,10 @@ impl HttpClient {
 /// Largest listing accepted, after decompression. An entry takes up to about
 /// 1.2 KB, so 200,000 of them fit in one folder (#388).
 pub const MAX_LISTING_BYTES: u64 = 256 << 20;
-/// An entry is about 45 nodes. This bounds the memory a document full of tiny
-/// elements can take.
+/// An entry is about 45 nodes. These bound the memory taken by a document full
+/// of tiny elements or attributes; a real listing has hardly any attributes.
 const MAX_XML_NODES: u32 = 12_000_000;
+const MAX_XML_ATTRIBUTES: usize = 2_000_000;
 const MAX_XML_DEPTH: usize = 64;
 
 /// The whole body, or `None` when it is over [`MAX_LISTING_BYTES`]. The limit
@@ -405,8 +406,13 @@ pub fn read_listing(body: &mut ureq::Body) -> std::io::Result<Option<Vec<u8>>> {
 
 /// Parse XML that came from a server.
 pub fn parse_xml(xml: &str) -> std::result::Result<Document<'_>, String> {
-    if nesting(xml) > MAX_XML_DEPTH {
+    let (depth, attributes) = shape(xml);
+    if depth > MAX_XML_DEPTH {
         return Err("elements are nested too deeply".into());
+    }
+    // The parser's node limit does not count them.
+    if attributes > MAX_XML_ATTRIBUTES {
+        return Err("too many attributes".into());
     }
     let options = ParsingOptions {
         nodes_limit: MAX_XML_NODES,
@@ -415,16 +421,16 @@ pub fn parse_xml(xml: &str) -> std::result::Result<Document<'_>, String> {
     Document::parse_with_options(xml, options).map_err(|e| e.to_string())
 }
 
-/// Deepest element nesting. The parser recurses once per level, so a hostile
-/// document would overflow the stack (#389).
-fn nesting(xml: &str) -> usize {
+/// Deepest element nesting and number of attributes. The parser recurses once
+/// per level, so a hostile document would overflow the stack (#389).
+fn shape(xml: &str) -> (usize, usize) {
     let bytes = xml.as_bytes();
     let past = |from: usize, end: &str| {
         xml[from..]
             .find(end)
             .map_or(xml.len(), |at| from + at + end.len())
     };
-    let (mut i, mut depth, mut deepest) = (0, 0usize, 0);
+    let (mut i, mut depth, mut deepest, mut attributes) = (0, 0usize, 0, 0);
     while let Some(at) = xml[i..].find('<') {
         i += at;
         let rest = &xml[i..];
@@ -449,6 +455,7 @@ fn nesting(xml: &str) -> usize {
                     Some(_) => {}
                     None if b == b'"' || b == b'\'' => quote = Some(b),
                     None if b == b'>' => break,
+                    None if b == b'=' => attributes += 1,
                     None => {}
                 }
                 end += 1;
@@ -460,7 +467,7 @@ fn nesting(xml: &str) -> usize {
             xml.len().min(end + 1)
         };
     }
-    deepest
+    (deepest, attributes)
 }
 
 /// Entries of a listing. With a `request_url`, every entry has to be inside it

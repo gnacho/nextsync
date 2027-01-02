@@ -2924,5 +2924,9 @@ msgid "not synchronized, the name cannot be used on this system"
 msgstr "sin sincronizar, el nombre no se puede usar en este sistema"
 
 #: src/nextcloud/native_runner.rs
-msgid "Deletions made on the server are not applied here while these names exist."
-msgstr "Los borrados hechos en el servidor no se aplican aquí mientras existan estos nombres."
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Algunos borrados no se aplican mientras existan estos nombres:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "no se pudo listar:"

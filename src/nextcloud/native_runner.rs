@@ -347,29 +347,47 @@ impl SyncRunner for NativeEngineRunner {
     }
 }
 
-/// The activity-log text naming what the server has and could not be
-/// synchronized (#389).
+/// The first entries of a list, for one line of the activity log.
+fn listed(items: &[String], shown: usize) -> String {
+    let mut text = items[..items.len().min(shown)].join(", ");
+    if items.len() > shown {
+        text.push_str(", …");
+    }
+    text
+}
+
+/// The activity-log text naming the folders that could not be listed and what
+/// the server has that could not be synchronized (#388, #389).
 fn not_synced_note(summary: &native_engine::SyncSummary) -> Option<String> {
-    const SHOWN: usize = 10;
-    if summary.not_synced.is_empty() {
-        return None;
-    }
-    let mut names = summary.not_synced[..summary.not_synced.len().min(SHOWN)].join(", ");
-    if summary.not_synced.len() > SHOWN {
-        names.push_str(", …");
-    }
-    let mut note = format!(
-        "({} {}: {names})",
-        summary.not_synced.len(),
-        t("not synchronized, the name cannot be used on this system"),
-    );
-    if summary.local_deletions_held {
-        note.push(' ');
-        note.push_str(t(
-            "Deletions made on the server are not applied here while these names exist.",
+    let mut notes = Vec::new();
+    if !summary.unlisted.is_empty() {
+        let folders: Vec<String> = summary
+            .unlisted
+            .iter()
+            .map(|(folder, why)| format!("/{folder} [{why}]"))
+            .collect();
+        notes.push(format!(
+            "({} {})",
+            t("could not be listed:"),
+            listed(&folders, 3)
         ));
     }
-    Some(note)
+    if !summary.not_synced.is_empty() {
+        notes.push(format!(
+            "({} {}: {})",
+            summary.not_synced.len(),
+            t("not synchronized, the name cannot be used on this system"),
+            listed(&summary.not_synced, 10)
+        ));
+    }
+    if !summary.deletions_held_by.is_empty() {
+        notes.push(format!(
+            "({} {})",
+            t("Some deletions are not applied while these names exist:"),
+            listed(&summary.deletions_held_by, 10)
+        ));
+    }
+    (!notes.is_empty()).then(|| notes.join(" "))
 }
 
 /// Classify an engine error into an outcome plus, for a real failure, the
@@ -418,17 +436,52 @@ mod tests {
         assert_eq!(size, Ok(Some(7)));
     }
 
+    /// What the run could not do reaches the activity line, not only stderr.
+    #[test]
+    fn a_folder_that_cannot_be_listed_and_a_held_deletion_reach_the_log() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let server = super::webdav::Server::start();
+        server.mkdir("Docs/sub");
+        server.write("Docs/sub/a.txt", "a");
+        server.write("Docs/gone.txt", "g");
+        let root = tempfile::tempdir().unwrap();
+        activity_line_of_a_run(&server.url, root.path());
+
+        server.mkdir("Docs/x\\y");
+        server.remove("Docs/gone.txt");
+        let line = activity_line_of_a_run(&server.url, root.path());
+        assert_eq!(
+            line.matches("while these names exist: x\\y)").count(),
+            1,
+            "{line}"
+        );
+
+        server.write("Docs/sub/new.txt", "n");
+        server.answer(
+            "PROPFIND",
+            "Docs/sub",
+            207,
+            "<d:multistatus xmlns:d=\"DAV:\"/>",
+        );
+        let line = activity_line_of_a_run(&server.url, root.path());
+        assert!(line.contains("/sub [bad server response"), "{line}");
+        assert!(line.contains("the listing is empty"), "{line}");
+    }
+
     #[test]
     fn names_that_cannot_be_used_are_named_in_the_log() {
         crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
         let mut summary = native_engine::SyncSummary::default();
         assert_eq!(not_synced_note(&summary), None);
         summary.not_synced = (0..12).map(|i| format!("a\\{i}")).collect();
-        summary.local_deletions_held = true;
+        summary.deletions_held_by = vec!["docs/a\\b".into()];
         let note = not_synced_note(&summary).unwrap();
         assert!(note.starts_with("(12 not synchronized"), "{note}");
         assert!(note.contains("a\\9, \u{2026}"), "{note}");
-        assert!(note.contains("Deletions made on the server"), "{note}");
+        assert!(
+            note.contains("while these names exist: docs/a\\b"),
+            "{note}"
+        );
     }
 
     fn account(provider: crate::nextcloud::provider::Provider, url: &str) -> AccountConfig {
@@ -802,6 +855,38 @@ mod tests {
             .unwrap()
     }
 
+    /// One run through the app's runner, as the line it leaves in the log.
+    fn activity_line_of_a_run(url: &str, root: &std::path::Path) -> String {
+        let mut account = account(crate::nextcloud::provider::Provider::Nextcloud, url);
+        account.custom_proxy = None;
+        let folder = folder(root.to_str().unwrap());
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let (tx, _rx) = async_channel::bounded(4);
+                let mut runner = NativeEngineRunner::new(
+                    account.clone(),
+                    folder.clone(),
+                    NetworkConfig::default(),
+                    tx,
+                )
+                .with_credentials(Arc::new(Password));
+                runner.config_store = None;
+                let done = Rc::new(std::cell::RefCell::new(None));
+                let slot = Rc::clone(&done);
+                runner.start(
+                    &[],
+                    Box::new(move |result| *slot.borrow_mut() = Some(result)),
+                );
+                while done.borrow().is_none() {
+                    context.iteration(true);
+                }
+                let result = done.borrow_mut().take().unwrap();
+                crate::core::account_runtime::activity_line("me", url, "/f", &result)
+            })
+            .unwrap()
+    }
+
     /// Issue #467: the run that rebuilt the journal says so in the activity log.
     #[test]
     fn a_rebuilt_journal_reaches_the_activity_log() {
@@ -809,36 +894,7 @@ mod tests {
         server.mkdir("Docs");
         server.write("Docs/a.txt", "a");
         let root = tempfile::tempdir().unwrap();
-        let mut account = account(crate::nextcloud::provider::Provider::Nextcloud, &server.url);
-        account.custom_proxy = None;
-        let folder = folder(root.path().to_str().unwrap());
-        let run = || {
-            let context = glib::MainContext::new();
-            context
-                .with_thread_default(|| {
-                    let (tx, _rx) = async_channel::bounded(4);
-                    let mut runner = NativeEngineRunner::new(
-                        account.clone(),
-                        folder.clone(),
-                        NetworkConfig::default(),
-                        tx,
-                    )
-                    .with_credentials(Arc::new(Password));
-                    runner.config_store = None;
-                    let done = Rc::new(std::cell::RefCell::new(None));
-                    let slot = Rc::clone(&done);
-                    runner.start(
-                        &[],
-                        Box::new(move |result| *slot.borrow_mut() = Some(result)),
-                    );
-                    while done.borrow().is_none() {
-                        context.iteration(true);
-                    }
-                    let result = done.borrow_mut().take().unwrap();
-                    crate::core::account_runtime::activity_line("me", &server.url, "/f", &result)
-                })
-                .unwrap()
-        };
+        let run = || activity_line_of_a_run(&server.url, root.path());
         assert!(!run().contains("history"));
 
         // The index of the entries, emptied behind the back of the table.

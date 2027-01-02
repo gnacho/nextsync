@@ -160,9 +160,14 @@ pub fn filter_blacklisted(
     (kept, skipped)
 }
 
+/// `meta` key saying a complete walk has been made since stored ETags became
+/// trustworthy (#389).
+const FULL_WALK: &str = "full_walk";
+const FULL_WALK_DONE: &str = "1";
+
 /// The remote entries, whether they are the whole tree, the directories that
 /// could not be listed and the entries that cannot be held here.
-type Discovered = (Vec<RemoteEntry>, bool, Vec<String>, Vec<Rejected>);
+type Discovered = (Vec<RemoteEntry>, bool, Vec<(String, String)>, Vec<Rejected>);
 
 /// What one directory listing contributes to the walk.
 struct Listing {
@@ -175,7 +180,8 @@ struct Listing {
 /// Everything the walk has found so far.
 struct Found {
     entries: Vec<RemoteEntry>,
-    unlisted: Vec<String>,
+    /// Folders that could not be listed, and why.
+    unlisted: Vec<(String, String)>,
     rejected: Vec<Rejected>,
     complete: bool,
     /// Ends the run: the account, not one directory, was rejected.
@@ -277,7 +283,7 @@ impl Walk {
             Err(e) => {
                 log::warn!("propfind /{prefix}: {e}");
                 found.complete = false;
-                found.unlisted.push(prefix);
+                found.unlisted.push((prefix, e.to_string()));
             }
         }
         found.listed += 1;
@@ -389,8 +395,10 @@ pub struct SyncSummary {
     pub journal_rebuilt: Option<String>,
     /// Server entries whose name cannot be used on this system.
     pub not_synced: Vec<String>,
-    /// Deletions made on the server were not applied because of those.
-    pub local_deletions_held: bool,
+    /// Those of them that kept a deletion from being applied, on either side.
+    pub deletions_held_by: Vec<String>,
+    /// Folders the server listing failed for, and why.
+    pub unlisted: Vec<(String, String)>,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -412,6 +420,8 @@ struct Outcome<'a> {
     complete: bool,
     /// Root ETag read before the listing.
     root_etag: Option<&'a str>,
+    /// Directories that must not be stored as seen.
+    unsettled: &'a BTreeSet<String>,
     /// Directories whose remote content the run changed.
     changed: &'a BTreeSet<String>,
     /// Files the run uploaded, with the ETag the upload itself returned
@@ -498,8 +508,15 @@ impl Engine {
         // can be skipped. Both Nextcloud and OpenCloud bump the root ETag when
         // any descendant changes, so this still sees nested edits.
         let root_etag = self.root_etag(&http, &endpoints)?;
-        let reusable =
-            !db_entries.is_empty() && root_etag.is_some() && db.get_meta("root_etag")? == root_etag;
+        // Versions before this one stored folders holding a name they could not
+        // use as seen. Until one run has listed everything, no stored ETag
+        // stands in for a listing. The rows are left as they are, because their
+        // ETags still guard the recursive deletes (#412).
+        let walk_all = db.get_meta(FULL_WALK)?.as_deref() != Some(FULL_WALK_DONE);
+        let reusable = !walk_all
+            && !db_entries.is_empty()
+            && root_etag.is_some()
+            && db.get_meta("root_etag")? == root_etag;
         let (remote, complete, unlisted, rejected) = if reusable {
             log::info!("root etag unchanged, reusing the journal instead of walking the tree");
             let entries = db_entries
@@ -516,7 +533,8 @@ impl Engine {
                 .collect();
             (entries, true, Vec::new(), Vec::new())
         } else {
-            self.discover_remote(&http, &endpoints, &db_entries, sink, cancel)?
+            let cached: &[DbEntry] = if walk_all { &[] } else { &db_entries };
+            self.discover_remote(&http, &endpoints, cached, sink, cancel)?
         };
         // Drop everything the engine is configured to ignore before planning.
         // The local scan already skips these, so keeping them in the remote set
@@ -537,15 +555,17 @@ impl Engine {
             .map(|a| a.rel().to_string())
             .filter(|rel| !rem.contains_key(rel.as_str()))
             .collect();
-        let (plan, held_deletions) = crate::unsynced::hold_deletions(plan, &rejected, &db_entries);
+        let held = crate::unsynced::hold_deletions(plan, &rejected, &db_entries);
+        let plan = held.plan;
+        let unlisted_dirs: Vec<String> = unlisted.iter().map(|(dir, _)| dir.clone()).collect();
         // "Not on the server" is only true where the server was listed. Under a
         // directory that could not be read, a local file with no journal row
         // may well exist remotely, in a newer version (#357).
-        let (plan, held_back) = drop_blind_creations(plan, &rem, &unlisted);
+        let (plan, held_back) = drop_blind_creations(plan, &rem, &unlisted_dirs);
         let plan = self.skip_kept_dirs(plan, &loc, &rem, &db)?;
         let (plan, held_under_deletions) = hold_back_under_deletions(plan);
-        for dir in &unlisted {
-            eprintln!("remote listing failed for /{dir}, nothing new is uploaded there");
+        for (dir, why) in &unlisted {
+            eprintln!("remote listing failed for /{dir}, nothing new is uploaded there: {why}");
         }
         if held_back > 0 {
             eprintln!("{held_back} uploads held back until their directory can be listed");
@@ -566,8 +586,13 @@ impl Engine {
             actions: plan.len(),
             // A run that leaves files behind must not look clean.
             errors: (unlisted.len() + blacklisted) as u32,
-            not_synced: rejected.iter().map(|r| r.path.clone()).collect(),
-            local_deletions_held: !held_deletions.is_empty(),
+            not_synced: rejected
+                .iter()
+                .filter(|r| !r.ignored)
+                .map(|r| r.path.clone())
+                .collect(),
+            deletions_held_by: held.held_by,
+            unlisted: unlisted.clone(),
             ..Default::default()
         };
 
@@ -583,6 +608,32 @@ impl Engine {
                 ExitState::Success
             };
             return Ok(summary);
+        }
+
+        // The folders above what this run does not mirror are forgotten now,
+        // before anything can end it early, and are never stored as seen.
+        let mut unsettled: BTreeSet<String> = BTreeSet::new();
+        for path in rejected.iter().map(|r| &r.path).chain(&held.kept) {
+            add_ancestors(&mut unsettled, path);
+        }
+        for dir in &unlisted_dirs {
+            add_ancestors(&mut unsettled, dir);
+            unsettled.insert(dir.clone());
+        }
+        forget_etags(&db, &unsettled)?;
+        if walk_all {
+            // What is below a folder that could not be listed was not looked at
+            // either, so its stored ETags cannot be trusted.
+            for entry in db_entries.iter().filter(|e| e.is_dir) {
+                let path = &entry.path;
+                if unlisted_dirs
+                    .iter()
+                    .any(|dir| crate::unsynced::within(path, dir))
+                {
+                    db.set_etag(path, "")?;
+                }
+            }
+            db.set_meta(FULL_WALK, FULL_WALK_DONE)?;
         }
 
         // A row that is gone on both sides must not outlive this run: the next
@@ -869,6 +920,12 @@ impl Engine {
             }
         }
 
+        // A row whose file should be gone must not be taken for a file the
+        // server still has: the next run has to list down to it again.
+        for path in &deletions.failed {
+            add_ancestors(&mut unsettled, path);
+        }
+        forget_etags(&db, &unsettled)?;
         self.settle_directories(
             &http,
             &endpoints,
@@ -880,22 +937,9 @@ impl Engine {
                 root_etag: root_etag.as_deref(),
                 changed: &refresh,
                 uploaded: &uploaded,
+                unsettled: &unsettled,
             },
         )?;
-        // A row whose file should be gone must not be taken for a file the
-        // server still has: the next run has to list down to it again.
-        // The same for a deletion held back, and for what cannot be held here:
-        // it has to be seen every run.
-        let unseen = rejected.iter().map(|r| &r.path);
-        for path in deletions.failed.iter().chain(&held_deletions).chain(unseen) {
-            let mut dir = parent_dir(path);
-            while !dir.is_empty() {
-                db.set_etag(&dir, "")?;
-                dir = parent_dir(&dir);
-            }
-            db.set_meta("root_etag", "")?;
-        }
-
         // Not after a new failure: a deletion that cannot be applied would ask
         // for a run again and again. Skipped files do not repeat anything.
         summary.another_sync_needed = (held_under_deletions
@@ -1567,6 +1611,7 @@ impl Engine {
             }
 
             let settled = !etag.is_empty()
+                && !run.unsettled.contains(&dir)
                 && listing.iter().all(|e| !e.path.contains('\\'))
                 && listing
                     .iter()
@@ -1773,6 +1818,7 @@ impl Engine {
             if rel.contains('\\') && crate::is_safe_rel(&rel.replace('\\', "_")) {
                 log::warn!("name cannot be used here, not synchronized: {rel:?}");
                 rejected.push(Rejected {
+                    ignored: crate::local::ignored(&rel, entry.is_dir, &self.cfg),
                     path: rel,
                     is_dir: entry.is_dir,
                     fileid: entry.fileid,
@@ -1834,6 +1880,27 @@ impl Engine {
             rejected,
         })
     }
+}
+
+/// Every folder above `path`, down to the root (`""`).
+fn add_ancestors(dirs: &mut BTreeSet<String>, path: &str) {
+    let mut dir = path.to_string();
+    while !dir.is_empty() {
+        dir = parent_dir(&dir);
+        dirs.insert(dir.clone());
+    }
+}
+
+/// Make the next run list these folders again.
+fn forget_etags(db: &StateDb, dirs: &BTreeSet<String>) -> Result<()> {
+    for dir in dirs {
+        if dir.is_empty() {
+            db.set_meta("root_etag", "")?;
+        } else {
+            db.set_etag(dir, "")?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether a remote entry may enter reconciliation. The local scan never
