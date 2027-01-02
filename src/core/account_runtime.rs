@@ -26,7 +26,7 @@ use crate::core::exclusions::ExclusionMatcher;
 use crate::core::log::LogBuffer;
 use crate::core::network::NetworkWatcher;
 use crate::core::power::PowerWatcher;
-use crate::core::scheduler::{DeleteAlert, Scheduler, SyncRunner};
+use crate::core::scheduler::{DeleteAlert, Scheduler, SyncOutcome, SyncRunner};
 use crate::core::suspend::SuspendWatcher;
 use crate::core::sync_permit::SyncPermit;
 use crate::core::triggers::Trigger;
@@ -822,6 +822,31 @@ pub struct AccountRuntime {
     glue_connected: bool,
     /// What [`Self::connect_logger`] was given, for folders added later.
     activity: Option<ActivitySink>,
+    /// Folders stopped because the login is of another user, which is told once
+    /// for the whole account (#396).
+    another_user: Rc<RefCell<HashSet<String>>>,
+}
+
+/// Whether the end of a run of `folder` may raise a notification. All the
+/// folders of an account stop for the same reason when its login is of another
+/// user, so only the first one tells. That is over when one of them (`stopped`)
+/// synchronizes again: a network error in between says nothing, and neither
+/// does a folder that never stopped.
+fn worth_telling(stopped: &mut HashSet<String>, folder: &str, outcome: &SyncOutcome) -> bool {
+    match outcome {
+        SyncOutcome::AnotherUser => {
+            let first = stopped.is_empty();
+            stopped.insert(folder.to_string());
+            first
+        }
+        SyncOutcome::Success | SyncOutcome::Conflict => {
+            if stopped.contains(folder) {
+                stopped.clear();
+            }
+            true
+        }
+        _ => true,
+    }
 }
 
 /// Where finished runs are reported: the activity log and, when enabled, a
@@ -893,6 +918,7 @@ impl AccountRuntime {
             targets: Rc::new(RefCell::new(targets)),
             watcher_factory: default_watcher_factory(),
             glue_connected: false,
+            another_user: Rc::default(),
             activity: None,
         }
     }
@@ -975,8 +1001,8 @@ impl AccountRuntime {
         let server_url = self.account.server_url.clone();
         let folder_path = runtime.folder.local_root.clone();
         let activity = activity.clone();
-        // Each later run checks it again, but it is only told once (#396).
-        let told = std::cell::Cell::new(false);
+        let folder_id = runtime.folder.id.clone();
+        let stopped = Rc::clone(&self.another_user);
         runtime
             .scheduler()
             .set_on_completed(Some(Box::new(move |result| {
@@ -986,9 +1012,7 @@ impl AccountRuntime {
                     &folder_path,
                     result,
                 ));
-                let another_user =
-                    result.outcome == crate::core::scheduler::SyncOutcome::AnotherUser;
-                if told.replace(another_user) && another_user {
+                if !worth_telling(&mut stopped.borrow_mut(), &folder_id, &result.outcome) {
                     return;
                 }
                 if let Some(notifier) = activity.notifier.as_ref() {
@@ -1282,6 +1306,7 @@ impl AccountRuntime {
         {
             if !wanted.contains(&(folder_id.clone(), space_id)) {
                 if let Some(mut runtime) = self.folders.remove(&folder_id) {
+                    self.another_user.borrow_mut().remove(&folder_id);
                     let state = runtime.state();
                     runtime.stop();
                     self.aggregate.remove(&state);
@@ -3032,7 +3057,6 @@ mod tests {
     /// notification each time.
     #[test]
     fn another_user_is_told_once_until_it_is_solved() {
-        use crate::core::scheduler::SyncOutcome;
         let (mut manager, source, engines) = syncing_manager(&[("home", &["photos"])]);
         let sent = Rc::new(crate::core::notifications::CountingNotifier::default());
         manager.connect_logger(ActivitySink {
@@ -3043,6 +3067,8 @@ mod tests {
         for (outcome, total) in [
             (SyncOutcome::AnotherUser, 1),
             (SyncOutcome::AnotherUser, 1),
+            (SyncOutcome::NetworkError, 1),
+            (SyncOutcome::AnotherUser, 1),
             (SyncOutcome::Success, 1),
             (SyncOutcome::AnotherUser, 2),
         ] {
@@ -3051,6 +3077,41 @@ mod tests {
             manager.runtimes["home"].folders["photos"].sync_now();
             run_pending(&source);
         }
+    }
+
+    /// Issue #396: the whole account has the same trouble, told once.
+    #[test]
+    fn another_user_is_told_once_for_all_the_folders() {
+        let names: Vec<String> = (0..10).map(|n| format!("f{n}")).collect();
+        let folders: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut manager, source, engines) =
+            syncing_manager(&[("home", &folders), ("work", &["music"])]);
+        let sent = Rc::new(crate::core::notifications::CountingNotifier::default());
+        manager.connect_logger(ActivitySink {
+            logger: offline_logger(),
+            notifier: Some(sent.clone()),
+            notifications_enabled: true,
+        });
+        for _ in 0..11 {
+            let folder = engines.alive().remove(0);
+            engines.end_with(&folder, SyncOutcome::AnotherUser);
+            run_pending(&source);
+        }
+        assert_eq!(sent.sent.get(), 2, "one in each account");
+    }
+
+    /// Issue #396: a folder that always works must not make another one tell
+    /// it again and again.
+    #[test]
+    fn a_folder_that_never_stopped_does_not_solve_it() {
+        let mut stopped = HashSet::new();
+        let mut tells = |folder, outcome| worth_telling(&mut stopped, folder, &outcome);
+        assert!(tells("old", SyncOutcome::AnotherUser));
+        assert!(tells("fine", SyncOutcome::Success));
+        assert!(!tells("old", SyncOutcome::AnotherUser));
+        assert!(!tells("paused", SyncOutcome::AnotherUser));
+        assert!(tells("old", SyncOutcome::Conflict));
+        assert!(tells("paused", SyncOutcome::AnotherUser));
     }
 
     #[test]
