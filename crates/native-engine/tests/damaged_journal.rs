@@ -349,7 +349,13 @@ fn keeping_the_newest_drops_nothing_after_a_rebuild() {
 #[test]
 fn a_recovery_lasts_until_a_run_reconciles_everything() {
     type Unfinished = fn(&Synced);
-    let unfinished: [(&str, Unfinished); 5] = [
+    let unfinished: [(&str, Unfinished); 6] = [
+        ("processing", |s| {
+            std::fs::remove_file(s.local(0)).unwrap();
+            s.server.set_processing(&path_on_server(0), true);
+            assert_eq!(s.run_newest(|_| {}).unwrap().errors, 0);
+            s.server.set_processing(&path_on_server(0), false);
+        }),
         ("failed", |s| {
             // Without its row and its file, so that this run cannot record it.
             std::fs::remove_file(s.local(0)).unwrap();
@@ -393,6 +399,26 @@ fn a_recovery_lasts_until_a_run_reconciles_everything() {
         let db = StateDb::open(&synced.journal()).unwrap();
         assert!(!db.recovering().unwrap(), "{how}");
     }
+}
+
+/// What the server may still take back is not forgotten: it would be deleted
+/// here as well, or replaced (#383).
+#[test]
+fn an_upload_to_confirm_survives_a_rebuild() {
+    let synced = Synced::new();
+    synced.server.process_uploads();
+    std::fs::write(synced.root.path().join("sub/new.txt"), "only here").unwrap();
+    std::fs::write(synced.local(1), "edited here").unwrap();
+    assert_eq!(synced.sync().uploaded, 2);
+    repeat(&synced.journal(), 0..1);
+    synced.server.remove("docs/sub/new.txt");
+    synced.server.write(&path_on_server(1), "version one of 1");
+
+    let summary = synced.sync();
+
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!((summary.deleted_local, summary.conflicts), (0, 1));
+    assert!(synced.holds("only here") && synced.holds("edited here"));
 }
 
 /// The user is told by the first run that ends, even if it has to go on.

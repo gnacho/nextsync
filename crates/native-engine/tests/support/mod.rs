@@ -79,6 +79,10 @@ struct State {
     /// How every PROPFIND is answered once a file has been uploaded.
     listings_after_upload: Option<u16>,
     uploaded: bool,
+    /// Serve the files as a space of OpenCloud, in `/dav/spaces/space`.
+    space: bool,
+    /// How the next chunked upload to be assembled is refused.
+    assembly_failure: Option<u16>,
     /// The `Destination` of every file moved, as it was sent.
     destinations: Vec<String>,
 }
@@ -93,6 +97,14 @@ pub struct Pace {
 }
 
 impl State {
+    /// Where the files are served.
+    fn root(&self) -> String {
+        if self.space {
+            return "/dav/spaces/space".to_string();
+        }
+        format!("/remote.php/dav/files/{}", self.user)
+    }
+
     fn touch(&mut self, path: &str) {
         self.clock += 1;
         let etag = self.clock;
@@ -315,6 +327,16 @@ impl Server {
         });
     }
 
+    /// Serve the files as the space `space` of OpenCloud from now on.
+    pub fn serve_a_space(&self) {
+        self.state.lock().unwrap().space = true;
+    }
+
+    /// Refuse to assemble the next chunked upload, with `status`.
+    pub fn fail_next_assembly(&self, status: u16) {
+        self.state.lock().unwrap().assembly_failure = Some(status);
+    }
+
     /// Answer every `method` on `path` with these bytes, status line and all.
     pub fn answer_raw(&self, method: &'static str, path: &str, response: Vec<u8>) {
         let mut state = self.state.lock().unwrap();
@@ -417,10 +439,7 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
     let method = words.next().unwrap().to_string();
     let target = native_engine::http::percent_decode(words.next().unwrap());
     let path = target
-        .strip_prefix(&format!(
-            "/remote.php/dav/files/{}",
-            shared.lock().unwrap().user
-        ))
+        .strip_prefix(&shared.lock().unwrap().root())
         .filter(|rest| rest.is_empty() || rest.starts_with('/'))
         .unwrap_or(&target)
         .trim_matches('/')
@@ -571,7 +590,7 @@ fn respond(
                 return (404, Vec::new());
             }
             let deep = headers.get("depth").map(String::as_str) == Some("1");
-            let user = native_engine::http::percent_encode_path(&state.user);
+            let root = native_engine::http::percent_encode_path(&state.root());
             let mut xml = String::from("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">");
             for (name, node) in &state.nodes {
                 let child = deep && !name.is_empty() && parent(name) == path;
@@ -597,7 +616,7 @@ fn respond(
                     "200 OK"
                 };
                 xml.push_str(&format!(
-                    "<d:response><d:href>/remote.php/dav/files/{user}/{name}{slash}</d:href><d:propstat><d:prop>\
+                    "<d:response><d:href>{root}/{name}{slash}</d:href><d:propstat><d:prop>\
                      <d:getetag>\"e{}\"</d:getetag><d:getlastmodified>{modified}</d:getlastmodified>\
                      <oc:fileid>{}</oc:fileid>{kind}</d:prop><d:status>HTTP/1.1 {status}</d:status></d:propstat></d:response>",
                     node.etag, node.id
@@ -711,6 +730,9 @@ fn respond_upload(
             (201, Vec::new())
         }
         "MOVE" => {
+            if let Some(status) = state.assembly_failure.take() {
+                return (status, Vec::new());
+            }
             let destination = native_engine::http::percent_decode(&headers["destination"]);
             let root = format!("/remote.php/dav/files/{}/", state.user);
             let Some((_, target)) = destination.split_once(&root) else {

@@ -1,6 +1,5 @@
 //! Persistent sync journal.
 
-use crate::local::LocalEntry;
 use crate::{Error, Result};
 use rusqlite::{params, Connection, ErrorCode, OpenFlags, Row};
 use std::collections::{btree_map, BTreeMap, BTreeSet, HashMap};
@@ -162,14 +161,12 @@ impl StateDb {
                 attempts INTEGER NOT NULL,
                 last_error TEXT NOT NULL,
                 at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS uploads(
-                path TEXT PRIMARY KEY,
-                size INTEGER NOT NULL,
-                mtime INTEGER NOT NULL,
-                inode INTEGER NOT NULL
             );",
         )?;
+        // Files the server accepted and may still take back, each with its
+        // entry. Older versions leave the table alone, and without it there is
+        // just nothing to confirm, so the version stays as it is (#383).
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS uploads(path TEXT PRIMARY KEY);")?;
         Ok(Self { conn })
     }
 
@@ -236,19 +233,26 @@ impl StateDb {
     pub fn remove(&self, path: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM entries WHERE path = ?1", params![path])?;
-        Ok(())
+        self.confirm_upload(path)
     }
 
+    /// An upload to confirm goes along: the server can still take it back
+    /// under its new name.
     pub fn rename(&self, from: &str, to: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE OR REPLACE entries SET path = ?2 WHERE path = ?1",
-            params![from, to],
-        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        for table in ["entries", "uploads"] {
+            tx.execute(
+                &format!("UPDATE OR REPLACE {table} SET path = ?2 WHERE path = ?1"),
+                params![from, to],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
     pub fn clear(&self) -> Result<()> {
-        self.conn.execute("DELETE FROM entries", [])?;
+        self.conn
+            .execute_batch("DELETE FROM entries; DELETE FROM uploads;")?;
         Ok(())
     }
 
@@ -312,6 +316,7 @@ impl StateDb {
         for (rowid, path) in rows {
             self.conn
                 .execute("DELETE FROM entries WHERE rowid = ?1", params![rowid])?;
+            self.confirm_upload(path)?;
             self.clear_failure(path)?;
         }
         self.conn
@@ -422,44 +427,31 @@ impl StateDb {
         Ok(())
     }
 
-    /// Note what is about to be uploaded, all at once. If the run ends before
-    /// it can write the entries, the next one tells by this which files on the
-    /// server are its own (#382).
-    pub fn start_uploads(&self, files: &[&LocalEntry]) -> Result<()> {
+    /// Journal a file the server accepted, with the ETag it has there. Unless
+    /// it is `confirmed`, the server may still take it back (#383).
+    pub fn record_upload(&self, entry: &DbEntry, confirmed: bool) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        for file in files {
-            tx.prepare_cached(
-                "INSERT OR REPLACE INTO uploads(path, size, mtime, inode) VALUES(?1, ?2, ?3, ?4)",
-            )?
-            .execute(params![
-                file.rel,
-                file.size as i64,
-                file.mtime,
-                file.inode as i64
-            ])?;
+        self.upsert(entry)?;
+        if confirmed {
+            self.confirm_upload(&entry.path)?;
+        } else {
+            tx.execute(
+                "INSERT OR IGNORE INTO uploads(path) VALUES(?1)",
+                params![entry.path],
+            )?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// The uploads that were started and have no confirmed entry.
-    pub fn started_uploads(&self) -> Result<Vec<LocalEntry>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT path, size, mtime, inode FROM uploads")?;
-        let files = stmt.query_map([], |r| {
-            Ok(LocalEntry {
-                rel: r.get(0)?,
-                is_dir: false,
-                size: r.get::<_, i64>(1)? as u64,
-                mtime: r.get(2)?,
-                inode: r.get::<_, i64>(3)? as u64,
-            })
-        })?;
-        Ok(files.collect::<rusqlite::Result<_>>()?)
+    /// The accepted uploads the server may still take back.
+    pub fn unconfirmed_uploads(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT path FROM uploads")?;
+        let paths = stmt.query_map([], |r| r.get(0))?;
+        Ok(paths.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn finish_upload(&self, path: &str) -> Result<()> {
+    pub fn confirm_upload(&self, path: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM uploads WHERE path = ?1", params![path])?;
         Ok(())
@@ -660,6 +652,7 @@ struct Salvage {
     entries: Vec<DbEntry>,
     meta: Vec<(String, String)>,
     failures: Vec<(String, String, i64, String, i64)>,
+    uploads: Vec<String>,
     /// Rows that could not be read.
     lost: usize,
 }
@@ -695,10 +688,17 @@ impl Salvage {
                 }
             },
         );
+        let mut uploads = Vec::new();
+        // Without them, a file the server takes back is a deletion or a change
+        // like any other. Older journals do not have the table.
+        let _ = scan(conn, "SELECT path FROM uploads NOT INDEXED", |r| {
+            uploads.extend(r.get::<_, String>(0));
+        });
         Ok(Self {
             entries,
             meta: read_meta(conn)?,
             failures,
+            uploads,
             lost,
         })
     }
@@ -719,6 +719,12 @@ impl Salvage {
                 "INSERT OR REPLACE INTO failures(path, signature, attempts, last_error, at)
                  VALUES(?1, ?2, ?3, ?4, ?5)",
                 params![row.0, row.1, row.2, row.3, row.4],
+            )?;
+        }
+        for path in &self.uploads {
+            tx.execute(
+                "INSERT OR IGNORE INTO uploads(path) VALUES(?1)",
+                params![path],
             )?;
         }
         db.forget_rows(&[])?;

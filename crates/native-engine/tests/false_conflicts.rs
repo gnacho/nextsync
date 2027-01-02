@@ -21,6 +21,7 @@ struct Folder {
     dir: tempfile::TempDir,
     policy: ConflictPolicy,
     chunk_threshold: Option<u64>,
+    provider: Provider,
 }
 
 impl Folder {
@@ -31,6 +32,7 @@ impl Folder {
             dir: tempfile::tempdir().unwrap(),
             policy: ConflictPolicy::KeepBoth,
             chunk_threshold: None,
+            provider: Provider::Nextcloud,
         };
         folder.server.keep_dates(true);
         folder.server.write("a.txt", "first");
@@ -39,15 +41,27 @@ impl Folder {
         folder
     }
 
+    /// The same on OpenCloud.
+    fn on_opencloud() -> Self {
+        let mut folder = Self::new();
+        folder.provider = Provider::OpenCloud;
+        folder.server.serve_a_space();
+        std::fs::remove_file(folder.config().db_path()).unwrap();
+        folder.clean_sync();
+        folder.server.take_log();
+        folder
+    }
+
     fn config(&self) -> EngineConfig {
         let mut cfg = EngineConfig::new(
-            Provider::Nextcloud,
+            self.provider,
             self.server.url.clone(),
             "user",
             "secret",
             self.dir.path(),
             "",
         );
+        cfg.space_id = (self.provider == Provider::OpenCloud).then(|| "space".to_string());
         cfg.max_retries = 0;
         cfg.conflict_policy = self.policy;
         if let Some(threshold) = self.chunk_threshold {
@@ -93,6 +107,16 @@ impl Folder {
             .collect()
     }
 
+    /// The next run finds a conflict in `a.txt` and no version is lost.
+    fn assert_both_kept(&self, theirs: &str, mine: &str, case: &str) {
+        assert_eq!(self.sync().conflicts, 1, "{case}");
+        assert_eq!(self.read("a.txt").as_deref(), Some(theirs), "{case}");
+        assert_eq!(self.on_server("a.txt").as_deref(), Some(theirs), "{case}");
+        let copies = self.copies();
+        assert_eq!(copies.len(), 1, "{case}");
+        assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), mine, "{case}");
+    }
+
     fn requests(&self, method: &str) -> usize {
         let log = self.server.take_log();
         log.iter().filter(|line| line.starts_with(method)).count()
@@ -123,6 +147,14 @@ fn set_date(path: &Path, mtime: i64) {
 fn date(path: &Path) -> i64 {
     let modified: SystemTime = std::fs::metadata(path).unwrap().modified().unwrap();
     modified.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+struct Watch<'a>(&'a (dyn Fn(Progress) + Sync));
+
+impl ProgressSink for Watch<'_> {
+    fn event(&self, p: Progress) {
+        (self.0)(p);
+    }
 }
 
 /// Keeps the journal as it is when the first upload starts.
@@ -186,7 +218,7 @@ fn an_upload_still_in_processing_is_not_a_remote_change() {
     f.server.set_date("a.txt", EDITED);
     f.server.take_log();
     f.clean_sync();
-    assert_eq!(f.requests("GET"), 0);
+    assert_eq!(f.requests("GET"), 1, "the contents are compared");
 
     // The user keeps editing while the next one is processed.
     f.edit("a.txt", "third", EDITED + 60);
@@ -285,23 +317,100 @@ fn a_file_refused_after_processing_is_kept_here() {
     // No folder above shows that it is gone.
     f.server.keep_etags_above();
     f.server.remove("sub/new.txt");
+    f.server.take_log();
+    // It is not sent over and over, and every run says so.
+    for _ in 0..3 {
+        let summary = f.sync();
+        assert_eq!((summary.errors, summary.uploaded), (1, 0));
+        assert!(!summary.another_sync_needed);
+        assert_eq!(f.read("sub/new.txt").as_deref(), Some("mine"));
+    }
+    assert_eq!(f.requests("PUT"), 0);
+    // Until it changes.
+    f.edit("sub/new.txt", "mine, clean", EDITED + 60);
+    assert_eq!(f.clean_sync().uploaded, 1);
+    f.server.set_processing("sub/new.txt", false);
     f.clean_sync();
-    assert_eq!(f.read("sub/new.txt").as_deref(), Some("mine"));
+    assert_eq!(f.on_server("sub/new.txt"), f.read("sub/new.txt"));
+}
 
-    // A new version: OpenCloud puts the one before it back.
-    let f = Folder::new();
+/// OpenCloud puts the version before the refused one back, older or newer than
+/// what was sent.
+#[test]
+fn a_version_refused_after_processing_is_kept_as_a_copy() {
+    for sent in [EDITED, MODIFIED_EPOCH - 60] {
+        let f = Folder::new();
+        f.edit("a.txt", "mine!", sent);
+        f.server.process_uploads();
+        f.clean_sync();
+        f.server.write("a.txt", "first");
+        f.assert_both_kept("first", "mine!", &format!("{sent}"));
+
+        // Putting the copy back asks for it to be sent once more.
+        let copy = f.copies().remove(0);
+        std::fs::rename(&copy, f.dir.path().join("a.txt")).unwrap();
+        assert_eq!(f.clean_sync().uploaded, 1);
+    }
+}
+
+#[test]
+fn keeping_the_newest_does_not_send_a_refused_version_again() {
+    let mut f = Folder::new();
+    f.policy = ConflictPolicy::KeepNewest;
     f.edit("a.txt", "second", EDITED);
     f.server.process_uploads();
     f.clean_sync();
     f.server.write("a.txt", "first");
-    assert_eq!(f.sync().conflicts, 1);
-    let copies = f.copies();
-    assert_eq!(copies.len(), 1);
-    assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), "second");
+    f.server.take_log();
+    for _ in 0..3 {
+        assert_eq!(f.sync().errors, 1);
+        assert_eq!(f.read("a.txt").as_deref(), Some("second"));
+    }
+    assert_eq!(f.requests("PUT"), 0);
 }
 
+/// The server may refuse it before the run ends, or the last listing may fail.
 #[test]
-fn a_change_of_someone_else_after_processing_is_just_downloaded() {
+fn a_version_refused_during_the_same_run_is_kept_as_a_copy() {
+    let f = Folder::on_opencloud();
+    f.edit("a.txt", "second", EDITED);
+    let refuse = |p: Progress| {
+        if p.action == "upload" && f.on_server("a.txt").as_deref() == Some("second") {
+            f.server.write("a.txt", "first");
+            f.server.set_date("a.txt", EDITED + 60);
+        }
+    };
+    assert_eq!(f.run(&Watch(&refuse)).unwrap().uploaded, 1);
+    f.assert_both_kept("first", "second", "before the last listing");
+
+    let f = Folder::on_opencloud();
+    f.edit("a.txt", "second", EDITED);
+    f.server.fail_listings_after_upload(Some(500));
+    let _ = f.run(&NullSink);
+    f.server.fail_listings_after_upload(None);
+    f.server.write("a.txt", "first");
+    f.server.set_date("a.txt", EDITED + 60);
+    f.assert_both_kept("first", "second", "without the last listing");
+}
+
+/// Nextcloud does not take anything back.
+#[test]
+fn a_later_version_on_nextcloud_is_just_downloaded() {
+    let f = Folder::new();
+    f.edit("a.txt", "second", EDITED);
+    f.server.fail_listings_after_upload(Some(500));
+    let _ = f.run(&NullSink);
+    f.server.fail_listings_after_upload(None);
+    f.server.write("a.txt", "theirs");
+    f.server.set_date("a.txt", EDITED + 60);
+    assert_eq!(f.clean_sync().downloaded, 1);
+    assert_eq!(f.read("a.txt").as_deref(), Some("theirs"));
+}
+
+/// Until the upload is confirmed, nothing tells a change of someone else from
+/// the version the server put back and somebody edited.
+#[test]
+fn a_change_of_someone_else_during_processing_keeps_both() {
     let f = Folder::new();
     // Enough files for one deletion not to look like a disaster.
     for n in 0..9 {
@@ -312,18 +421,106 @@ fn a_change_of_someone_else_after_processing_is_just_downloaded() {
     f.edit("a.txt", "second", EDITED);
     f.clean_sync();
     f.server.write("a.txt", "theirs");
-    f.server.set_date("a.txt", EDITED + 60);
-    assert_eq!(f.clean_sync().downloaded, 1);
-    assert_eq!(f.read("a.txt").as_deref(), Some("theirs"));
+    f.server.set_date("a.txt", EDITED);
+    f.assert_both_kept("theirs", "second", "same size and date");
 
-    // And once processed and seen, a deletion is a deletion.
+    // Once processed and seen, a change is a change and a deletion a deletion.
     f.edit("a.txt", "third", EDITED + 120);
-    f.clean_sync();
+    f.sync();
     f.server.set_processing("a.txt", false);
-    f.clean_sync();
+    f.sync();
+    f.server.write("a.txt", "theirs again");
+    assert_eq!(f.sync().downloaded, 1);
+    assert_eq!(f.copies().len(), 1);
     f.server.remove("a.txt");
-    f.clean_sync();
+    assert_eq!(f.sync().deleted_local, 1);
     assert_eq!(f.read("a.txt"), None);
+}
+
+/// A folder that was not listed, or not as a whole, does not say that the
+/// server took the file back (#389).
+#[test]
+fn an_incomplete_listing_decides_nothing_about_an_upload() {
+    let new = || {
+        let f = Folder::new();
+        std::fs::create_dir(f.dir.path().join("sub")).unwrap();
+        f.edit("sub/new.txt", "mine!!", EDITED);
+        f.server.process_uploads();
+        f.clean_sync();
+        f
+    };
+    let f = new();
+    f.server.fail("PROPFIND", "sub", 500, 1);
+    assert_eq!(f.sync().errors, 1);
+    f.server.write("sub/new.txt", "theirs");
+    f.server.set_date("sub/new.txt", EDITED);
+    assert_eq!(f.sync().conflicts, 1);
+    assert_eq!(f.read("sub/new.txt").as_deref(), Some("theirs"));
+
+    // It may have been moved into the folder that cannot be held here.
+    let f = new();
+    f.server.mkdir("x\\y");
+    f.server.remove("sub/new.txt");
+    f.server.take_log();
+    let summary = f.sync();
+    assert_eq!((summary.errors, summary.deletions_held_by.len()), (0, 1));
+    assert_eq!(f.read("sub/new.txt").as_deref(), Some("mine!!"));
+    f.server.remove("x\\y");
+    assert_eq!(f.sync().errors, 1);
+    assert_eq!(f.read("sub/new.txt").as_deref(), Some("mine!!"));
+    assert_eq!(f.requests("PUT"), 0);
+}
+
+/// The server can take a file back under the name it got since (#421).
+#[test]
+fn a_renamed_upload_is_still_to_be_confirmed() {
+    for renamed_here in [true, false] {
+        let f = Folder::new();
+        f.edit("new.txt", "mine", EDITED);
+        f.server.process_uploads();
+        f.clean_sync();
+        if renamed_here {
+            let (from, to) = (f.dir.path().join("new.txt"), f.dir.path().join("b.txt"));
+            std::fs::rename(from, to).unwrap();
+        } else {
+            f.server.rename("new.txt", "b.txt");
+        }
+        f.server.take_log();
+        f.clean_sync();
+        assert_eq!(f.requests("PUT"), 0, "here: {renamed_here}");
+        assert!(f.server.exists("b.txt") && !f.server.exists("new.txt"));
+        assert_eq!(f.read("b.txt").as_deref(), Some("mine"));
+
+        f.server.remove("b.txt");
+        assert_eq!(f.sync().errors, 1, "here: {renamed_here}");
+        assert_eq!(f.read("b.txt").as_deref(), Some("mine"));
+    }
+}
+
+/// A journal of an older version has no list of uploads. It is taken as it is.
+#[test]
+fn a_journal_of_an_older_version_does_not_synchronize_again() {
+    let f = Folder::new();
+    let db = rusqlite::Connection::open(f.config().db_path()).unwrap();
+    let version = |db: &rusqlite::Connection| -> i64 {
+        db.pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap()
+    };
+    let before = version(&db);
+    db.execute_batch("DROP TABLE uploads").unwrap();
+    drop(db);
+    f.clean_sync();
+    let log = f.server.take_log();
+    assert!(log.iter().all(|line| line == "PROPFIND "), "{log:?}");
+    let db = rusqlite::Connection::open(f.config().db_path()).unwrap();
+    assert_eq!(version(&db), before);
+    drop(db);
+
+    f.edit("a.txt", "second", EDITED);
+    f.server.process_uploads();
+    f.clean_sync();
+    f.server.write("a.txt", "first");
+    f.assert_both_kept("first", "second", "the list works");
 }
 
 // ---- #382: the run ends before the upload is written down --------------------
@@ -372,12 +569,17 @@ fn an_upload_is_recognized_after_the_process_died() {
         assert_eq!(f.on_server(name).as_deref(), Some("second"), "{case}");
 
         if edited_again {
+            // What was sent is nowhere else to compare with.
             f.edit(name, "third, longer", EDITED + 60);
+            assert_eq!(f.sync().conflicts, 1, "{case}");
+            assert_eq!(f.read(name).as_deref(), Some("second"), "{case}");
+            let copy = std::fs::read_to_string(&f.copies()[0]).unwrap();
+            assert_eq!(copy, "third, longer", "{case}");
+            continue;
         }
         let summary = f.clean_sync();
-        assert_eq!(summary.uploaded, u32::from(edited_again), "{case}");
-        assert_eq!(summary.downloaded, 0, "{case}");
-        assert_eq!(f.requests("GET"), 0, "{case}");
+        assert_eq!((summary.uploaded, summary.downloaded), (0, 0), "{case}");
+        assert!(f.requests("GET") <= 1, "{case}");
         assert_eq!(f.on_server(name), f.read(name), "{case}");
     }
 }
@@ -407,6 +609,60 @@ fn a_change_of_someone_else_after_an_unrecorded_upload_is_a_conflict() {
         let copies = f.copies();
         assert_eq!(copies.len(), 1);
         assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), "third");
+    }
+}
+
+/// An upload that failed says nothing about the file the server has now, not
+/// even if that one has the same size and date.
+#[test]
+fn a_failed_upload_does_not_claim_the_file_of_someone_else() {
+    for (chunked, status) in [(false, 503), (false, 412), (true, 503), (true, 412)] {
+        for edited_again in [false, true] {
+            let case = format!("chunked: {chunked}, {status}, edited again: {edited_again}");
+            let mut f = Folder::new();
+            f.chunk_threshold = chunked.then_some(1);
+            f.edit("a.txt", "mine!!", EDITED);
+            if chunked {
+                f.server.fail_next_assembly(status);
+            } else {
+                f.server.fail("PUT", "a.txt", status, 1);
+            }
+            assert_eq!(f.sync().errors, 1, "{case}");
+            f.server.write("a.txt", "theirs");
+            f.server.set_date("a.txt", EDITED);
+            let mine = if edited_again {
+                "mine, again"
+            } else {
+                "mine!!"
+            };
+            if edited_again {
+                f.edit("a.txt", mine, EDITED + 60);
+            }
+            f.assert_both_kept("theirs", mine, &case);
+        }
+    }
+}
+
+/// The server has the file but its answer never came, and somebody else saved
+/// another one of the same size and date since.
+#[test]
+fn an_upload_without_an_answer_does_not_claim_the_file_of_someone_else() {
+    for edited_again in [false, true] {
+        let case = format!("edited again: {edited_again}");
+        let f = Folder::new();
+        f.edit("a.txt", "mine!!", EDITED);
+        f.die_after_uploading();
+        f.server.write("a.txt", "theirs");
+        f.server.set_date("a.txt", EDITED);
+        let mine = if edited_again {
+            "mine, again"
+        } else {
+            "mine!!"
+        };
+        if edited_again {
+            f.edit("a.txt", mine, EDITED + 60);
+        }
+        f.assert_both_kept("theirs", mine, &case);
     }
 }
 
