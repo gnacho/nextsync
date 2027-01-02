@@ -3180,6 +3180,12 @@ msgstr "Trousseau de mots de passe indisponible"
 msgid "Password keyring is not available"
 msgstr "Le trousseau de mots de passe n'est pas disponible"
 
+msgid "Could not read the password keyring: {error}"
+msgstr "Impossible de lire le trousseau de mots de passe : {error}"
+
+msgid "it did not answer in time"
+msgstr "il n'a pas répondu à temps"
+
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is not available"
 msgstr "Synchronisation bloquée : le trousseau de mots de passe n'est pas disponible"

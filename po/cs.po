@@ -2841,6 +2841,12 @@ msgstr "Klíčenka hesel není dostupná"
 msgid "Password keyring is not available"
 msgstr "Klíčenka hesel není k dispozici"
 
+msgid "Could not read the password keyring: {error}"
+msgstr "Klíčenku hesel nelze přečíst: {error}"
+
+msgid "it did not answer in time"
+msgstr "neodpověděla včas"
+
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is not available"
 msgstr "Synchronizace zablokována: klíčenka hesel není k dispozici"

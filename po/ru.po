@@ -3134,6 +3134,12 @@ msgstr "Связка ключей недоступна"
 msgid "Password keyring is not available"
 msgstr "Связка паролей недоступна"
 
+msgid "Could not read the password keyring: {error}"
+msgstr "Не удалось прочитать связку паролей: {error}"
+
+msgid "it did not answer in time"
+msgstr "она не ответила вовремя"
+
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: password keyring is not available"
 msgstr "Синхронизация заблокирована: связка ключей недоступна"

@@ -950,6 +950,33 @@ mod tests {
         });
     }
 
+    /// Issue #494: the quoted error is shown as it came.
+    #[test]
+    fn a_keyring_error_is_shown_literally_in_the_row() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let folder = FolderConfig {
+                id: "f1".to_string(),
+                local_root: "/tmp/a".to_string(),
+                remote_path: "/docs".to_string(),
+                space_id: None,
+                size_confirmed: false,
+            };
+            let state = StateController::new(AppState::IdleOk);
+            let row = FolderStatusRow::new(
+                folder,
+                Some(state.clone()),
+                FolderRowCallbacks::default(),
+                None,
+                None,
+            );
+            state.set(AppState::KeyringUnavailable, "bus <closed> & gone");
+            crate::ui::test_helpers::assert_shown(
+                row.row.upcast_ref(),
+                &["bus <closed> & gone".to_string()],
+            );
+        });
+    }
+
     #[test]
     fn queued_row_surfaces_the_blocking_reason() {
         crate::ui::test_helpers::gtk_smoke(|| {

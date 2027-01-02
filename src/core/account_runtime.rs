@@ -1018,8 +1018,13 @@ pub fn activity_line(
         }
     );
     if let Some(error) = &result.error {
-        line.push(' ');
-        line.push_str(error);
+        // A keyring error is a fragment, not a sentence of its own.
+        if result.outcome == crate::core::scheduler::SyncOutcome::KeyringUnavailable {
+            line.push_str(&format!(" ({error})"));
+        } else {
+            line.push(' ');
+            line.push_str(error);
+        }
     }
     line
 }
@@ -3820,7 +3825,7 @@ mod tests {
             let (_, on_finished) = engines.0.borrow_mut().alive.pop().expect("no engine");
             on_finished(crate::core::scheduler::SyncResult {
                 outcome: crate::core::scheduler::SyncOutcome::AuthFailed,
-                deleted_local: 0,
+                deletions_attempted: 0,
                 error: None,
                 server_failure: None,
             });
@@ -4266,6 +4271,25 @@ mod tests {
             line,
             "alice@cloud.example.com · /home/alice/Nextcloud: Synchronization failed — view the log safety abort: mass delete"
         );
+        crate::util::i18n::reset_locale();
+    }
+
+    /// Issue #494: the keyring error is set apart from the sentence.
+    #[test]
+    fn activity_line_quotes_a_keyring_error() {
+        use crate::core::scheduler::{SyncOutcome, SyncResult};
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let line = activity_line(
+            "alice",
+            "https://cloud.example.com/",
+            "/data/docs",
+            &SyncResult {
+                outcome: SyncOutcome::KeyringUnavailable,
+                error: Some("bus closed".to_string()),
+                ..SyncResult::default()
+            },
+        );
+        assert!(line.ends_with("password keyring is not available (bus closed)"));
         crate::util::i18n::reset_locale();
     }
 

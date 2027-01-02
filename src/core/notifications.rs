@@ -105,8 +105,9 @@ impl CountingNotifier {
 }
 
 impl DesktopNotifier for CountingNotifier {
-    fn send(&self, _summary: &str, _body: &str) {
+    fn send(&self, _summary: &str, body: &str) {
         self.sent.set(self.sent.get() + 1);
+        self.last_body.set(Some(body.to_string()));
     }
 
     fn send_delete_review(
@@ -177,7 +178,22 @@ pub fn notify_for_result(
                 );
             }
         }
-        _ => notify_for_outcome(notifier, enabled, account_label, &result.outcome),
+        _ => match &result.error {
+            // Issue #494: not the advice to install a keyring service.
+            Some(error)
+                if result.outcome == crate::core::scheduler::SyncOutcome::KeyringUnavailable =>
+            {
+                if enabled {
+                    let body = crate::util::i18n::t("Could not read the password keyring: {error}")
+                        .replace("{error}", error);
+                    notifier.send(
+                        crate::util::i18n::t("NextSync"),
+                        &format!("{account_label}: {body}"),
+                    );
+                }
+            }
+            _ => notify_for_outcome(notifier, enabled, account_label, &result.outcome),
+        },
     }
 }
 
@@ -261,5 +277,32 @@ mod tests {
             "&lt;a href=&quot;x&quot;&gt;a&amp;b&lt;/a&gt;"
         );
         assert_eq!(shown_body(body, &["body".to_string()]), body);
+    }
+
+    /// Issue #494: an unexpected keyring error is quoted, escaped once on the
+    /// way out, instead of advising to install a service.
+    #[test]
+    fn an_unknown_keyring_error_is_quoted_and_escaped() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let counting = Rc::new(CountingNotifier::default());
+        let notifier: Rc<dyn DesktopNotifier> = counting.clone();
+        let result = crate::core::scheduler::SyncResult {
+            outcome: SyncOutcome::KeyringUnavailable,
+            error: Some("bus <closed>".into()),
+            ..Default::default()
+        };
+        notify_for_result(&notifier, true, "a&b", &result);
+        let body = counting.last_body().unwrap();
+        assert_eq!(
+            body,
+            "a&b: Could not read the password keyring: bus <closed>"
+        );
+        assert_eq!(
+            shown_body(&body, &["body-markup".to_string()]),
+            "a&amp;b: Could not read the password keyring: bus &lt;closed&gt;"
+        );
+        notify_for_result(&notifier, false, "a&b", &result);
+        assert_eq!(counting.sent.get(), 1);
+        crate::util::i18n::reset_locale();
     }
 }
