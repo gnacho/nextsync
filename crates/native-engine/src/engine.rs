@@ -902,9 +902,7 @@ impl Engine {
                     summary.errors += 1;
                     summary.note_server_failure(e.server_failure(matches!(
                         action,
-                        Action::MkdirRemote { .. }
-                            | Action::DeleteRemote { .. }
-                            | Action::MoveRemote { .. }
+                        Action::MkdirRemote { .. } | Action::MoveRemote { .. }
                     )));
                     // The source of a failed move is still on disk too.
                     match action {
