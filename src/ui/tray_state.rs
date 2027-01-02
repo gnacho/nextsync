@@ -33,7 +33,7 @@ pub struct TrayPresentation {
 /// Kept as the single source of truth so both `presentation_for` and the tests
 /// cannot drift apart. The `label` fields are English msgids; they are
 /// translated at read time in [`presentation_for`].
-const STATE_PRESENTATIONS: [(AppState, TrayPresentation); 13] = [
+const STATE_PRESENTATIONS: [(AppState, TrayPresentation); 14] = [
     (
         AppState::Unconfigured,
         TrayPresentation {
@@ -139,6 +139,15 @@ const STATE_PRESENTATIONS: [(AppState, TrayPresentation); 13] = [
             icon_key: "error",
             status: "NeedsAttention",
             label: "Password Keyring Locked",
+            user_paused: false,
+        },
+    ),
+    (
+        AppState::KeyringUnavailable,
+        TrayPresentation {
+            icon_key: "error",
+            status: "NeedsAttention",
+            label: "Password Keyring Unavailable",
             user_paused: false,
         },
     ),
@@ -301,8 +310,8 @@ mod tests {
     }
 
     #[test]
-    fn the_table_defines_thirteen_presentations() {
-        assert_eq!(STATE_PRESENTATIONS.len(), 13);
+    fn the_table_defines_every_presentation() {
+        assert_eq!(STATE_PRESENTATIONS.len(), 14);
     }
 
     #[test]

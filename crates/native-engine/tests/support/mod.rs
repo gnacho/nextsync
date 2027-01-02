@@ -33,6 +33,15 @@ struct Hook {
     run: Box<dyn FnOnce() + Send>,
 }
 
+/// A whole HTTP response, sent as it is.
+struct Canned {
+    method: &'static str,
+    path: String,
+    response: Vec<u8>,
+    /// Wait between the five pieces the response is sent in.
+    pause: std::time::Duration,
+}
+
 #[derive(Default)]
 struct State {
     /// The user id. Paths of any other user answer 404, as Nextcloud does
@@ -43,6 +52,7 @@ struct State {
     user_lookups: usize,
     /// Chunks of unfinished uploads, by `<transfer>/<chunk>`.
     chunks: BTreeMap<String, Vec<u8>>,
+    canned: Vec<Canned>,
     nodes: BTreeMap<String, Node>,
     clock: u64,
     failures: Vec<Failure>,
@@ -55,6 +65,12 @@ struct State {
     pace: Option<Pace>,
     /// How long a PUT waits for its answer.
     answer_delay: std::time::Duration,
+    /// A MOVE gives the file a new ETag.
+    moves_change_etags: bool,
+    /// A change only moves the ETag of the entry and of its folder.
+    etags_stay_below: bool,
+    /// The `Destination` of every file moved, as it was sent.
+    destinations: Vec<String>,
 }
 
 /// How the body of a GET leaves the server.
@@ -75,7 +91,7 @@ impl State {
             if let Some(node) = self.nodes.get_mut(&current) {
                 node.etag = etag;
             }
-            if current.is_empty() {
+            if current.is_empty() || (self.etags_stay_below && current != path) {
                 break;
             }
             current = parent(&current);
@@ -89,6 +105,10 @@ impl State {
         self.nodes
             .insert(path.to_string(), Node { content, etag, id });
         self.touch(path);
+    }
+
+    fn is_folder(&self, path: &str) -> bool {
+        self.nodes.get(path).is_some_and(|n| n.content.is_none())
     }
 
     fn remove(&mut self, path: &str) {
@@ -154,6 +174,11 @@ impl Server {
     /// How often the user id was asked for.
     pub fn user_lookups(&self) -> usize {
         self.state.lock().unwrap().user_lookups
+    }
+
+    /// Where files were asked to be moved to, still encoded.
+    pub fn destinations(&self) -> Vec<String> {
+        self.state.lock().unwrap().destinations.clone()
     }
 
     pub fn set_user(&self, user: &str) {
@@ -227,6 +252,39 @@ impl Server {
         });
     }
 
+    /// Answer every `method` on `path` with these bytes, status line and all.
+    pub fn answer_raw(&self, method: &'static str, path: &str, response: Vec<u8>) {
+        let mut state = self.state.lock().unwrap();
+        state
+            .canned
+            .retain(|c| c.method != method || c.path != path);
+        state.canned.push(Canned {
+            method,
+            path: path.to_string(),
+            response,
+            pause: Default::default(),
+        });
+    }
+
+    /// Send what `answer_raw` set up in five pieces, `pause` apart.
+    pub fn trickle(&self, pause: std::time::Duration) {
+        for canned in &mut self.state.lock().unwrap().canned {
+            canned.pause = pause;
+        }
+    }
+
+    /// Answer every `method` on `path` with this status and body.
+    pub fn answer(&self, method: &'static str, path: &str, status: u16, body: impl AsRef<[u8]>) {
+        let body = body.as_ref();
+        let mut response = format!(
+            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        self.answer_raw(method, path, response);
+    }
+
     /// Call `run` once, when the next `method` on `path` arrives.
     pub fn on(&self, method: &'static str, path: &str, run: impl FnOnce() + Send + 'static) {
         self.state.lock().unwrap().hooks.push(Hook {
@@ -239,6 +297,21 @@ impl Server {
     /// Send every file like this from now on.
     pub fn pace(&self, pace: Option<Pace>) {
         self.state.lock().unwrap().pace = pace;
+    }
+
+    /// Nextcloud and OpenCloud keep the ETag of a moved file. Stop doing so.
+    pub fn change_etags_on_move(&self) {
+        self.state.lock().unwrap().moves_change_etags = true;
+    }
+
+    /// Stop telling the folders further up about a change, as can happen with
+    /// storage that is changed behind the server's back.
+    pub fn keep_etags_above(&self) {
+        self.state.lock().unwrap().etags_stay_below = true;
+    }
+
+    pub fn id(&self, path: &str) -> u64 {
+        self.state.lock().unwrap().nodes[path].id
     }
 
     pub fn slow_answers(&self, delay: std::time::Duration) {
@@ -325,6 +398,25 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
         };
         std::thread::sleep(delay);
         shared.lock().unwrap().listing -= 1;
+    }
+    let canned = {
+        let mut state = shared.lock().unwrap();
+        let found = state
+            .canned
+            .iter()
+            .find(|c| c.method == method && c.path == path)
+            .map(|c| (c.response.clone(), c.pause));
+        if found.is_some() {
+            state.log.push(format!("{method} {path}"));
+        }
+        found
+    };
+    if let Some((response, pause)) = canned {
+        for piece in response.chunks(response.len().div_ceil(5).max(1)) {
+            std::thread::sleep(pause);
+            let _ = stream.write_all(piece);
+        }
+        return;
     }
     let (status, body) = respond(&mut shared.lock().unwrap(), &method, &path, &headers, body);
     let (etag, pace, answer_delay) = {
@@ -474,7 +566,7 @@ fn respond(
                     return (412, Vec::new());
                 }
             }
-            if !state.nodes.contains_key(&parent(path)) {
+            if !state.is_folder(&parent(path)) {
                 return (409, Vec::new());
             }
             state.put(path, Some(body));
@@ -485,6 +577,39 @@ fn respond(
                 return (405, Vec::new());
             }
             state.put(path, None);
+            (201, Vec::new())
+        }
+        "MOVE" => {
+            state.destinations.push(headers["destination"].clone());
+            let target = native_engine::http::percent_decode(&headers["destination"]);
+            let root = format!("/remote.php/dav/files/{}/", state.user);
+            let Some((_, to)) = target.split_once(&root) else {
+                return (404, Vec::new());
+            };
+            let to = to.trim_matches('/').to_string();
+            let Some(node) = state.nodes.get(path) else {
+                return (404, Vec::new());
+            };
+            let current = format!("\"e{}\"", node.etag);
+            if headers.get("if-match").is_some_and(|etag| *etag != current) {
+                return (412, Vec::new());
+            }
+            if !state.is_folder(&parent(&to)) {
+                return (409, Vec::new());
+            }
+            let replaces = state.nodes.contains_key(&to);
+            if replaces && headers.get("overwrite").map(String::as_str) == Some("F") {
+                return (412, Vec::new());
+            }
+            let node = state.nodes.remove(path).unwrap();
+            state.nodes.insert(to.clone(), node);
+            state.touch(&parent(path));
+            let changed = if state.moves_change_etags {
+                to
+            } else {
+                parent(&to)
+            };
+            state.touch(&changed);
             (201, Vec::new())
         }
         "DELETE" => {

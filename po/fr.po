@@ -2093,10 +2093,6 @@ msgid "Could not save credentials."
 msgstr "Impossible d'enregistrer les identifiants."
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "Impossible de mettre à jour le compte."
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Connecté."
 
@@ -2265,10 +2261,6 @@ msgstr "Notifications"
 #: src/core/notifications.rs
 msgid "The server rejected the account credentials."
 msgstr "Le serveur a refusé les identifiants du compte."
-
-#: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "Le trousseau de mots de passe est verrouillé."
 
 #: src/core/notifications.rs
 msgid "A synchronization failed."
@@ -3115,3 +3107,43 @@ msgstr "Il ne reste aucun dossier distant à synchroniser."
 
 msgid "There are no remote folders."
 msgstr "Il n'y a aucun dossier distant."
+
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "non synchronisé(s), le nom ne peut pas être utilisé sur ce système"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Certaines suppressions ne sont pas appliquées tant que ces noms existent :"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "impossible de lister :"
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "Le trousseau de mots de passe est verrouillé. Déverrouillez-le pour synchroniser."
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "Aucun service de trousseau. Installez-en ou démarrez-en un pour synchroniser."
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "Trousseau de mots de passe indisponible"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "Le trousseau de mots de passe n'est pas disponible"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "Synchronisation bloquée : le trousseau de mots de passe n'est pas disponible"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "Pour utiliser un autre nom d'utilisateur, ajoutez-le comme nouveau compte."
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "Ce nom d'utilisateur appartient désormais à une autre personne. Rien n'a été enregistré. Supprimez le compte et ajoutez-le à nouveau."

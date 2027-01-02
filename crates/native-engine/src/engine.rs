@@ -4,8 +4,10 @@ use crate::db::{DbEntry, StateDb};
 use crate::http::{percent_encode_path, HttpClient, HttpOptions, RemoteEntry};
 use crate::local::{scan_local, LocalEntry};
 use crate::reconcile::{
-    deletes_of_locally_renamed_files, deletes_of_renamed_files, reconcile, Action,
+    deletes_of_locally_renamed_files, deletes_of_renamed_files, reconcile, same_mtime, sort_plan,
+    Action,
 };
+use crate::unsynced::Rejected;
 use crate::{
     CancelToken, ConflictPolicy, EngineConfig, Error, ExitState, Progress, ProgressSink, Provider,
     Result,
@@ -159,18 +161,29 @@ pub fn filter_blacklisted(
     (kept, skipped)
 }
 
+/// `meta` key saying a complete walk has been made since stored ETags became
+/// trustworthy (#389).
+const FULL_WALK: &str = "full_walk";
+const FULL_WALK_DONE: &str = "1";
+
+/// The remote entries, whether they are the whole tree, the directories that
+/// could not be listed and the entries that cannot be held here.
+type Discovered = (Vec<RemoteEntry>, bool, Vec<(String, String)>, Vec<Rejected>);
+
 /// What one directory listing contributes to the walk.
 struct Listing {
     entries: Vec<RemoteEntry>,
     /// Directories to list next, as path and URL.
     pending: Vec<(String, String)>,
-    complete: bool,
+    rejected: Vec<Rejected>,
 }
 
 /// Everything the walk has found so far.
 struct Found {
     entries: Vec<RemoteEntry>,
-    unlisted: Vec<String>,
+    /// Folders that could not be listed, and why.
+    unlisted: Vec<(String, String)>,
+    rejected: Vec<Rejected>,
     complete: bool,
     /// Ends the run: the account, not one directory, was rejected.
     fatal: Option<Error>,
@@ -202,6 +215,7 @@ impl Walk {
             found: Mutex::new(Found {
                 entries: Vec::new(),
                 unlisted: Vec::new(),
+                rejected: Vec::new(),
                 complete: true,
                 fatal: None,
                 pending: vec![(String::new(), root_url)],
@@ -245,7 +259,7 @@ impl Walk {
             Ok(listing) => {
                 found.entries.extend(listing.entries);
                 found.pending.extend(listing.pending);
-                found.complete &= listing.complete;
+                found.rejected.extend(listing.rejected);
             }
             // A 403 on one directory is about that directory: it is recorded as
             // unlisted and the run goes on. A 403 on the root is a rejection of
@@ -260,13 +274,17 @@ impl Walk {
             // (transport failure or a reverse-proxy 502..=504) nothing can be
             // listed. End the run with that error so the app classifies it as
             // an unreachable server and shows the folder Offline (#474).
-            Err(e) if prefix.is_empty() && unreachable(&e) => {
+            // Nor can anything be listed below a root that makes no sense.
+            Err(e)
+                if prefix.is_empty()
+                    && (unreachable(&e) || matches!(e, Error::Xml(_) | Error::Response(_))) =>
+            {
                 found.fatal = Some(e);
             }
             Err(e) => {
                 log::warn!("propfind /{prefix}: {e}");
                 found.complete = false;
-                found.unlisted.push(prefix);
+                found.unlisted.push((prefix, e.to_string()));
             }
         }
         found.listed += 1;
@@ -334,7 +352,10 @@ fn hold_back_under_deletions(plan: Vec<Action>) -> (Vec<Action>, bool) {
     let plan: Vec<Action> = plan
         .into_iter()
         .filter(|action| {
-            let (Action::Upload { rel } | Action::MkdirRemote { rel }) = action else {
+            let (Action::Upload { rel }
+            | Action::MkdirRemote { rel }
+            | Action::MoveRemote { to: rel, .. }) = action
+            else {
                 return true;
             };
             let mut dir = parent_dir(rel);
@@ -349,6 +370,115 @@ fn hold_back_under_deletions(plan: Vec<Action>) -> (Vec<Action>, bool) {
         .collect();
     let held_back = plan.len() < planned;
     (plan, held_back)
+}
+
+/// What a failed `MOVE` is journaled as, under the old name: with the first
+/// signature when the server refused it, with the second when it may work later.
+fn move_signatures(to: &str, etag: &str) -> (String, String) {
+    (format!("refused:{etag}:{to}"), format!("move:{etag}:{to}"))
+}
+
+/// Whether the server will answer the same `MOVE` the same way. A 409 is a
+/// missing folder and a 412 a change on the server: the next run plans again
+/// with a new listing, and so it does after a 404.
+fn move_refused(error: &Error) -> bool {
+    matches!(error, Error::Http { status, .. } if !matches!(status, 409 | 412))
+        && !crate::transfer::retryable(error)
+}
+
+/// The failures of a rename that is no longer planned say nothing about a later
+/// one.
+fn forget_undone_moves(plan: &[Action], db: &StateDb) -> Result<()> {
+    let planned: HashSet<&str> = plan
+        .iter()
+        .filter_map(|a| match a {
+            Action::MoveRemote { from, .. } => Some(from.as_str()),
+            _ => None,
+        })
+        .collect();
+    for from in db.failed_moves()? {
+        if !planned.contains(from.as_str()) {
+            db.clear_failure(&from)?;
+        }
+    }
+    Ok(())
+}
+
+/// A rename the server refused, or that failed [`BLACKLIST_AFTER`] runs in a
+/// row, travels as an upload plus a deletion instead. Without this, a file
+/// whose server allows new files but no renames would never get there (#421).
+fn replace_failed_moves(
+    plan: Vec<Action>,
+    remote: &BTreeMap<&str, &RemoteEntry>,
+    db: &StateDb,
+) -> Result<Vec<Action>> {
+    let mut out = Vec::with_capacity(plan.len());
+    for action in plan {
+        if let Action::MoveRemote { from, to } = &action {
+            let etag = remote.get(from.as_str()).map_or("", |r| r.etag.as_str());
+            let (refused, failed) = move_signatures(to, etag);
+            if db.failure(from, &refused)?.is_some()
+                || matches!(db.failure(from, &failed)?, Some((n, _)) if n >= BLACKLIST_AFTER)
+            {
+                out.push(Action::Upload { rel: to.clone() });
+                out.push(Action::DeleteRemote { rel: from.clone() });
+                continue;
+            }
+        }
+        out.push(action);
+    }
+    sort_plan(&mut out);
+    Ok(out)
+}
+
+fn uploads_of(plan: &[Action]) -> BTreeSet<String> {
+    plan.iter()
+        .filter(|a| matches!(a, Action::Upload { .. }))
+        .map(|a| a.rel().to_string())
+        .collect()
+}
+
+/// The files `plan` deletes on the server that may be the old name of one of
+/// `names`, which did not get there: the same inode, or the same size and date
+/// unless `same_inode` asks for more. Deleting them could leave the server
+/// without a copy (#421).
+fn old_names<'a>(
+    plan: &[Action],
+    names: impl Iterator<Item = &'a String>,
+    same_inode: bool,
+    local: &BTreeMap<&str, &LocalEntry>,
+    journal: &BTreeMap<&str, &DbEntry>,
+) -> BTreeSet<String> {
+    let mut inodes = HashSet::new();
+    let mut versions = HashSet::new();
+    for l in names.filter_map(|name| local.get(name.as_str())) {
+        if l.is_dir {
+            continue;
+        }
+        if l.inode != 0 {
+            inodes.insert(l.inode);
+        }
+        if !same_inode {
+            versions.insert((l.size, l.mtime));
+        }
+    }
+    plan.iter()
+        .filter(|a| matches!(a, Action::DeleteRemote { .. }))
+        .map(Action::rel)
+        .filter(|rel| {
+            journal.get(rel).is_some_and(|j| {
+                !j.is_dir && (inodes.contains(&j.inode) || versions.contains(&(j.size, j.mtime)))
+            })
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Why something stays on the server although it is gone here.
+struct Kept {
+    why: String,
+    /// The same one in a later run means that nothing changed since.
+    signature: String,
 }
 
 /// What the local deletions of a run did.
@@ -376,6 +506,12 @@ pub struct SyncSummary {
     pub another_sync_needed: bool,
     /// What to tell the user about a journal that had to be rebuilt (#467).
     pub journal_rebuilt: Option<String>,
+    /// Server entries whose name cannot be used on this system.
+    pub not_synced: Vec<String>,
+    /// Those of them that kept a deletion from being applied, on either side.
+    pub deletions_held_by: Vec<String>,
+    /// Folders the server listing failed for, and why.
+    pub unlisted: Vec<(String, String)>,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -397,6 +533,8 @@ struct Outcome<'a> {
     complete: bool,
     /// Root ETag read before the listing.
     root_etag: Option<&'a str>,
+    /// Directories that must not be stored as seen.
+    unsettled: &'a BTreeSet<String>,
     /// Directories whose remote content the run changed.
     changed: &'a BTreeSet<String>,
     /// Files the run uploaded, with the ETag the upload itself returned
@@ -483,9 +621,16 @@ impl Engine {
         // can be skipped. Both Nextcloud and OpenCloud bump the root ETag when
         // any descendant changes, so this still sees nested edits.
         let root_etag = self.root_etag(&http, &endpoints)?;
-        let reusable =
-            !db_entries.is_empty() && root_etag.is_some() && db.get_meta("root_etag")? == root_etag;
-        let (remote, complete, unlisted) = if reusable {
+        // Versions before this one stored folders holding a name they could not
+        // use as seen. Until one run has listed everything, no stored ETag
+        // stands in for a listing. The rows are left as they are, because their
+        // ETags still guard the recursive deletes (#412).
+        let walk_all = db.get_meta(FULL_WALK)?.as_deref() != Some(FULL_WALK_DONE);
+        let reusable = !walk_all
+            && !db_entries.is_empty()
+            && root_etag.is_some()
+            && db.get_meta("root_etag")? == root_etag;
+        let (remote, complete, unlisted, rejected) = if reusable {
             log::info!("root etag unchanged, reusing the journal instead of walking the tree");
             let entries = db_entries
                 .iter()
@@ -499,9 +644,10 @@ impl Engine {
                     checksum: None,
                 })
                 .collect();
-            (entries, true, Vec::new())
+            (entries, true, Vec::new(), Vec::new())
         } else {
-            self.discover_remote(&http, &endpoints, &db_entries, sink, cancel)?
+            let cached: &[DbEntry] = if walk_all { &[] } else { &db_entries };
+            self.discover_remote(&http, &endpoints, cached, sink, cancel)?
         };
         // Drop everything the engine is configured to ignore before planning.
         // The local scan already skips these, so keeping them in the remote set
@@ -515,6 +661,14 @@ impl Engine {
         let loc: BTreeMap<&str, &LocalEntry> = local.iter().map(|e| (e.rel.as_str(), e)).collect();
         let rem: BTreeMap<&str, &RemoteEntry> =
             remote.iter().map(|e| (e.path.as_str(), e)).collect();
+        let journal: BTreeMap<&str, &DbEntry> =
+            db_entries.iter().map(|e| (e.path.as_str(), e)).collect();
+        // Without a complete listing no rename is planned at all.
+        if complete && !self.cfg.dry_run {
+            forget_undone_moves(&plan, &db)?;
+        }
+        let plan = replace_failed_moves(plan, &rem, &db)?;
+        let wanted = uploads_of(&plan);
         // Paths created again on the server although the journal still has them.
         let recreated: BTreeSet<String> = plan
             .iter()
@@ -522,14 +676,17 @@ impl Engine {
             .map(|a| a.rel().to_string())
             .filter(|rel| !rem.contains_key(rel.as_str()))
             .collect();
+        let held = crate::unsynced::hold_deletions(plan, &rejected, &db_entries);
+        let plan = held.plan;
+        let unlisted_dirs: Vec<String> = unlisted.iter().map(|(dir, _)| dir.clone()).collect();
         // "Not on the server" is only true where the server was listed. Under a
         // directory that could not be read, a local file with no journal row
         // may well exist remotely, in a newer version (#357).
-        let (plan, held_back) = drop_blind_creations(plan, &rem, &unlisted);
+        let (plan, held_back) = drop_blind_creations(plan, &rem, &unlisted_dirs);
         let plan = self.skip_kept_dirs(plan, &loc, &rem, &db)?;
         let (plan, held_under_deletions) = hold_back_under_deletions(plan);
-        for dir in &unlisted {
-            eprintln!("remote listing failed for /{dir}, nothing new is uploaded there");
+        for (dir, why) in &unlisted {
+            eprintln!("remote listing failed for /{dir}, nothing new is uploaded there: {why}");
         }
         if held_back > 0 {
             eprintln!("{held_back} uploads held back until their directory can be listed");
@@ -538,10 +695,36 @@ impl Engine {
         // signature is left alone for a while. Without this, one unreadable
         // file burns a slot and a retry budget on every single run
         // (nc-desktop src/libsync/syncengine.cpp, checkErrorBlacklisting).
+        let allowed = uploads_of(&plan);
         let (plan, blacklisted) = filter_blacklisted(plan, &loc, &rem, &db);
         if blacklisted > 0 {
             eprintln!("{blacklisted} files skipped for now after repeated failures");
         }
+        // A deletion waits while the file may still have to arrive under a new
+        // name. An upload that is skipped after repeated failures only holds
+        // back the very same file (same inode): one that merely looks like it
+        // must not keep a real deletion waiting for good. A conflict frees the
+        // new name here, and the next run sends the file under another one.
+        let sending = uploads_of(&plan);
+        let conflicts: Vec<String> = plan
+            .iter()
+            .filter(|a| matches!(a, Action::Conflict { .. }))
+            .map(|a| a.rel().to_string())
+            .collect();
+        let under_conflict = old_names(&plan, conflicts.iter(), false, &loc, &journal);
+        let mut waiting = old_names(&plan, wanted.difference(&allowed), false, &loc, &journal);
+        waiting.extend(old_names(
+            &plan,
+            allowed.difference(&sending),
+            true,
+            &loc,
+            &journal,
+        ));
+        waiting.extend(under_conflict.iter().cloned());
+        let plan: Vec<Action> = plan
+            .into_iter()
+            .filter(|a| !matches!(a, Action::DeleteRemote { rel } if waiting.contains(rel)))
+            .collect();
 
         let total_actions = plan.iter().filter(|a| a.is_write()).count();
         self.guard_deletes(&plan, &local, &remote, &db_entries, &db)?;
@@ -550,6 +733,13 @@ impl Engine {
             actions: plan.len(),
             // A run that leaves files behind must not look clean.
             errors: (unlisted.len() + blacklisted) as u32,
+            not_synced: rejected
+                .iter()
+                .filter(|r| !r.ignored)
+                .map(|r| r.path.clone())
+                .collect(),
+            deletions_held_by: held.held_by,
+            unlisted: unlisted.clone(),
             ..Default::default()
         };
 
@@ -565,6 +755,32 @@ impl Engine {
                 ExitState::Success
             };
             return Ok(summary);
+        }
+
+        // The folders above what this run does not mirror are forgotten now,
+        // before anything can end it early, and are never stored as seen.
+        let mut unsettled: BTreeSet<String> = BTreeSet::new();
+        for path in rejected.iter().map(|r| &r.path).chain(&held.kept) {
+            add_ancestors(&mut unsettled, path);
+        }
+        for dir in &unlisted_dirs {
+            add_ancestors(&mut unsettled, dir);
+            unsettled.insert(dir.clone());
+        }
+        forget_etags(&db, &unsettled)?;
+        if walk_all {
+            // What is below a folder that could not be listed was not looked at
+            // either, so its stored ETags cannot be trusted.
+            for entry in db_entries.iter().filter(|e| e.is_dir) {
+                let path = &entry.path;
+                if unlisted_dirs
+                    .iter()
+                    .any(|dir| crate::unsynced::within(path, dir))
+                {
+                    db.set_etag(path, "")?;
+                }
+            }
+            db.set_meta(FULL_WALK, FULL_WALK_DONE)?;
         }
 
         // A row that is gone on both sides must not outlive this run: the next
@@ -603,6 +819,8 @@ impl Engine {
         let mut uploaded: BTreeMap<String, Option<String>> = BTreeMap::new();
         let mut download_jobs: Vec<&Action> = Vec::new();
         let mut upload_jobs: Vec<&Action> = Vec::new();
+        let mut remote_deletions: Vec<&Action> = Vec::new();
+        let mut moved: BTreeSet<&str> = BTreeSet::new();
         let mut deletions = LocalDeletions::default();
         // A download skipped its target because the file changed here during
         // the run: the next run resolves it as a conflict.
@@ -629,6 +847,12 @@ impl Engine {
                 upload_jobs.push(action);
                 continue;
             }
+            if matches!(action, Action::DeleteRemote { .. }) {
+                // Only once the transfers are over: the file may be on its way
+                // there under a new name (#421).
+                remote_deletions.push(action);
+                continue;
+            }
             processed += 1;
             match self.apply(
                 &http,
@@ -650,7 +874,9 @@ impl Engine {
                     }
                     Action::Download { .. } => summary.downloaded += 1,
                     Action::Upload { .. } => summary.uploaded += 1,
-                    Action::DeleteRemote { .. } => summary.deleted_remote += 1,
+                    Action::MoveRemote { from, .. } => {
+                        moved.insert(from.as_str());
+                    }
                     _ => {}
                 },
                 Err(Error::Auth(m)) => return Err(Error::Auth(m)),
@@ -662,6 +888,16 @@ impl Engine {
                     match action {
                         Action::DeleteLocal { rel } | Action::MoveLocal { from: rel, .. } => {
                             deletions.failed.insert(rel.clone());
+                        }
+                        Action::MoveRemote { from, to } => {
+                            let etag = rem.get(from.as_str()).map_or("", |r| r.etag.as_str());
+                            let (refused, failed) = move_signatures(to, etag);
+                            let signature = if move_refused(&e) { refused } else { failed };
+                            // A lock goes away by itself, and the file keeps
+                            // its identity if the rename waits for it.
+                            if !matches!(e, Error::Http { status: 423, .. }) {
+                                let _ = db.record_failure(from, &signature, &e.to_string());
+                            }
                         }
                         _ => {}
                     }
@@ -851,6 +1087,117 @@ impl Engine {
             }
         }
 
+        // A row whose file should be gone must not be taken for a file the
+        // server still has: the next run has to list down to it again.
+        for path in &deletions.failed {
+            add_ancestors(&mut unsettled, path);
+        }
+        forget_etags(&db, &unsettled)?;
+
+        let mut left_remote = !under_conflict.is_empty();
+        if !remote_deletions.is_empty() {
+            let unsent = sending.iter().filter(|rel| !uploaded.contains_key(*rel));
+            let waiting = old_names(&plan, unsent, false, &loc, &journal);
+            let leaving: HashSet<&str> = remote_deletions
+                .iter()
+                .map(|a| a.rel())
+                .filter(|rel| !waiting.contains(*rel))
+                .collect();
+            // Time has gone by since the listing. A folder is always looked
+            // at, because the listing leaves out what is not synchronized.
+            let recheck = plan.iter().any(|a| {
+                matches!(
+                    a,
+                    Action::Download { .. }
+                        | Action::Upload { .. }
+                        | Action::Conflict { .. }
+                        | Action::MoveRemote { .. }
+                )
+            });
+            // The last folder that went away, with everything below it.
+            let mut gone: Option<String> = None;
+            // Folders found to hold something that stays.
+            let mut staying: HashSet<String> = HashSet::new();
+            for action in remote_deletions {
+                let rel = action.rel();
+                if staying.contains(rel) {
+                    continue;
+                }
+                if !leaving.contains(rel) {
+                    eprintln!("{rel}: not deleted yet, its new name is not on the server");
+                    continue;
+                }
+                let below = format!("{rel}/");
+                let keeps_something = rem
+                    .range(below.as_str()..)
+                    .take_while(|(path, _)| path.starts_with(&below))
+                    .any(|(path, _)| !leaving.contains(path) && !moved.contains(path));
+                if keeps_something {
+                    continue;
+                }
+                let went_with_its_folder = gone.as_deref().is_some_and(|dir| rel.starts_with(dir));
+                let is_dir = rem.get(rel).is_some_and(|r| r.is_dir);
+                let result = if cancel.is_cancelled() {
+                    Err(Error::Cancelled)
+                } else if went_with_its_folder {
+                    db.remove(rel).map(|()| None)
+                } else if recheck || is_dir {
+                    self.reason_to_keep(&http, &endpoints, rel, &rem, &leaving, &mut staying, &db)
+                } else {
+                    Ok(None)
+                };
+                let result = result.and_then(|reason| {
+                    if reason.is_none() && !went_with_its_folder {
+                        processed += 1;
+                        self.apply(
+                            &http,
+                            &endpoints,
+                            action,
+                            &loc,
+                            &rem,
+                            &mut summary.conflicts,
+                            &db,
+                            sink,
+                            processed,
+                            cancel,
+                            &mut refresh,
+                            &mut deletions,
+                        )?;
+                    }
+                    Ok(reason)
+                });
+                match result {
+                    Ok(None) => {
+                        summary.deleted_remote += 1;
+                        let _ = db.clear_failure(rel);
+                        if !went_with_its_folder && is_dir {
+                            gone = Some(below);
+                        }
+                    }
+                    Ok(Some(Kept { why, signature })) => {
+                        // Once: what stays for the same reason as before needs
+                        // no other run, or there would be no end to them.
+                        if matches!(db.failure(rel, &signature), Ok(None)) {
+                            eprintln!("{rel}: not deleted on the server, {why}");
+                            let _ = db.record_failure(rel, &signature, &why);
+                            left_remote = true;
+                        }
+                    }
+                    Err(e @ (Error::Auth(_) | Error::Cancelled)) => {
+                        // As above: the uploads are not journaled yet (#415).
+                        for (path, etag) in &uploaded {
+                            let _ = self.journal_upload(&db, path, etag.as_deref(), &loc, &rem);
+                        }
+                        return Err(e);
+                    }
+                    Err(e) => {
+                        eprintln!("{rel} failed: {e}");
+                        summary.errors += 1;
+                    }
+                }
+            }
+        }
+
         self.settle_directories(
             &http,
             &endpoints,
@@ -862,23 +1209,14 @@ impl Engine {
                 root_etag: root_etag.as_deref(),
                 changed: &refresh,
                 uploaded: &uploaded,
+                unsettled: &unsettled,
             },
         )?;
-        // A row whose file should be gone must not be taken for a file the
-        // server still has: the next run has to list down to it again.
-        for path in &deletions.failed {
-            let mut dir = parent_dir(path);
-            while !dir.is_empty() {
-                db.set_etag(&dir, "")?;
-                dir = parent_dir(&dir);
-            }
-            db.set_meta("root_etag", "")?;
-        }
-
         // Not after a new failure: a deletion that cannot be applied would ask
         // for a run again and again. Skipped files do not repeat anything.
         summary.another_sync_needed = (held_under_deletions
             || deletions.left_to_upload
+            || left_remote
             || local_changed.load(std::sync::atomic::Ordering::SeqCst))
             && summary.errors == blacklisted as u32;
         summary.exit = if summary.errors > 0 {
@@ -1055,7 +1393,12 @@ impl Engine {
             Action::RecordOnly { .. } => self.record(db, action, loc, rem),
             Action::MkdirLocal { rel } => {
                 progress("mkdir", rel);
-                std::fs::create_dir_all(self.local_path(rel))?;
+                let path = self.local_path(rel);
+                if std::fs::symlink_metadata(&path).is_err() {
+                    // Deleting it again later is worth a new explanation.
+                    db.clear_failure(rel)?;
+                }
+                std::fs::create_dir_all(path)?;
                 self.record(db, action, loc, rem)
             }
             Action::MkdirRemote { rel } => {
@@ -1156,10 +1499,8 @@ impl Engine {
                 Ok(())
             }
             Action::MoveRemote { from, to } => {
-                let src = self.url(ep, from);
-                let dst = self.url(ep, to);
-                http.move_to(&src, &dst, true)?;
-                db.rename(from, to)?;
+                progress("move", to);
+                self.move_remote(http, ep, from, to, rem, db)?;
                 refresh.insert(parent_dir(from));
                 refresh.insert(parent_dir(to));
                 Ok(())
@@ -1238,6 +1579,165 @@ impl Engine {
                 Ok(())
             }
         }
+    }
+
+    /// Rename a file on the server and follow it in the journal.
+    ///
+    /// A failure leaves the journal with the old name, which is what the
+    /// server still has, so the next run lists again and decides: another
+    /// `MOVE`, or a conflict if somebody took the new name meanwhile. The one
+    /// failure that lies is an answer lost after the server did the work, so
+    /// the file id is looked for under the new name first.
+    fn move_remote(
+        &self,
+        http: &HttpClient,
+        ep: &Endpoints,
+        from: &str,
+        to: &str,
+        rem: &BTreeMap<&str, &RemoteEntry>,
+        db: &StateDb,
+    ) -> Result<()> {
+        let known = rem.get(from);
+        let etag = crate::transfer::quoted_etag(known.map(|r| r.etag.as_str()));
+        let dst = self.url(ep, to);
+        let result = http.move_to(&self.url(ep, from), &dst, etag.as_deref());
+        if let Err(Error::Auth(m)) = result {
+            return Err(Error::Auth(m));
+        }
+        let now = http
+            .propfind(&dst, "0")
+            .ok()
+            .and_then(|found| found.into_iter().next());
+        if let Err(e) = result {
+            let id = known.and_then(|r| r.fileid.as_deref());
+            if id.is_none() || now.as_ref().and_then(|r| r.fileid.as_deref()) != id {
+                return Err(e);
+            }
+        }
+        db.rename(from, to)?;
+        db.clear_failure(from)?;
+        // Both servers keep the ETag, but nothing makes them. A new one is only
+        // taken while the content looks the same. Otherwise somebody saved
+        // another version, and the old ETag makes the next run download it.
+        if let (Some(known), Some(now), Some(mut entry)) = (known, now, db.entry(to)?) {
+            let same = now.size == known.size
+                && known
+                    .mtime
+                    .is_some_and(|mtime| same_mtime(mtime, now.mtime));
+            if same && !now.etag.is_empty() {
+                entry.etag = now.etag;
+                entry.fileid = now.fileid;
+                db.upsert(&entry)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The entry at `rel`, if the local scan would list it: the scan neither
+    /// lists nor follows symbolic links, and leaves out what is excluded.
+    fn scannable(&self, rel: &str) -> Option<std::fs::Metadata> {
+        let mut dir = parent_dir(rel);
+        while !dir.is_empty() {
+            if std::fs::symlink_metadata(self.local_path(&dir)).is_ok_and(|m| m.is_symlink()) {
+                return None;
+            }
+            dir = parent_dir(&dir);
+        }
+        let meta = std::fs::symlink_metadata(self.local_path(rel)).ok()?;
+        let listed = !meta.is_symlink() && !crate::local::ignored(rel, meta.is_dir(), &self.cfg);
+        listed.then_some(meta)
+    }
+
+    /// Why `rel` must not go away on the server after all, if anything: it came
+    /// back here, or it is no longer the listed version there. A folder may
+    /// only hold what goes away too, because the deletion is recursive (#412).
+    /// Its ETag is not enough to tell: what is hidden or excluded here is never
+    /// listed, and it may have been there all along.
+    ///
+    /// Whatever stays, or cannot be looked at, keeps every folder above it, so
+    /// those go to `staying` and are not walked again. What was found clean is
+    /// not remembered: a deletion always follows a walk of its own.
+    #[allow(clippy::too_many_arguments)]
+    fn reason_to_keep(
+        &self,
+        http: &HttpClient,
+        ep: &Endpoints,
+        rel: &str,
+        rem: &BTreeMap<&str, &RemoteEntry>,
+        leaving: &HashSet<&str>,
+        staying: &mut HashSet<String>,
+        db: &StateDb,
+    ) -> Result<Option<Kept>> {
+        if let Some(meta) = self.scannable(rel) {
+            use std::os::unix::fs::MetadataExt;
+            return Ok(Some(Kept {
+                why: "it is here again".into(),
+                signature: format!("kept:here:{}:{}:{}", meta.ino(), meta.size(), meta.mtime()),
+            }));
+        }
+        let changed = |path: &str, etag: &str| {
+            Some(Kept {
+                why: format!("{path} changed there during the sync"),
+                signature: format!("kept:changed:{etag}:{path}"),
+            })
+        };
+        let unchanged = |path: &str, etag: &str| {
+            !etag.is_empty() && rem.get(path).is_some_and(|known| known.etag == etag)
+        };
+        let now = match http.propfind(&self.url(ep, rel), "0") {
+            Ok(found) => found.into_iter().next(),
+            Err(Error::NotFound(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let Some(now) = now else {
+            return Ok(changed(rel, ""));
+        };
+        if !now.is_dir {
+            let same = unchanged(rel, &now.etag);
+            return Ok(if same { None } else { changed(rel, &now.etag) });
+        }
+        let mut stays_up_from = |dir: &str| {
+            let mut dir = dir.to_string();
+            let mut folders = Vec::new();
+            while dir.len() >= rel.len() {
+                folders.push(dir.clone());
+                dir = parent_dir(&dir);
+            }
+            staying.extend(folders.iter().cloned());
+            folders
+        };
+        let mut pending = vec![rel.to_string()];
+        while let Some(dir) = pending.pop() {
+            let listing = match http.propfind(&self.url(ep, &dir), "1") {
+                Ok(listing) => listing,
+                Err(e) => {
+                    stays_up_from(&dir);
+                    return Err(e);
+                }
+            };
+            for entry in listing {
+                let path = format!("{dir}/{}", entry.path);
+                if !accept_remote_entry(&path, entry.is_dir, &self.cfg) {
+                    // These folders are still there, so they are not deletions
+                    // any more: with their rows, every run would try again.
+                    for folder in stays_up_from(&dir) {
+                        db.remove(&folder)?;
+                    }
+                    return Ok(Some(Kept {
+                        why: format!("it holds {path}, which is not synchronized"),
+                        signature: format!("kept:unsynced:{path}"),
+                    }));
+                }
+                let goes = leaving.contains(path.as_str());
+                if goes && entry.is_dir {
+                    pending.push(path);
+                } else if !goes || !unchanged(&path, &entry.etag) {
+                    stays_up_from(&dir);
+                    return Ok(changed(&path, &entry.etag));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Apply a deletion made on the server. Only what the journal knows and is
@@ -1546,6 +2046,8 @@ impl Engine {
             }
 
             let settled = !etag.is_empty()
+                && !run.unsettled.contains(&dir)
+                && listing.iter().all(|e| !e.path.contains('\\'))
                 && listing
                     .iter()
                     .filter(|e| accept_remote_entry(&e.path, e.is_dir, &self.cfg))
@@ -1692,7 +2194,7 @@ impl Engine {
         cached: &[DbEntry],
         sink: &dyn ProgressSink,
         cancel: &CancelToken,
-    ) -> Result<(Vec<RemoteEntry>, bool, Vec<String>)> {
+    ) -> Result<Discovered> {
         let cached_by_path: BTreeMap<String, &DbEntry> = cached
             .iter()
             .map(|entry| (entry.path.clone(), entry))
@@ -1722,7 +2224,9 @@ impl Engine {
         if let Some(e) = found.fatal {
             return Err(e);
         }
-        Ok((found.entries, found.complete, found.unlisted))
+        let mut rejected = found.rejected;
+        rejected.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok((found.entries, found.complete, found.unlisted, rejected))
     }
 
     /// One `PROPFIND` of the walk: what is in `prefix`, and which directories
@@ -1738,7 +2242,7 @@ impl Engine {
         let entries = http.propfind(url, "1")?;
         let mut out = Vec::new();
         let mut queue = Vec::new();
-        let mut complete = true;
+        let mut rejected = Vec::new();
         for mut entry in entries {
             let rel = if prefix.is_empty() {
                 entry.path.clone()
@@ -1746,11 +2250,21 @@ impl Engine {
                 format!("{prefix}/{}", entry.path)
             };
             entry.path = rel.clone();
+            if rel.contains('\\') && crate::is_safe_rel(&rel.replace('\\', "_")) {
+                log::warn!("name cannot be used here, not synchronized: {rel:?}");
+                rejected.push(Rejected {
+                    ignored: crate::local::ignored(&rel, entry.is_dir, &self.cfg),
+                    path: rel,
+                    is_dir: entry.is_dir,
+                    fileid: entry.fileid,
+                });
+                continue;
+            }
             if !crate::is_safe_rel(&rel) {
                 // Never let a server-chosen path leave the synced folder.
-                log::warn!("ignoring unsafe remote path: {rel:?}");
-                complete = false;
-                continue;
+                return Err(Error::Response(format!(
+                    "unsafe path in a listing: {rel:?}"
+                )));
             }
             if !accept_remote_entry(&rel, entry.is_dir, &self.cfg) {
                 // Issue #271: the local scan never yields hidden or
@@ -1798,9 +2312,30 @@ impl Engine {
         Ok(Listing {
             entries: out,
             pending: queue,
-            complete,
+            rejected,
         })
     }
+}
+
+/// Every folder above `path`, down to the root (`""`).
+fn add_ancestors(dirs: &mut BTreeSet<String>, path: &str) {
+    let mut dir = path.to_string();
+    while !dir.is_empty() {
+        dir = parent_dir(&dir);
+        dirs.insert(dir.clone());
+    }
+}
+
+/// Make the next run list these folders again.
+fn forget_etags(db: &StateDb, dirs: &BTreeSet<String>) -> Result<()> {
+    for dir in dirs {
+        if dir.is_empty() {
+            db.set_meta("root_etag", "")?;
+        } else {
+            db.set_etag(dir, "")?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether a remote entry may enter reconciliation. The local scan never
@@ -1926,7 +2461,10 @@ fn resolve_space(http: &HttpClient, base: &str) -> Result<String> {
     let mut reader = http.get_reader(&url)?;
     let mut body = String::new();
     use std::io::Read;
-    reader.read_to_string(&mut body)?;
+    reader
+        .by_ref()
+        .take(crate::http::MAX_LISTING_BYTES)
+        .read_to_string(&mut body)?;
     let json: serde_json::Value =
         serde_json::from_str(&body).map_err(|e| Error::Config(format!("graph: {e}")))?;
     let drives = json
@@ -2234,7 +2772,7 @@ mod tests {
             upload_root: String::new(),
             space_root: String::new(),
         };
-        let (remote, complete, _) = engine
+        let (remote, complete, _, _) = engine
             .discover_remote(
                 &http,
                 &endpoints,

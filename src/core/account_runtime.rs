@@ -729,6 +729,9 @@ pub fn outcome_log_line(outcome: &crate::core::scheduler::SyncOutcome) -> &'stat
         crate::core::scheduler::SyncOutcome::KeyringLocked => {
             t("Synchronization blocked: password keyring is locked")
         }
+        crate::core::scheduler::SyncOutcome::KeyringUnavailable => {
+            t("Synchronization blocked: password keyring is not available")
+        }
         crate::core::scheduler::SyncOutcome::ConfiguredTwice => {
             t("This local folder is configured twice. Remove one of them.")
         }
@@ -3246,6 +3249,7 @@ mod tests {
             SyncOutcome::AuthFailed,
             SyncOutcome::NoCredentials,
             SyncOutcome::KeyringLocked,
+            SyncOutcome::KeyringUnavailable,
             SyncOutcome::Failed,
             SyncOutcome::NetworkError,
             SyncOutcome::DeleteGuardBlocked,
