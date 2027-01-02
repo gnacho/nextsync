@@ -8,7 +8,7 @@
 
 use libadwaita::prelude::*;
 
-use crate::nextcloud::api::{ApiError, NextcloudApi, TrashItem};
+use crate::nextcloud::api::{ApiError, NextcloudApi, TrashItem, CERTIFICATE_MESSAGE};
 use crate::nextcloud::credentials::CredentialsStore;
 use crate::storage::config::AccountConfig;
 use crate::util::i18n::{plural, t};
@@ -248,7 +248,7 @@ fn restore_items(
             unreachable = 0;
             continue;
         };
-        unreachable = if error == ApiError::Transport {
+        unreachable = if matches!(error, ApiError::Transport | ApiError::Certificate) {
             unreachable + 1
         } else {
             0
@@ -284,6 +284,7 @@ fn restore_failure_cause(error: &ApiError) -> String {
             t("The server returned HTTP {status}.").replacen("{status}", &status.to_string(), 1)
         }
         ApiError::Transport => t("Network error.").to_string(),
+        ApiError::Certificate => t(CERTIFICATE_MESSAGE).to_string(),
         _ => error.to_string(),
     }
 }

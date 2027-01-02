@@ -525,6 +525,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server rejected the account credentials.", "Сервер отклонил учётные данные учётной записи."),
     ("The server reported an internal error (HTTP {status})", "Сервер сообщил о внутренней ошибке (HTTP {status})"),
     ("The server returned HTTP {status}.", "Сервер вернул HTTP {status}."),
+    ("The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again.", "Сертификат сервера недействителен или не является доверенным. Если он самоподписанный, добавьте его в доверенные сертификаты этого компьютера и повторите попытку."),
     ("The setup wizard lets you finish the login without choosing any folder, and folders can be added or removed later from Settings.", "Мастер настройки позволяет завершить вход, не выбирая папку, а папки можно добавить или удалить позже в настройках."),
     ("The system did not apply this change", "Система не применила это изменение"),
     ("The tray shows an aggregated state and per-account actions for syncing, opening, and pausing.", "Трей показывает общее состояние и действия для каждой учётной записи: синхронизация, открытие и пауза."),

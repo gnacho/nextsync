@@ -104,7 +104,72 @@ pub(crate) mod test_helpers {
                 )
             })
             .collect();
+        multistatus(&entries)
+    }
+
+    pub(crate) fn multistatus(entries: &str) -> String {
         format!("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">{entries}</d:multistatus>")
+    }
+
+    /// A loopback server that answers each whole request with the status and
+    /// body of `answer`, and then reports its request line.
+    pub(crate) fn http_server(
+        answer: impl Fn(&str) -> (u16, String) + Send + 'static,
+    ) -> (String, mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (lines, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                while !is_complete(&request) {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => request.extend_from_slice(&chunk[..read]),
+                    }
+                }
+                let request = String::from_utf8_lossy(&request).into_owned();
+                let (status, body) = answer(&request);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} Status\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = lines.send(request.lines().next().unwrap_or_default().to_string());
+            }
+        });
+        (url, received)
+    }
+
+    /// A loopback HTTPS server with a self-signed certificate. Returns its URL.
+    pub(crate) fn self_signed_server() -> String {
+        use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+        use std::io::Read;
+        let certificate = &include_bytes!("fixtures/self-signed-cert.der")[..];
+        let key = &include_bytes!("fixtures/self-signed-key.der")[..];
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(certificate)],
+                PrivatePkcs8KeyDer::from(key).into(),
+            )
+            .unwrap();
+        let config = std::sync::Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let session = rustls::ServerConnection::new(config.clone()).unwrap();
+                let _ = rustls::StreamOwned::new(session, stream).read(&mut [0_u8; 1024]);
+            }
+        });
+        url
     }
 
     fn is_complete(request: &[u8]) -> bool {

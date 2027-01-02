@@ -489,6 +489,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server rejected the account credentials.", "Il server ha rifiutato le credenziali dell'account."),
     ("The server reported an internal error (HTTP {status})", "Il server ha segnalato un errore interno (HTTP {status})"),
     ("The server returned HTTP {status}.", "Il server ha restituito HTTP {status}."),
+    ("The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again.", "Il certificato del server non è valido o non è attendibile. Se è autofirmato, aggiungilo ai certificati attendibili di questo computer e riprova."),
     ("The system did not apply this change", "Il sistema non ha applicato questa modifica"),
     ("The update notice now remains above the main window when the application is opened from its launcher.", "L'avviso di aggiornamento ora resta sopra la finestra principale quandol'applicazione viene aperta dal suo lanciatore."),
     ("The update window now shows a short summary and an expandable full changelog.", "La finestra di aggiornamento ora mostra un breve riepilogo e un changelogcompleto espandibile."),

@@ -525,6 +525,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server rejected the account credentials.", "Server odmítl přihlašovací údaje účtu."),
     ("The server reported an internal error (HTTP {status})", "Server ohlásil vnitřní chybu (HTTP {status})"),
     ("The server returned HTTP {status}.", "Server vrátil HTTP {status}."),
+    ("The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again.", "Certifikát serveru není platný nebo není důvěryhodný. Pokud je podepsaný sám sebou, přidejte jej mezi důvěryhodné certifikáty tohoto počítače a zkuste to znovu."),
     ("The setup wizard lets you finish the login without choosing any folder, and folders can be added or removed later from Settings.", "Průvodce nastavením umožňuje dokončit přihlášení bez výběru složky a složky lze později přidat nebo odebrat v Nastavení."),
     ("The system did not apply this change", "Systém tuto změnu neprovedl"),
     ("The tray shows an aggregated state and per-account actions for syncing, opening, and pausing.", "Systémová lišta zobrazuje souhrnný stav a akce pro jednotlivé účty: synchronizaci, otevření a pozastavení."),

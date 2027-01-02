@@ -57,7 +57,7 @@ use libadwaita::prelude::*;
 
 use crate::core::sync_safety::local_folder_is_empty;
 use crate::nextcloud::api::{
-    default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace,
+    default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace, CERTIFICATE_MESSAGE,
 };
 use crate::nextcloud::credentials::{CredentialError, CredentialsStore};
 use crate::nextcloud::login_flow::{
@@ -786,10 +786,20 @@ fn manual_login(ctx: &SetupContext) {
             }
             Err(error) => {
                 ctx.widgets.manual_button.set_sensitive(true);
-                ctx.widgets.auth_error.set_text(&error.to_string());
+                ctx.widgets.auth_error.set_text(&sign_in_error_text(&error));
             }
         }
     });
+}
+
+/// Why a password sign-in failed.
+fn sign_in_error_text(error: &ApiError) -> String {
+    match error {
+        ApiError::AuthRejected => t("The server rejected the account credentials.").to_string(),
+        ApiError::Transport => t("Network error.").to_string(),
+        ApiError::Certificate => t(CERTIFICATE_MESSAGE).to_string(),
+        _ => error.to_string(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2972,6 +2982,87 @@ mod tests {
                     .starts_with("DELETE /ocs/v2.php/core/apppassword"));
                 assert!(ctx.state.borrow().username.is_empty());
             });
+        });
+    }
+
+    // ---- issue #404 ----------------------------------------------------------
+
+    /// A wizard on its folders page, signed in to `server` as `alice`, with a
+    /// window that can show its dialogs.
+    fn wizard_with_folders(
+        provider: Provider,
+        server: &str,
+        folders: &[(&std::path::Path, &str)],
+    ) -> (libadwaita::Window, SetupWindow, tempfile::TempDir) {
+        libadwaita::init().unwrap();
+        set_locale(Locale::English);
+        seed_cache_for_tests(&account_id(server, "alice"), "secret");
+        let parent = libadwaita::Window::new();
+        let dir = tempdir().unwrap();
+        let window = SetupWindow::new(
+            parent.upcast_ref::<gtk4::Widget>(),
+            ConfigStore::with_path(dir.path().join("settings.json")),
+            SetupCallbacks::default(),
+            None,
+        );
+        parent.set_content(Some(window.widget()));
+        let mut state = window.context.state.borrow_mut();
+        state.provider = provider;
+        state.server = server.to_string();
+        state.username = "alice".to_string();
+        state.authentication_type = "manual".to_string();
+        state.folders = folders
+            .iter()
+            .map(|(local, remote)| WizardFolder {
+                local_root: local.to_string_lossy().into_owned(),
+                remote_path: remote.to_string(),
+                space_id: (provider == Provider::OpenCloud).then(|| "one".to_string()),
+            })
+            .collect();
+        drop(state);
+        window.context.stack.set_visible_child_name("folders");
+        (parent, window, dir)
+    }
+
+    /// Sign in to `server` with a password or the browser, and return the
+    /// error the page ends up with.
+    fn sign_in_error(server: &str, browser: bool) -> String {
+        let (parent, window, _dir) = wizard_with_folders(Provider::Nextcloud, server, &[]);
+        let ctx = &window.context;
+        ctx.widgets.username_entry.set_text("alice");
+        ctx.widgets.password_entry.set_text("secret");
+        if browser {
+            browser_login(ctx);
+        } else {
+            manual_login(ctx);
+        }
+        let text = || ctx.widgets.auth_error.text().to_string();
+        crate::ui::test_helpers::pump_until(|| !text().is_empty() && text() != "Checking account…");
+        let error = text();
+        assert!(ctx.widgets.manual_button.is_sensitive());
+        parent.destroy();
+        error
+    }
+
+    #[test]
+    fn a_rejected_certificate_has_its_own_sign_in_error() {
+        use crate::ui::test_helpers::{http_server, self_signed_server};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let untrusted = self_signed_server();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let closed = format!("https://{}", listener.local_addr().unwrap());
+            drop(listener);
+            for browser in [false, true] {
+                let error = sign_in_error(&untrusted, browser);
+                assert!(error.contains("certificate is not valid"), "{error}");
+                assert_eq!(sign_in_error(&closed, browser), "Network error.");
+            }
+            let (server, _requests) = http_server(|_| (401, String::new()));
+            assert_eq!(
+                sign_in_error(&server, false),
+                "The server rejected the account credentials."
+            );
+            reset_locale();
         });
     }
 }

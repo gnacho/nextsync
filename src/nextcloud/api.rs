@@ -94,6 +94,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// WebDAV namespace URI (the `{DAV:}` of the Python `xml.etree`).
 const DAV_NS: &str = "DAV:";
 
+/// What the user reads when the server certificate is refused (issue #404).
+pub(crate) const CERTIFICATE_MESSAGE: &str = "The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again.";
+
 /// Error returned by the Nextcloud API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiError {
@@ -105,6 +108,8 @@ pub enum ApiError {
     InvalidResponse,
     /// Transport-level failure (connection, DNS, TLS, timeout).
     Transport,
+    /// The TLS certificate of the server did not pass validation.
+    Certificate,
     /// A listing over [`MAX_LISTING_BYTES`].
     TooLarge,
 }
@@ -116,6 +121,7 @@ impl fmt::Display for ApiError {
             Self::Http { status } => write!(f, "Nextcloud returned HTTP {status}."),
             Self::InvalidResponse => f.write_str("Invalid Nextcloud response."),
             Self::Transport => f.write_str("Network error."),
+            Self::Certificate => f.write_str(CERTIFICATE_MESSAGE),
             Self::TooLarge => write!(
                 f,
                 "The server listing is larger than {} MiB.",
@@ -1614,6 +1620,20 @@ impl UreqHttpClient {
     }
 }
 
+/// A request that got no answer. A refused certificate is told apart because
+/// the server is reachable and trying again cannot help (issue #404).
+fn send_error(error: &ureq::Error) -> ApiError {
+    let tls = match error {
+        ureq::Error::Rustls(error) => Some(error),
+        ureq::Error::Io(error) => error.get_ref().and_then(|inner| inner.downcast_ref()),
+        _ => None,
+    };
+    match tls {
+        Some(rustls::Error::InvalidCertificate(_)) => ApiError::Certificate,
+        _ => ApiError::Transport,
+    }
+}
+
 impl HttpClient for UreqHttpClient {
     fn request(
         &self,
@@ -1641,7 +1661,7 @@ impl HttpClient for UreqHttpClient {
                 self.agent.run(request)
             }
         }
-        .map_err(|_| ApiError::Transport)?;
+        .map_err(|error| send_error(&error))?;
         let status = response.status().as_u16();
         let body = if listing {
             read_listing(response.body_mut())

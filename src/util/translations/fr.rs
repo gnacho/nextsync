@@ -525,6 +525,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server rejected the account credentials.", "Le serveur a refusé les identifiants du compte."),
     ("The server reported an internal error (HTTP {status})", "Le serveur a signalé une erreur interne (HTTP {status})"),
     ("The server returned HTTP {status}.", "Le serveur a renvoyé HTTP {status}."),
+    ("The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again.", "Le certificat du serveur n'est pas valide ou n'est pas approuvé. S'il est auto-signé, ajoutez-le aux certificats de confiance de cet ordinateur et réessayez."),
     ("The setup wizard lets you finish the login without choosing any folder, and folders can be added or removed later from Settings.", "L'assistant de configuration permet de terminer la connexion sans choisir de dossier, et les dossiers peuvent être ajoutés ou supprimés ultérieurement dans les Paramètres."),
     ("The system did not apply this change", "Le système n’a pas appliqué cette modification"),
     ("The tray shows an aggregated state and per-account actions for syncing, opening, and pausing.", "La zone de notification affiche un état agrégé et des actions par compte pour synchroniser, ouvrir et mettre en pause."),

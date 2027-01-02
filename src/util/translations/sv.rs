@@ -489,6 +489,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server rejected the account credentials.", "Servern avvisade kontots inloggningsuppgifter."),
     ("The server reported an internal error (HTTP {status})", "Servern rapporterade ett internt fel (HTTP {status})"),
     ("The server returned HTTP {status}.", "Servern svarade med HTTP {status}."),
+    ("The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again.", "Serverns certifikat är ogiltigt eller inte betrott. Om det är självsignerat lägger du till det bland datorns betrodda certifikat och försöker igen."),
     ("The system did not apply this change", "Systemet verkställde inte ändringen"),
     ("The update notice now remains above the main window when the application is opened from its launcher.", "Uppdateringsmeddelandet ligger nu kvar ovanför huvudfönstret när programmet öppnas från sin startare."),
     ("The update window now shows a short summary and an expandable full changelog.", "Uppdateringsfönstret visar nu en kort sammanfattning och en utökbar komplett ändringslogg."),

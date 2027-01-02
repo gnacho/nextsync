@@ -3169,3 +3169,7 @@ msgstr "Der Server hat einen internen Fehler gemeldet (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "Der Server ist derzeit nicht verfügbar (HTTP {status})"
+
+#: src/nextcloud/api.rs
+msgid "The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again."
+msgstr "Das Zertifikat des Servers ist ungültig oder nicht vertrauenswürdig. Wenn es selbstsigniert ist, fügen Sie es den vertrauenswürdigen Zertifikaten dieses Computers hinzu und versuchen Sie es erneut."

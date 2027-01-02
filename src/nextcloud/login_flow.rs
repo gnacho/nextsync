@@ -34,7 +34,7 @@
 use std::error::Error;
 use std::fmt;
 
-use crate::nextcloud::api::{ApiError, HttpClient, UreqHttpClient};
+use crate::nextcloud::api::{ApiError, HttpClient, UreqHttpClient, CERTIFICATE_MESSAGE};
 use crate::util::i18n::t;
 
 /// Path of the Login Flow v2 initiation endpoint, relative to the server URL.
@@ -89,6 +89,8 @@ pub enum PollOutcome {
 pub enum LoginFlowError {
     /// Transport-level failure (connection, DNS, TLS, timeout).
     Transport,
+    /// The TLS certificate of the server did not pass validation.
+    Certificate,
     /// The initiation endpoint answered a non-2xx status.
     InitHttp { status: u16 },
     /// The initiation payload was not the expected JSON.
@@ -104,6 +106,7 @@ impl LoginFlowError {
     pub fn message(&self) -> String {
         match self {
             Self::Transport => t("Network error.").to_string(),
+            Self::Certificate => t(CERTIFICATE_MESSAGE).to_string(),
             Self::InitHttp { status } => {
                 t("Login Flow returned HTTP {status}.").replacen("{status}", &status.to_string(), 1)
             }
@@ -211,6 +214,7 @@ fn user_agent() -> String {
 fn map_init_error(error: ApiError) -> LoginFlowError {
     match error {
         ApiError::InvalidResponse => LoginFlowError::InitInvalidResponse,
+        ApiError::Certificate => LoginFlowError::Certificate,
         _ => LoginFlowError::Transport,
     }
 }
