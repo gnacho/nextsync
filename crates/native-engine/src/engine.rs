@@ -1138,8 +1138,9 @@ impl Engine {
                         | Action::MoveRemote { .. }
                 )
             });
-            // The last folder that went away, with everything below it.
-            let mut gone: Option<String> = None;
+            // Folders that went away, with everything below them. All are kept:
+            // `docs-old` sorts between `docs` and what `docs` holds.
+            let mut gone: HashSet<&str> = HashSet::new();
             // Folders found to hold something that stays.
             let mut staying: HashSet<String> = HashSet::new();
             for action in remote_deletions {
@@ -1159,7 +1160,9 @@ impl Engine {
                 if keeps_something {
                     continue;
                 }
-                let went_with_its_folder = gone.as_deref().is_some_and(|dir| rel.starts_with(dir));
+                let went_with_its_folder = rel
+                    .match_indices('/')
+                    .any(|(end, _)| gone.contains(&rel[..end]));
                 let is_dir = rem.get(rel).is_some_and(|r| r.is_dir);
                 let result = if cancel.is_cancelled() {
                     Err(Error::Cancelled)
@@ -1195,7 +1198,7 @@ impl Engine {
                         summary.deleted_remote += 1;
                         let _ = db.clear_failure(rel);
                         if !went_with_its_folder && is_dir {
-                            gone = Some(below);
+                            gone.insert(rel);
                         }
                     }
                     Ok(Some(Kept { why, signature })) => {
@@ -2415,6 +2418,7 @@ impl SyncSummary {
         match kind {
             "download" => self.downloaded += 1,
             "upload" => self.uploaded += 1,
+            "delete" if matches!(action, Action::DeleteRemote { .. }) => self.deleted_remote += 1,
             "delete" => self.deleted_local += 1,
             "conflict" => self.conflicts += 1,
             _ => {}
