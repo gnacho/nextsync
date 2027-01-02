@@ -2900,6 +2900,10 @@ msgid "not synchronized, the name cannot be used on this system"
 msgstr "项未同步，此系统无法使用该名称"
 
 #: src/nextcloud/native_runner.rs
+msgid "Not synchronized until the disk that was mounted or removed there is back as it was:"
+msgstr "在此处挂载或移除的磁盘恢复原状之前不会同步："
+
+#: src/nextcloud/native_runner.rs
 msgid "Some deletions are not applied while these names exist:"
 msgstr "只要这些名称存在，部分删除就不会应用："
 

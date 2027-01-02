@@ -15,6 +15,7 @@ pub mod http;
 mod idle;
 mod leftovers;
 pub mod local;
+pub mod mounts;
 pub mod reconcile;
 mod rename;
 pub mod scope;

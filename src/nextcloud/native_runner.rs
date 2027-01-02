@@ -15,7 +15,7 @@ use crate::storage::config::{
 };
 use crate::util::i18n::t;
 use native_engine::{CancelToken, Engine, EngineConfig, ExitState, Progress, ProgressSink};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -91,6 +91,8 @@ pub struct NativeEngineRunner {
     config_store: Option<ConfigStore>,
     cancel: CancelToken,
     another_sync_needed: Rc<Cell<bool>>,
+    /// Where a disk was mounted or removed, as the last complete run found it.
+    left_alone: Rc<RefCell<Vec<String>>>,
     delete_approval: DeleteApproval,
     engine_writes: EngineWrites,
 }
@@ -112,6 +114,7 @@ impl NativeEngineRunner {
             config_store: ConfigStore::new().ok(),
             cancel: CancelToken::new(),
             another_sync_needed: Rc::default(),
+            left_alone: Rc::default(),
             delete_approval: DeleteApproval::None,
             engine_writes: EngineWrites::default(),
         }
@@ -258,6 +261,7 @@ impl SyncRunner for NativeEngineRunner {
         let account_id = self.account.id.clone();
         let another_sync_needed = Rc::clone(&self.another_sync_needed);
         another_sync_needed.set(false);
+        let left_alone = Rc::clone(&self.left_alone);
         glib::spawn_future_local(async move {
             // Issue #494: off this thread, which draws the window.
             let answer = lookup_off_thread(&source, &account, limit).await;
@@ -326,9 +330,10 @@ impl SyncRunner for NativeEngineRunner {
                         .journal_rebuilt
                         .as_ref()
                         .map(|note| format!("({note})"));
+                    let before = left_alone.replace(summary.mounts_changed.clone());
                     let notes: Vec<String> = journal
                         .into_iter()
-                        .chain(not_synced_note(&summary))
+                        .chain(not_synced_note(&summary, &before))
                         .collect();
                     (outcome, (!notes.is_empty()).then(|| notes.join(" ")))
                 }
@@ -381,6 +386,10 @@ impl SyncRunner for NativeEngineRunner {
         self.another_sync_needed.take()
     }
 
+    fn folders_left_alone(&self) -> Vec<String> {
+        self.left_alone.borrow().clone()
+    }
+
     fn cancel(&mut self) {
         self.cancel.cancel();
     }
@@ -395,10 +404,20 @@ fn listed(items: &[String], shown: usize) -> String {
     text
 }
 
+/// What to say about folders where a disk was mounted or removed (#506).
+pub(crate) fn left_alone_message(folders: &[String]) -> String {
+    format!(
+        "{} {}",
+        t("Not synchronized until the disk that was mounted or removed there is back as it was:"),
+        listed(folders, 10)
+    )
+}
+
 /// The activity-log text naming the folders that could not be listed, what
-/// could not be synchronized on either side because of its name, and how much
-/// the server has no room for (#388, #389, #451, #391).
-fn not_synced_note(summary: &native_engine::SyncSummary) -> Option<String> {
+/// could not be synchronized on either side because of its name, where a disk
+/// was mounted or removed, and how much the server has no room for (#388, #389,
+/// #451, #506, #391). The folders in `told` were named since the app started.
+fn not_synced_note(summary: &native_engine::SyncSummary, told: &[String]) -> Option<String> {
     let mut notes = Vec::new();
     if !summary.unlisted.is_empty() {
         let folders: Vec<String> = summary
@@ -427,6 +446,11 @@ fn not_synced_note(summary: &native_engine::SyncSummary) -> Option<String> {
             t("not synchronized, rename them without backslashes or unreadable characters"),
             listed(&summary.not_synced_local, 10)
         ));
+    }
+    let mut left_alone = summary.mounts_changed.clone();
+    left_alone.retain(|folder| !told.contains(folder));
+    if !left_alone.is_empty() {
+        notes.push(format!("({})", left_alone_message(&left_alone)));
     }
     if !summary.leftovers.is_empty() {
         notes.push(format!(
@@ -538,10 +562,10 @@ mod tests {
     fn names_that_cannot_be_used_are_named_in_the_log() {
         crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
         let mut summary = native_engine::SyncSummary::default();
-        assert_eq!(not_synced_note(&summary), None);
+        assert_eq!(not_synced_note(&summary, &[]), None);
         summary.not_synced = (0..12).map(|i| format!("a\\{i}")).collect();
         summary.deletions_held_by = vec!["docs/a\\b".into()];
-        let note = not_synced_note(&summary).unwrap();
+        let note = not_synced_note(&summary, &[]).unwrap();
         assert!(note.starts_with("(12 not synchronized"), "{note}");
         assert!(note.contains("a\\9, \u{2026}"), "{note}");
         assert!(
@@ -558,10 +582,62 @@ mod tests {
             over_quota: 3,
             ..Default::default()
         };
-        let note = not_synced_note(&summary).unwrap();
+        let note = not_synced_note(&summary, &[]).unwrap();
         assert!(note.contains("(1 not synchronized, rename"), "{note}");
         assert!(note.contains(": a\\xF1o.txt)"), "{note}");
         assert!(note.contains("(3 not uploaded, the storage"), "{note}");
+    }
+
+    /// Once each time the app starts, and the folder below which nothing was
+    /// deleted is named for as long as it lasts.
+    #[test]
+    fn a_folder_whose_disk_is_gone_reaches_the_log_with_each_start() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let server = super::webdav::Server::start();
+        server.mkdir("Docs");
+        server.mkdir("Docs/old disk");
+        server.write("Docs/old disk/a.txt", "a");
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("old disk/a.txt");
+        activity_line_of_a_run(&server.url, root.path());
+        assert!(file.exists());
+        let db = native_engine::StateDb::open(&root.path().join(".nextsync/state.db")).unwrap();
+        db.set_meta("mounts", r#"{"folders":["old disk"]}"#)
+            .unwrap();
+        drop(db);
+        std::fs::remove_file(&file).unwrap();
+
+        let context = glib::MainContext::new();
+        let started = || {
+            let provider = crate::nextcloud::provider::Provider::Nextcloud;
+            let mut account = account(provider, &server.url);
+            account.custom_proxy = None;
+            let folder = folder(root.path().to_str().unwrap());
+            let (tx, _rx) = async_channel::bounded(4);
+            let mut runner = NativeEngineRunner::new(account, folder, NetworkConfig::default(), tx)
+                .with_credentials(Arc::new(Password));
+            runner.config_store = None;
+            runner
+        };
+        let told = |runner: &mut NativeEngineRunner| {
+            let note = run_on(&context, runner).error.unwrap_or_default();
+            note.contains("is back as it was: old disk)")
+        };
+        context
+            .with_thread_default(|| {
+                let mut runner = started();
+                assert!(told(&mut runner));
+                assert!(!told(&mut runner));
+                assert_eq!(runner.folders_left_alone(), ["old disk"]);
+                let mut runner = started();
+                assert!(told(&mut runner), "after a restart");
+                assert!(server.exists("Docs/old disk/a.txt"));
+
+                std::fs::write(&file, "a").unwrap();
+                assert!(!told(&mut runner));
+                assert!(runner.folders_left_alone().is_empty());
+            })
+            .unwrap();
     }
 
     fn account(provider: crate::nextcloud::provider::Provider, url: &str) -> AccountConfig {
@@ -1399,19 +1475,23 @@ mod tests {
                 .with_credentials(Arc::new(Password));
                 runner.config_store = None;
                 runner.set_delete_approval(approval);
-                let done = Rc::new(std::cell::RefCell::new(None));
-                let slot = Rc::clone(&done);
-                runner.start(
-                    &[],
-                    Box::new(move |result| *slot.borrow_mut() = Some(result)),
-                );
-                while done.borrow().is_none() {
-                    context.iteration(true);
-                }
-                let result = done.borrow_mut().take().unwrap();
-                result
+                run_on(&context, &mut runner)
             })
             .unwrap()
+    }
+
+    fn run_on(context: &glib::MainContext, runner: &mut NativeEngineRunner) -> SyncResult {
+        let done = Rc::new(RefCell::new(None));
+        let slot = Rc::clone(&done);
+        runner.start(
+            &[],
+            Box::new(move |result| *slot.borrow_mut() = Some(result)),
+        );
+        while done.borrow().is_none() {
+            context.iteration(true);
+        }
+        let result = done.borrow_mut().take().unwrap();
+        result
     }
 
     /// Issue #507: the count includes the server deletions the run only asked

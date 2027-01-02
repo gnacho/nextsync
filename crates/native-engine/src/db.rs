@@ -1,5 +1,6 @@
 //! Persistent sync journal.
 
+use crate::mounts::Mounts;
 use crate::unsynced_local::{Memory, MEMORY};
 use crate::{Error, Result};
 use rusqlite::{params, Connection, ErrorCode, OpenFlags, Row};
@@ -579,6 +580,13 @@ pub fn peek_held_by_local_name(path: &Path) -> Result<Memory> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.pragma_update(None, "query_only", "ON")?;
     StateDb { conn }.held_by_local_name()
+}
+
+/// What the journal knows about mount points, read as in [`peek`].
+pub fn peek_mounts(path: &Path) -> Result<Option<Mounts>> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    Mounts::stored(&StateDb { conn })
 }
 
 /// The user of the server whose files the journal at `path` describes, `None`
