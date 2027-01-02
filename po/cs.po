@@ -2893,3 +2893,19 @@ msgstr "Server ohlásil vnitřní chybu (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "Server teď není k dispozici (HTTP {status})"
+
+#: src/nextcloud/api.rs
+msgid "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so."
+msgstr "Certifikát serveru není platný nebo není důvěryhodný. Tento počítač musí důvěřovat autoritě, která jej podepsala, a certifikát musí být v době platnosti a odpovídat adrese serveru. I tak může být certifikát podepsaný sám sebou odmítnut."
+
+#: src/ui/setup.rs
+msgid "The remote folder could not be checked."
+msgstr "Vzdálenou složku se nepodařilo zkontrolovat."
+
+#: src/ui/safety_review.rs
+msgid "The remote folder could not be checked. If it contains files, they will be merged with the local ones."
+msgstr "Vzdálenou složku se nepodařilo zkontrolovat. Pokud obsahuje soubory, budou sloučeny s místními."
+
+#: src/ui/setup.rs
+msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
+msgstr "Připojit {account} a začít nyní synchronizovat {count} složek ({folders})?"
