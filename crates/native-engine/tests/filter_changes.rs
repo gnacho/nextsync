@@ -10,7 +10,7 @@ use native_engine::{
 };
 use std::collections::BTreeSet;
 use std::path::Path;
-use support::Server;
+use support::{Server, MODIFIED_EPOCH};
 
 /// Filters of a run: whether hidden files travel, and the patterns.
 type Filters = (bool, &'static [&'static str]);
@@ -54,6 +54,14 @@ fn age(root: &Path, rel: &str, seconds: u64) {
         .unwrap();
     let then = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
     file.set_modified(then).unwrap();
+}
+
+/// A local file with the date the server gives to all of its own.
+fn write_same_date(root: &Path, rel: &str, content: &str) {
+    write_local(root, rel, content);
+    let file = std::fs::File::options().write(true).open(root.join(rel));
+    let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(MODIFIED_EPOCH as u64);
+    file.unwrap().set_modified(date).unwrap();
 }
 
 fn journal(root: &Path) -> StateDb {
@@ -533,10 +541,8 @@ fn no_sequence_of_filters_ever_deletes_anything() {
 
             let file = FILES[pick(9)];
             let out = native_engine::local::ignored(file, false, &cfg);
-            // Of a different size each: the same size and time is the same
-            // file when both sides meet.
             let text = format!("version {step} of {seed}{}", ".".repeat(20 * (step + 1)));
-            match pick(4) {
+            match pick(6) {
                 0 if out => {
                     let _ = std::fs::remove_file(root.join(file));
                     steps.push(format!("rm {file}"));
@@ -548,6 +554,18 @@ fn no_sequence_of_filters_ever_deletes_anything() {
                 2 => {
                     server.write(file, &text);
                     steps.push(format!("edit {file} there"));
+                }
+                // The same size and date on both sides.
+                3 | 4 if out => {
+                    let equal = pick(3) == 0;
+                    let other = if equal {
+                        text.clone()
+                    } else {
+                        text.replace('v', "V")
+                    };
+                    write_same_date(root, file, &text);
+                    server.write(file, &other);
+                    steps.push(format!("edit {file} on both sides, equal {equal}"));
                 }
                 _ => {}
             }
@@ -649,4 +667,98 @@ fn the_conflict_policy_is_back_after_the_change() {
     cfg.conflict_policy = ConflictPolicy::KeepNewest;
     assert_eq!(run(cfg).conflicts, 0);
     assert_eq!(server.read("new").as_deref(), Some("newer, from here"));
+}
+
+/// Equal size and date say nothing about the content. Taken for equal, the
+/// next edit here would replace the version of the server without a copy.
+#[test]
+fn different_files_of_equal_size_and_date_are_both_kept() {
+    let hidden: (Filters, Filters, &str) = (PLAIN, HIDDEN, "docs/.vars");
+    let pattern: (Filters, Filters, &str) = ((false, &["*.cfg"]), PLAIN, "docs/a.cfg");
+    for (before, after, rel) in [hidden, pattern] {
+        for policy in [ConflictPolicy::KeepBoth, ConflictPolicy::KeepNewest] {
+            let what = format!("{rel} {policy:?}");
+            let (server, root) = synced(&["a", "docs/b"], before);
+            let root = root.path();
+            server.write(rel, "made=server");
+            write_same_date(root, rel, "made=laptop");
+            sync(&server, root, before);
+
+            let run = || {
+                let mut cfg = config(&server, root, after);
+                cfg.conflict_policy = policy;
+                run(cfg)
+            };
+            let s = run();
+            assert_eq!((s.conflicts, s.errors), (1, 0), "{what}");
+            assert_eq!(read(root, rel).as_deref(), Some("made=server"), "{what}");
+            assert_eq!(server.read(rel).as_deref(), Some("made=server"), "{what}");
+            let copies = copies(root);
+            assert_eq!(copies.len(), 1, "{what}: {copies:?}");
+
+            write_local(root, rel, "edited afterwards");
+            run();
+            run();
+            assert_eq!(server.read(rel).as_deref(), Some("edited afterwards"));
+            let copy = server.read(&copies[0]);
+            assert_eq!(copy.as_deref(), Some("made=laptop"), "{what}");
+        }
+    }
+}
+
+/// Only what differs gets a copy. To find out, each of them is downloaded once.
+#[test]
+fn equal_files_get_no_copy_when_they_come_into_scope() {
+    for same_date in [false, true] {
+        let what = format!("same date {same_date}");
+        let (server, root) = synced(&["a", "docs/b"], PLAIN);
+        let root = root.path();
+        let write_here = if same_date {
+            write_same_date
+        } else {
+            write_local
+        };
+        for n in 0..50 {
+            server.write(&format!("docs/.same{n}"), "equal content");
+            write_here(root, &format!("docs/.same{n}"), "equal content");
+        }
+        server.write("docs/.other", "made=server");
+        write_here(root, "docs/.other", "made=laptop");
+        server.take_log();
+
+        let s = sync(&server, root, HIDDEN);
+        let log = server.take_log();
+        let downloads = log.iter().filter(|l| l.starts_with("GET")).count();
+        assert_eq!((s.conflicts, s.errors, s.uploaded), (1, 0, 0), "{what}");
+        assert_eq!(downloads, 51, "{what}");
+        let copies = copies(root);
+        assert_eq!(copies.len(), 1, "{what}: {copies:?}");
+        assert_eq!(read(root, &copies[0]).as_deref(), Some("made=laptop"));
+
+        sync(&server, root, HIDDEN);
+        let s = sync(&server, root, HIDDEN);
+        assert_eq!((s.conflicts, s.uploaded, s.downloaded), (0, 0, 0), "{what}");
+        assert_eq!(server.take_log().last().unwrap(), "PROPFIND ");
+    }
+}
+
+/// A file that could not be compared stays where it was, without a copy, and
+/// is compared by the next run.
+#[test]
+fn a_failed_comparison_leaves_the_file_in_place() {
+    for local in ["synced", "Synced"] {
+        let (server, root) = synced(&["a", "docs/.h"], PLAIN);
+        let root = root.path();
+        write_same_date(root, "docs/.h", local);
+        server.fail("GET", "docs/.h", 500, 1);
+        assert_eq!(sync(&server, root, HIDDEN).errors, 1);
+        assert_eq!(read(root, "docs/.h").as_deref(), Some(local));
+        assert_eq!(copies(root), [""; 0]);
+
+        let s = sync(&server, root, HIDDEN);
+        let differ = (local != "synced") as usize;
+        assert_eq!((s.errors, s.conflicts as usize), (0, differ));
+        assert_eq!(copies(root).len(), differ);
+        assert_eq!(server.read("docs/.h").as_deref(), Some("synced"));
+    }
 }

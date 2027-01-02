@@ -589,8 +589,9 @@ const TOLD_UNSYNCED: &str = "unsynced_local";
 /// none, and it is never stored.
 const UNKNOWN_ETAG: &str = "(unknown)";
 
-/// Files on both sides that the journal does not know, as conflicts instead of
-/// the newest winning.
+/// Files on both sides that the journal does not know, as conflicts. Nothing
+/// that is known about them here tells that they are equal, not even the same
+/// size and date, so the conflict compares them once it has both.
 fn keep_both_strangers(
     plan: Vec<Action>,
     loc: &BTreeMap<&str, &LocalEntry>,
@@ -599,9 +600,9 @@ fn keep_both_strangers(
 ) -> Vec<Action> {
     plan.into_iter()
         .map(|action| match &action {
-            Action::Upload { rel } | Action::Download { rel, .. }
-                if loc.contains_key(rel.as_str())
-                    && rem.contains_key(rel.as_str())
+            Action::Upload { rel } | Action::Download { rel, .. } | Action::RecordOnly { rel }
+                if loc.get(rel.as_str()).is_some_and(|l| !l.is_dir)
+                    && rem.get(rel.as_str()).is_some_and(|r| !r.is_dir)
                     && !journal.contains_key(rel.as_str()) =>
             {
                 Action::Conflict { rel: rel.clone() }
@@ -1818,6 +1819,7 @@ impl Engine {
                     *conflicts += 1;
                     return Ok(());
                 }
+                let meeting = db.get_meta(FILTERS_CHANGED)?.is_some();
                 let meta = crate::transfer::download(
                     http,
                     &url,
@@ -1836,17 +1838,24 @@ impl Engine {
                     // appeared there since.
                     None,
                     set_aside.as_deref(),
-                )?;
+                )
+                .inspect_err(|_| {
+                    // Most files that meet after a change of filters are
+                    // equal, so one that could not be compared goes back and
+                    // the next run tries again.
+                    if let (Some(copy), true) = (&set_aside, meeting) {
+                        if let Err(e) = crate::rename::rename_noreplace(copy, &dest) {
+                            log::warn!("{rel} stays as {}: {e}", copy.display());
+                        }
+                    }
+                })?;
                 if let Some(entry) = rem.get(rel.as_str()) {
                     self.record_download(db, entry, &meta)?;
                 }
                 // Without its row, a file whose dates differ looks like a
                 // conflict even if both sides are equal (#467).
                 match set_aside {
-                    Some(copy)
-                        if (db.recovering()? || db.get_meta(FILTERS_CHANGED)?.is_some())
-                            && same_content(&copy, &dest)? =>
-                    {
+                    Some(copy) if (meeting || db.recovering()?) && same_content(&copy, &dest)? => {
                         std::fs::remove_file(copy)?;
                     }
                     _ => *conflicts += 1,
