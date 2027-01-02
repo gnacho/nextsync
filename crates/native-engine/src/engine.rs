@@ -731,6 +731,18 @@ impl Engine {
     }
 
     pub fn run(&self, sink: &dyn ProgressSink, cancel: &CancelToken) -> Result<SyncSummary> {
+        let done = self.run_once(sink, cancel);
+        // The check on opening the journal missed the damage and would miss it
+        // again, so every run until the next full check would fail (#467).
+        if !self.cfg.dry_run && done.as_ref().is_err_and(Error::is_damaged_journal) {
+            if let Err(e) = StateDb::repair(&self.cfg.db_path()) {
+                eprintln!("{e}");
+            }
+        }
+        done
+    }
+
+    fn run_once(&self, sink: &dyn ProgressSink, cancel: &CancelToken) -> Result<SyncSummary> {
         let http = HttpClient::new(&HttpOptions {
             base_url: self.cfg.base_url.clone(),
             username: self.cfg.username.clone(),
@@ -1132,6 +1144,7 @@ impl Engine {
                 },
                 Err(Error::Auth(m)) => return Err(Error::Auth(m)),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(e) if e.is_damaged_journal() => return Err(e),
                 Err(e) => {
                     eprintln!("{} failed: {e}", action.rel());
                     summary.errors += 1;
@@ -1483,7 +1496,12 @@ impl Engine {
                             left_remote = true;
                         }
                     }
-                    Err(e @ (Error::Auth(_) | Error::Cancelled)) => return Err(e),
+                    Err(e)
+                        if matches!(e, Error::Auth(_) | Error::Cancelled)
+                            || e.is_damaged_journal() =>
+                    {
+                        return Err(e);
+                    }
                     Err(e) => {
                         eprintln!("{rel} failed: {e}");
                         summary.errors += 1;
@@ -1546,6 +1564,10 @@ impl Engine {
         summary.not_synced_local = news.names;
         summary.deletions_held_by.extend(news.holding);
         db.set_meta("last_sync", &crate::http::now_epoch().to_string())?;
+        // Without the mark only a warning is lost.
+        if let Err(e) = StateDb::mark_synced(&self.cfg.db_path(), &identity) {
+            eprintln!("the folder could not be marked as synchronized: {e}");
+        }
         let reconciled =
             complete && summary.errors == 0 && !summary.another_sync_needed && in_processing == 0;
         summary.journal_rebuilt = db.take_rebuilt(reconciled)?;

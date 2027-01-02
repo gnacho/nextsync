@@ -55,9 +55,9 @@ use std::rc::Rc;
 use glib::ControlFlow;
 use libadwaita::prelude::*;
 
-use crate::core::sync_safety::local_folder_is_empty;
+use crate::core::sync_safety::{combine_remote_checks, local_folder_is_empty, RemoteCheck};
 use crate::nextcloud::api::{
-    default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace,
+    default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace, CERTIFICATE_MESSAGE,
 };
 use crate::nextcloud::credentials::{CredentialError, CredentialsStore};
 use crate::nextcloud::login_flow::{
@@ -111,6 +111,21 @@ struct WizardState {
     /// Whether the user accepted a download over the size threshold
     /// (issue #36); recorded on the persisted folders.
     size_confirmed: bool,
+    /// The password this wizard stored, until its account exists.
+    stored_credential: Option<StoredCredential>,
+    /// Whether the user left the wizard (issue #404).
+    closed: bool,
+    /// Bumped on every sign-in, so that what the server says later about the
+    /// previous account is ignored.
+    sign_in: u64,
+}
+
+/// A password in the keyring that no account uses yet.
+#[derive(Debug)]
+struct StoredCredential {
+    account_id: String,
+    /// The app password, when the server issued it for this sign-in.
+    issued: Option<LoginFlowResult>,
 }
 
 /// What the polling timer should do at a given tick.
@@ -190,6 +205,7 @@ struct SetupWidgets {
     folder_list: gtk4::ListBox,
     space_label: gtk4::Label,
     folder_error: gtk4::Label,
+    finish_button: gtk4::Button,
 }
 
 impl SetupWidgets {
@@ -275,6 +291,8 @@ impl SetupWidgets {
         let space_label = dim_label("");
         space_label.set_visible(false);
         let folder_error = error_label("");
+        let finish_button = gtk4::Button::with_label(t("Finish Setup"));
+        finish_button.add_css_class("suggested-action");
 
         Self {
             provider_row,
@@ -295,6 +313,7 @@ impl SetupWidgets {
             folder_list,
             space_label,
             folder_error,
+            finish_button,
         }
     }
 }
@@ -316,9 +335,6 @@ struct SetupContext {
 /// main window (issue #97), instead of a separate window.
 pub struct SetupWindow {
     toolbar: libadwaita::ToolbarView,
-    /// Kept so tests can drive the wizard pages; production only reads
-    /// `toolbar` (the pages hold their own clones of the context).
-    #[cfg_attr(not(test), allow(dead_code))]
     context: SetupContext,
 }
 
@@ -373,6 +389,20 @@ impl SetupWindow {
     /// The wizard content, to embed in the main window's stack.
     pub fn widget(&self) -> &libadwaita::ToolbarView {
         &self.toolbar
+    }
+
+    /// The wizard is gone: stop waiting for the browser, and forget the
+    /// password of an account that was never created (issue #404).
+    pub fn close(&self) {
+        cancel_browser_flow(&self.context);
+        let stored = {
+            let mut state = self.context.state.borrow_mut();
+            state.closed = true;
+            state.stored_credential.take()
+        };
+        if let Some(stored) = stored {
+            discard_credential(&self.context, stored);
+        }
     }
 
     /// Present the wizard content (legacy helper kept for tests).
@@ -631,8 +661,7 @@ fn build_folders_page(ctx: &SetupContext) {
     // previous page, so the button finishes setup; with folders it opens the
     // first-sync review, without them it connects right away. The old
     // summary page in between only repeated what was just picked.
-    let review = gtk4::Button::with_label(t("Finish Setup"));
-    review.add_css_class("suggested-action");
+    let review = ctx.widgets.finish_button.clone();
     {
         let ctx = ctx.clone();
         review.connect_clicked(move |_| {
@@ -731,11 +760,15 @@ fn manual_login(ctx: &SetupContext) {
             Ok(result) => result,
             Err(_) => Err(ApiError::Transport),
         };
+        if ctx.state.borrow().closed {
+            return;
+        }
         match validation {
             Ok(_display_name) => {
                 ctx.state.borrow_mut().username = username.clone();
                 ctx.state.borrow_mut().authentication_type = "manual".to_string();
                 let account_id = account_id(&server, &username);
+                let id_for_store = account_id.clone();
                 // Issue #267: reject a duplicate (server, username) before
                 // touching the keyring, so a rejected add cannot overwrite
                 // the password of the account that already exists.
@@ -748,7 +781,7 @@ fn manual_login(ctx: &SetupContext) {
                 }
                 let password_for_store = password.clone();
                 let store = gio::spawn_blocking(move || {
-                    CredentialsStore::set(&account_id, &password_for_store)
+                    CredentialsStore::set(&id_for_store, &password_for_store)
                         .map_err(|error| format!("{error}"))
                 });
                 let ctx_for_store = ctx.clone();
@@ -759,8 +792,13 @@ fn manual_login(ctx: &SetupContext) {
                     };
                     match stored {
                         Ok(()) => {
-                            ctx_for_store.widgets.auth_error.set_text("");
-                            ctx_for_store.widgets.password_entry.set_text("");
+                            let stored = StoredCredential {
+                                account_id,
+                                issued: None,
+                            };
+                            if !credential_stored(&ctx_for_store, stored) {
+                                return;
+                            }
                             if ctx_for_store.state.borrow().provider == Provider::OpenCloud {
                                 start_space_discovery(
                                     &ctx_for_store,
@@ -769,7 +807,6 @@ fn manual_login(ctx: &SetupContext) {
                                     &password,
                                 );
                             }
-                            ctx_for_store.stack.set_visible_child_name("folders");
                         }
                         Err(message) => {
                             ctx_for_store.widgets.manual_button.set_sensitive(true);
@@ -786,10 +823,66 @@ fn manual_login(ctx: &SetupContext) {
             }
             Err(error) => {
                 ctx.widgets.manual_button.set_sensitive(true);
-                ctx.widgets.auth_error.set_text(&error.to_string());
+                ctx.widgets.auth_error.set_text(&sign_in_error_text(&error));
             }
         }
     });
+}
+
+/// Why a password sign-in failed.
+fn sign_in_error_text(error: &ApiError) -> String {
+    match error {
+        ApiError::AuthRejected => t("The server rejected the account credentials.").to_string(),
+        ApiError::Transport => t("Network error.").to_string(),
+        ApiError::Certificate => t(CERTIFICATE_MESSAGE).to_string(),
+        _ => error.to_string(),
+    }
+}
+
+/// The password is in the keyring: move on to the folders. Returns `false`
+/// when the user left in the meantime, and then the password goes too.
+fn credential_stored(ctx: &SetupContext, stored: StoredCredential) -> bool {
+    if ctx.state.borrow().closed {
+        discard_credential(ctx, stored);
+        return false;
+    }
+    let account_id = stored.account_id.clone();
+    let previous = {
+        let mut state = ctx.state.borrow_mut();
+        state.sign_in += 1;
+        state.stored_credential.replace(stored)
+    };
+    // Signed in again as somebody else: nobody wants the first one.
+    if let Some(previous) = previous.filter(|previous| previous.account_id != account_id) {
+        discard_credential(ctx, previous);
+    }
+    ctx.widgets.auth_error.set_text("");
+    ctx.widgets.password_entry.set_text("");
+    ctx.widgets.manual_button.set_sensitive(true);
+    ctx.widgets.finish_button.set_sensitive(true);
+    ctx.stack.set_visible_child_name("folders");
+    true
+}
+
+/// Forget a password this wizard stored, unless an account uses it or the
+/// configuration cannot tell.
+fn discard_credential(ctx: &SetupContext, stored: StoredCredential) {
+    let StoredCredential { account_id, issued } = stored;
+    let unused = ctx
+        .config_store
+        .load()
+        .is_ok_and(|config| config.accounts.iter().all(|item| item.id != account_id));
+    if !unused {
+        return;
+    }
+    gio::spawn_blocking(move || {
+        if let Err(error) = CredentialsStore::delete(&account_id) {
+            eprintln!("Setup: could not delete the unused password: {error}");
+        }
+    });
+    if let Some(issued) = issued {
+        revoke_unused_password(issued);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -949,9 +1042,10 @@ fn browser_flow_succeeded(ctx: &SetupContext, result: LoginFlowResult) {
         revoke_unused_password(result);
         return;
     }
-    let app_password = result.app_password;
+    let app_password = result.app_password.clone();
+    let id_for_store = account_id.clone();
     let store = gio::spawn_blocking(move || {
-        CredentialsStore::set(&account_id, &app_password).map_err(|error| error.to_string())
+        CredentialsStore::set(&id_for_store, &app_password).map_err(|error| error.to_string())
     });
 
     let ctx = ctx.clone();
@@ -961,9 +1055,8 @@ fn browser_flow_succeeded(ctx: &SetupContext, result: LoginFlowResult) {
             .unwrap_or_else(|_| Err("the keyring call panicked".to_string()));
         match stored {
             Ok(()) => {
-                ctx.widgets.auth_error.set_text("");
-                ctx.widgets.password_entry.set_text("");
-                ctx.stack.set_visible_child_name("folders");
+                let issued = Some(result);
+                credential_stored(&ctx, StoredCredential { account_id, issued });
             }
             Err(message) => {
                 ctx.widgets.auth_error.set_text(
@@ -999,8 +1092,12 @@ fn start_space_discovery(ctx: &SetupContext, server: &str, username: &str, passw
             .unwrap_or_default()
     });
     let ctx = ctx.clone();
+    let sign_in = ctx.state.borrow().sign_in;
     glib::spawn_future_local(async move {
         let spaces = discovery.await.unwrap_or_else(|_| Vec::new());
+        if ctx.state.borrow().sign_in != sign_in {
+            return;
+        }
         // The personal space is the sane default; a received share is only
         // used when the account has nothing else (issue #327).
         let default_index = default_opencloud_space_index(&spaces, None);
@@ -1279,110 +1376,102 @@ fn append_folder_row(ctx: &SetupContext, folder: &WizardFolder) {
     ctx.widgets.folder_list.append(&row);
 }
 
+/// Ask the server whether the remote side of `folder` has files, and how big
+/// it is (issue #36).
+fn check_remote(
+    api: &NextcloudApi,
+    provider: Provider,
+    server: &str,
+    username: &str,
+    password: &str,
+    folder: &WizardFolder,
+) -> RemoteCheck {
+    let path = folder.remote_path.as_str();
+    if provider == Provider::OpenCloud {
+        // The Nextcloud files/ tree does not exist there.
+        let space = folder.space_id.as_deref().map(str::trim)?;
+        if space.is_empty() {
+            return None;
+        }
+        let has_children = api
+            .probe_opencloud_space(server, username, password, space, path)
+            .ok()?;
+        let size = api.opencloud_space_size(server, username, password, space, path);
+        return Some((has_children, size.ok().flatten()));
+    }
+    let has_children = api.probe_remote(server, username, password, path).ok()?;
+    let size = api.remote_size(server, username, password, path);
+    Some((has_children, size.ok().flatten()))
+}
+
 /// Start synchronization: without folders it finishes immediately; otherwise
-/// it probes the first remote folder and asks for the first-sync confirmation.
+/// it checks every remote folder and asks for the first-sync confirmation.
 fn start_syncing(ctx: &SetupContext) {
     if ctx.state.borrow().folders.is_empty() {
         finish_setup(ctx);
         return;
     }
-    let (server, username) = {
+    let (server, username, provider, folders) = {
         let state = ctx.state.borrow();
-        (state.server.clone(), state.username.clone())
+        (
+            state.server.clone(),
+            state.username.clone(),
+            state.provider,
+            state.folders.clone(),
+        )
     };
+    ctx.widgets.finish_button.set_sensitive(false);
     let account_id = account_id(&server, &username);
-    let remote_path = ctx.state.borrow().folders[0].remote_path.clone();
-    let provider = ctx.state.borrow().provider;
-    let space_id = ctx.state.borrow().folders[0].space_id.clone();
     let server_for_probe = server.clone();
     let username_for_probe = username.clone();
-    // Issue #36: the same probe estimates the remote size (unknown sizes
-    // degrade to `None`, exactly like an unavailable probe).
-    let probe = gio::spawn_blocking(move || -> Result<Option<(bool, Option<u64>)>, ApiError> {
-        let password = match CredentialsStore::get_for_account(
-            &account_id,
-            &server_for_probe,
-            &username_for_probe,
-        ) {
-            Ok(Some(password)) => password,
-            _ => return Ok(None),
+    let folders_for_probe = folders.clone();
+    let probe = gio::spawn_blocking(move || -> Vec<RemoteCheck> {
+        let (server, username) = (server_for_probe, username_for_probe);
+        let Ok(Some(password)) = CredentialsStore::get_for_account(&account_id, &server, &username)
+        else {
+            return vec![None; folders_for_probe.len()];
         };
-        if provider == Provider::OpenCloud {
-            // OpenCloud folders mirror a whole space; the Nextcloud files/
-            // tree does not exist there.
-            let Some(space_id) = space_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-            else {
-                return Ok(None);
-            };
-            let api = NextcloudApi::new();
-            let has_children = api
-                .probe_opencloud_space(&server_for_probe, &username_for_probe, &password, space_id)
-                .map(|has_children| {
-                    (
-                        has_children,
-                        api.opencloud_space_size(
-                            &server_for_probe,
-                            &username_for_probe,
-                            &password,
-                            space_id,
-                        )
-                        .ok()
-                        .flatten(),
-                    )
-                });
-            return has_children.map(Some);
-        }
         let api = NextcloudApi::new();
-        api.probe_remote(
-            &server_for_probe,
-            &username_for_probe,
-            &password,
-            &remote_path,
-        )
-        .map(|has_children| {
-            (
-                has_children,
-                api.remote_size(
-                    &server_for_probe,
-                    &username_for_probe,
-                    &password,
-                    &remote_path,
-                )
-                .ok()
-                .flatten(),
-            )
-        })
-        .map(Some)
+        folders_for_probe
+            .iter()
+            .map(|folder| check_remote(&api, provider, &server, &username, &password, folder))
+            .collect()
     });
     let ctx = ctx.clone();
+    let sign_in = ctx.state.borrow().sign_in;
     glib::spawn_future_local(async move {
-        let probe_result = match probe.await {
-            Ok(result) => result,
-            Err(_) => Err(ApiError::Transport),
-        };
-        match probe_result {
-            Ok(Some((has_children, remote_size))) => {
-                let remote_empty = !has_children;
-                let local_empty = ctx
-                    .state
-                    .borrow()
-                    .folders
-                    .iter()
-                    .all(|folder| local_folder_is_empty(&folder.local_root));
-                present_first_sync_dialog(
-                    &ctx,
-                    &server,
-                    &username,
-                    local_empty,
-                    remote_empty,
-                    remote_size,
-                );
-            }
-            Ok(None) | Err(_) => finish_setup(&ctx),
+        let checks = probe.await.unwrap_or_else(|_| vec![None]);
+        // The button belongs to the new sign-in by now.
+        if ctx.state.borrow().sign_in != sign_in {
+            return;
         }
+        ctx.widgets.finish_button.set_sensitive(true);
+        // The user left, or went back a page, while the server answered.
+        if ctx.state.borrow().closed || ctx.stack.visible_child_name().as_deref() != Some("folders")
+        {
+            return;
+        }
+        // The page stays usable: what was checked may no longer be the list.
+        // An emptied one is not a request to finish without folders.
+        let current = ctx.state.borrow().folders.clone();
+        if current != folders {
+            if !current.is_empty() {
+                start_syncing(&ctx);
+            }
+            return;
+        }
+        let local_empty = folders
+            .iter()
+            .all(|folder| local_folder_is_empty(&folder.local_root));
+        let (remote_empty, remote_size) = combine_remote_checks(&checks);
+        present_first_sync_dialog(
+            &ctx,
+            &server,
+            &username,
+            local_empty,
+            remote_empty,
+            remote_size,
+        );
     });
 }
 
@@ -1391,7 +1480,7 @@ fn present_first_sync_dialog(
     server: &str,
     username: &str,
     local_empty: bool,
-    remote_empty: bool,
+    remote_empty: Option<bool>,
     remote_size: Option<u64>,
 ) {
     let account = format!("{username}@{server}");
@@ -1417,7 +1506,7 @@ fn present_first_sync_dialog(
     };
     let facts = crate::core::sync_safety::FirstSyncFacts {
         local_empty,
-        remote_empty: Some(remote_empty),
+        remote_empty,
         remote_size,
         journal_names,
     };
@@ -1427,9 +1516,10 @@ fn present_first_sync_dialog(
         .state
         .borrow()
         .folders
-        .first()
-        .map(|folder| folder.local_root.clone())
-        .unwrap_or_default();
+        .iter()
+        .map(|folder| folder.local_root.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
     let oversized = crate::core::sync_safety::first_sync_warnings(&facts, threshold_bytes)
         .contains(&crate::core::sync_safety::FirstSyncWarning::Oversized);
     let body = first_sync_body(&account, count, &folder_label, local_empty, remote_empty);
@@ -1514,6 +1604,7 @@ fn finish_setup(ctx: &SetupContext) {
     };
     match ctx.config_store.add_account(&account) {
         Ok(account_id) => {
+            ctx.state.borrow_mut().stored_credential = None;
             if let Err(error) = persist_config(&ctx.config_store, |config| {
                 config.network.trust_invalid_certificates = trust_invalid;
             }) {
@@ -1663,8 +1754,18 @@ fn first_sync_body(
     count: usize,
     folders: &str,
     local_empty: bool,
-    remote_empty: bool,
+    remote_empty: Option<bool>,
 ) -> String {
+    let Some(remote_empty) = remote_empty else {
+        let template = t("Connect {account} and start syncing {count} folder(s) ({folders}) now?");
+        let body = fill_first_sync_template(template, account, count, folders);
+        // With local files, the merge warning of the review says it.
+        return if local_empty {
+            format!("{body} {}", t("The remote folder could not be checked."))
+        } else {
+            body
+        };
+    };
     let template = if local_empty && remote_empty {
         t("Connect {account} and start syncing {count} folder(s) ({folders}) now? Both sides are empty; synchronization will keep them in sync as empty mirrors.")
     } else if local_empty {
@@ -2129,7 +2230,7 @@ mod tests {
             1,
             "NextCloud",
             true,
-            true,
+            Some(true),
         );
         assert_eq!(
             body,
@@ -2146,7 +2247,7 @@ mod tests {
             1,
             "NextCloud",
             true,
-            false,
+            Some(false),
         );
         assert_eq!(
             body,
@@ -2163,7 +2264,7 @@ mod tests {
             1,
             "NextCloud",
             false,
-            true,
+            Some(true),
         );
         assert_eq!(
             body,
@@ -2175,7 +2276,13 @@ mod tests {
     #[test]
     fn first_sync_body_both_populated_mentions_conflicts() {
         set_locale(Locale::English);
-        let body = first_sync_body("bob@https://cloud.example.com", 2, "A, B", false, false);
+        let body = first_sync_body(
+            "bob@https://cloud.example.com",
+            2,
+            "A, B",
+            false,
+            Some(false),
+        );
         assert_eq!(
             body,
             "Connect bob@https://cloud.example.com and start syncing 2 folder(s) (A, B) now? Files that changed on both sides will be preserved as {name} (Nextcloud conflicted copy <date>).<ext>."
@@ -2199,12 +2306,24 @@ mod tests {
     #[test]
     fn first_sync_body_translates_the_catalog_template() {
         set_locale(Locale::Spanish);
-        let body = first_sync_body("alice@https://cloud.example.com", 2, "A, B", true, false);
+        let body = first_sync_body(
+            "alice@https://cloud.example.com",
+            2,
+            "A, B",
+            true,
+            Some(false),
+        );
         assert_eq!(
             body,
             "¿Conectar alice@https://cloud.example.com y empezar a sincronizar 2 carpeta(s) (A, B)? Las carpetas remotas ya contienen archivos; se descargarán."
         );
-        let conflict = first_sync_body("bob@https://cloud.example.com", 1, "Docs", false, false);
+        let conflict = first_sync_body(
+            "bob@https://cloud.example.com",
+            1,
+            "Docs",
+            false,
+            Some(false),
+        );
         assert!(conflict.starts_with("¿Conectar bob@https://cloud.example.com"));
         assert!(conflict
             .contains("se conservarán como {name} (Nextcloud conflicted copy <date>).<ext>."));
@@ -2972,6 +3091,584 @@ mod tests {
                     .starts_with("DELETE /ocs/v2.php/core/apppassword"));
                 assert!(ctx.state.borrow().username.is_empty());
             });
+        });
+    }
+
+    // ---- issue #404 ----------------------------------------------------------
+
+    /// A wizard on its folders page, signed in to `server` as `alice`, with a
+    /// window that can show its dialogs.
+    fn wizard_with_folders(
+        provider: Provider,
+        server: &str,
+        folders: &[(&std::path::Path, &str)],
+    ) -> (libadwaita::Window, SetupWindow, tempfile::TempDir) {
+        libadwaita::init().unwrap();
+        set_locale(Locale::English);
+        seed_cache_for_tests(&account_id(server, "alice"), "secret");
+        let parent = libadwaita::Window::new();
+        let dir = tempdir().unwrap();
+        let window = SetupWindow::new(
+            parent.upcast_ref::<gtk4::Widget>(),
+            ConfigStore::with_path(dir.path().join("settings.json")),
+            SetupCallbacks::default(),
+            None,
+        );
+        parent.set_content(Some(window.widget()));
+        let mut state = window.context.state.borrow_mut();
+        state.provider = provider;
+        state.server = server.to_string();
+        state.username = "alice".to_string();
+        state.authentication_type = "manual".to_string();
+        state.folders = folders
+            .iter()
+            .map(|(local, remote)| WizardFolder {
+                local_root: local.to_string_lossy().into_owned(),
+                remote_path: remote.to_string(),
+                space_id: (provider == Provider::OpenCloud).then(|| "one".to_string()),
+            })
+            .collect();
+        drop(state);
+        window.context.stack.set_visible_child_name("folders");
+        (parent, window, dir)
+    }
+
+    fn finish_button(window: &SetupWindow) -> gtk4::Button {
+        find_button(window.widget().upcast_ref(), "Finish Setup").unwrap()
+    }
+
+    /// Press Finish Setup and return the text of the review it must show.
+    fn review_body(parent: &libadwaita::Window, window: &SetupWindow) -> String {
+        use crate::ui::test_helpers::pump_until;
+        let accounts = || window.context.config_store.load().unwrap().accounts.len();
+        finish_button(window).emit_clicked();
+        pump_until(|| parent.visible_dialog().is_some() || accounts() > 0);
+        assert_eq!(accounts(), 0, "the account was created without asking");
+        let dialog = parent
+            .visible_dialog()
+            .and_downcast::<libadwaita::AlertDialog>()
+            .expect("the review is on screen");
+        let body = dialog.body().to_string();
+        dialog.force_close();
+        body
+    }
+
+    fn folder_with_a_file() -> tempfile::TempDir {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "x").unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_failed_remote_check_is_reviewed_as_unknown() {
+        use crate::ui::test_helpers::http_server;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, _requests) = http_server(|_| (503, String::new()));
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Docs")]);
+            let body = review_body(&parent, &window);
+            assert!(body.contains("could not be checked"), "{body}");
+            assert!(body.contains("they will be merged"), "{body}");
+            parent.destroy();
+
+            let empty = tempdir().unwrap();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(empty.path(), "/Docs")]);
+            let body = review_body(&parent, &window);
+            assert!(body.contains("could not be checked"), "{body}");
+            assert!(!body.contains("merged"), "{body}");
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn every_folder_is_checked_on_the_server() {
+        use crate::ui::test_helpers::{file_entry, http_server, multistatus};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, _requests) = http_server(|request| {
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                if !request.starts_with("PROPFIND") {
+                    (404, String::new())
+                } else if path.ends_with("/Full/") {
+                    let entry = file_entry(&format!("{path}film.mkv"), 700 << 20);
+                    (207, multistatus(&entry))
+                } else {
+                    (207, multistatus(""))
+                }
+            });
+            let first = tempdir().unwrap();
+            let second = folder_with_a_file();
+            let (parent, window, _dir) = wizard_with_folders(
+                Provider::Nextcloud,
+                &server,
+                &[(first.path(), "/Empty"), (second.path(), "/Full")],
+            );
+            let body = review_body(&parent, &window);
+            assert!(body.contains("want to merge"), "{body}");
+            assert!(body.contains("about 700.0 MiB"), "{body}");
+            assert!(body.contains(&*second.path().to_string_lossy()), "{body}");
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn an_opencloud_subfolder_is_checked_instead_of_its_space() {
+        use crate::ui::test_helpers::{file_entry, http_server, multistatus};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, requests) = http_server(|request| {
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                match path {
+                    "/remote.php/dav/spaces/one/Docs/" => (207, multistatus("")),
+                    "/remote.php/dav/spaces/one/" => {
+                        (207, multistatus(&file_entry(&format!("{path}a"), 1)))
+                    }
+                    _ => (200, r#"{"quota":{"used":900000000}}"#.to_string()),
+                }
+            });
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::OpenCloud, &server, &[(full.path(), "/Docs")]);
+            let body = review_body(&parent, &window);
+            assert!(body.contains("they will be uploaded"), "{body}");
+            assert!(!body.contains("want to merge"), "{body}");
+            assert!(!body.contains("holds about"), "{body}");
+            assert!(requests.try_iter().all(|line| line.contains("/one/Docs/")));
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    /// The engine creates it, so there is nothing to merge with.
+    #[test]
+    fn a_remote_folder_that_does_not_exist_yet_counts_as_empty() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, _requests) =
+                crate::ui::test_helpers::http_server(|_| (404, String::new()));
+            let full = folder_with_a_file();
+            for provider in [Provider::Nextcloud, Provider::OpenCloud] {
+                let (parent, window, _dir) =
+                    wizard_with_folders(provider, &server, &[(full.path(), "/New")]);
+                let body = review_body(&parent, &window);
+                assert!(body.contains("they will be uploaded"), "{body}");
+                parent.destroy();
+            }
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn finish_setup_is_disabled_while_the_remote_check_runs() {
+        use crate::ui::test_helpers::{http_server, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let (server, _requests) = http_server(move |_| {
+                let _ = held.recv();
+                (503, String::new())
+            });
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Docs")]);
+            let button = finish_button(&window);
+            button.emit_clicked();
+            assert!(
+                !button.is_sensitive(),
+                "a second press starts another check"
+            );
+            drop(release);
+            pump_until(|| parent.visible_dialog().is_some());
+            assert!(button.is_sensitive(), "Back to setup must leave it usable");
+            parent.visible_dialog().unwrap().force_close();
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    /// Sign in to `server` with a password or the browser, and return the
+    /// error the page ends up with.
+    fn sign_in_error(server: &str, browser: bool) -> String {
+        let (parent, window, _dir) = wizard_with_folders(Provider::Nextcloud, server, &[]);
+        let ctx = &window.context;
+        ctx.widgets.username_entry.set_text("alice");
+        ctx.widgets.password_entry.set_text("secret");
+        if browser {
+            browser_login(ctx);
+        } else {
+            manual_login(ctx);
+        }
+        let text = || ctx.widgets.auth_error.text().to_string();
+        crate::ui::test_helpers::pump_until(|| !text().is_empty() && text() != "Checking account…");
+        let error = text();
+        assert!(ctx.widgets.manual_button.is_sensitive());
+        parent.destroy();
+        error
+    }
+
+    #[test]
+    fn a_rejected_certificate_has_its_own_sign_in_error() {
+        use crate::ui::test_helpers::{http_server, self_signed_server};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let untrusted = self_signed_server();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let closed = format!("https://{}", listener.local_addr().unwrap());
+            drop(listener);
+            for browser in [false, true] {
+                let error = sign_in_error(&untrusted, browser);
+                assert!(error.contains("certificate is not valid"), "{error}");
+                assert_eq!(sign_in_error(&closed, browser), "Network error.");
+            }
+            let (server, _requests) = http_server(|_| (401, String::new()));
+            assert_eq!(
+                sign_in_error(&server, false),
+                "The server rejected the account credentials."
+            );
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn the_server_address_field_says_what_it_takes() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, "https://unused.example.com", &[]);
+            let ctx = &window.context;
+            let page = ctx.stack.child_by_name("server").unwrap();
+            let submit = |typed: &str| {
+                ctx.stack.set_visible_child_name("server");
+                ctx.widgets.server_entry.set_text(typed);
+                find_button(&page, "Continue").unwrap().emit_clicked();
+                let moved = ctx.stack.visible_child_name().as_deref() == Some("authentication");
+                assert_eq!(moved, ctx.widgets.server_error.text().is_empty());
+                moved.then(|| ctx.state.borrow().server.clone())
+            };
+            for (typed, stored) in [
+                ("https://cloud.example.com", "https://cloud.example.com"),
+                ("http://cloud.example.com", "http://cloud.example.com"),
+                ("https://cloud.example.com/", "https://cloud.example.com"),
+                ("  https://cloud.example.com  ", "https://cloud.example.com"),
+                (
+                    "https://cloud.example.com:8443/nextcloud/",
+                    "https://cloud.example.com:8443/nextcloud",
+                ),
+            ] {
+                assert_eq!(submit(typed).as_deref(), Some(stored), "{typed}");
+            }
+            for typed in [
+                "",
+                "https://",
+                "cloud.example.com",
+                "ftp://cloud.example.com",
+                "https://alice:secret@cloud.example.com",
+            ] {
+                assert_eq!(submit(typed), None, "{typed}");
+            }
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    /// A sign-in as `user` whose password is already stored.
+    fn stored(ctx: &SetupContext, user: &str, browser: bool) -> StoredCredential {
+        let server = ctx.state.borrow().server.clone();
+        let account_id = account_id(&server, user);
+        seed_cache_for_tests(&account_id, "fresh");
+        StoredCredential {
+            account_id,
+            issued: browser.then(|| LoginFlowResult {
+                server,
+                login_name: user.to_string(),
+                app_password: "fresh".to_string(),
+            }),
+        }
+    }
+
+    #[test]
+    fn leaving_the_wizard_forgets_the_password_it_stored() {
+        use crate::nextcloud::credentials::cached_for_tests;
+        use crate::ui::test_helpers::{http_server, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, requests) = http_server(|_| (200, String::new()));
+            let (parent, window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            let ctx = &window.context;
+            let id = |user: &str| account_id(&server, user);
+            let gone = |user: &str| {
+                pump_until(|| cached_for_tests(&id(user)).is_none());
+                cached_for_tests(&id(user)).is_none()
+            };
+
+            // Signing in again as somebody else drops the first password.
+            assert!(credential_stored(ctx, stored(ctx, "bob", false)));
+            assert!(credential_stored(ctx, stored(ctx, "alice", true)));
+            assert!(gone("bob"));
+            assert!(cached_for_tests(&id("alice")).is_some());
+
+            window.close();
+            assert!(gone("alice"));
+            let revoked = requests.recv_timeout(std::time::Duration::from_secs(20));
+            assert!(revoked
+                .unwrap()
+                .starts_with("DELETE /ocs/v2.php/core/apppassword"));
+
+            // The keyring answers after the user left.
+            assert!(!credential_stored(ctx, stored(ctx, "carol", false)));
+            assert!(gone("carol"));
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn closing_after_a_finished_setup_keeps_the_password() {
+        use crate::nextcloud::credentials::cached_for_tests;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let server = "https://finished.example.com";
+            let (parent, window, _dir) = wizard_with_folders(Provider::Nextcloud, server, &[]);
+            let ctx = &window.context;
+            assert!(credential_stored(ctx, stored(ctx, "alice", false)));
+            finish_button(&window).emit_clicked();
+            assert_eq!(ctx.config_store.load().unwrap().accounts.len(), 1);
+            assert!(ctx.state.borrow().stored_credential.is_none());
+            window.close();
+            // Not even when told to: an account uses it.
+            discard_credential(ctx, stored(ctx, "alice", false));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(cached_for_tests(&account_id(server, "alice")).is_some());
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn going_back_from_the_folders_page_can_sign_in_again() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let server = "https://back.example.com";
+            let (parent, window, _dir) = wizard_with_folders(Provider::Nextcloud, server, &[]);
+            let ctx = &window.context;
+            ctx.widgets.manual_button.set_sensitive(false);
+            assert!(credential_stored(ctx, stored(ctx, "alice", false)));
+            let page = ctx.stack.visible_child().unwrap();
+            find_button(&page, "Back").unwrap().emit_clicked();
+            assert_eq!(
+                ctx.stack.visible_child_name().as_deref(),
+                Some("authentication")
+            );
+            assert!(ctx.widgets.manual_button.is_sensitive());
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn a_remote_check_answered_after_leaving_asks_nothing() {
+        use crate::ui::test_helpers::{http_server, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let (server, _requests) = http_server(move |_| {
+                let _ = held.recv();
+                (503, String::new())
+            });
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Docs")]);
+            let button = finish_button(&window);
+            button.emit_clicked();
+            window.close();
+            drop(release);
+            pump_until(|| button.is_sensitive());
+            assert!(button.is_sensitive());
+            assert!(parent.visible_dialog().is_none());
+            assert!(window
+                .context
+                .config_store
+                .load()
+                .unwrap()
+                .accounts
+                .is_empty());
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    /// Answers every request only once the returned sender is dropped.
+    fn held_server(
+        answer: impl Fn(&str) -> (u16, String) + Send + 'static,
+    ) -> (
+        std::sync::mpsc::Sender<()>,
+        String,
+        std::sync::mpsc::Receiver<String>,
+    ) {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (server, requests) = crate::ui::test_helpers::http_server(move |request| {
+            let _ = held.recv();
+            answer(request)
+        });
+        (release, server, requests)
+    }
+
+    fn pump_for(milliseconds: u64) {
+        let started = std::time::Instant::now();
+        crate::ui::test_helpers::pump_until(|| {
+            started.elapsed() > std::time::Duration::from_millis(milliseconds)
+        });
+    }
+
+    #[test]
+    fn removing_every_folder_during_the_check_creates_no_account() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, server, _requests) = held_server(|_| (503, String::new()));
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Docs")]);
+            let button = finish_button(&window);
+            button.emit_clicked();
+            window.context.state.borrow_mut().folders.clear();
+            drop(release);
+            crate::ui::test_helpers::pump_until(|| button.is_sensitive());
+            pump_for(300);
+            let accounts = window.context.config_store.load().unwrap().accounts;
+            assert!(accounts.is_empty(), "nobody asked for it");
+            assert!(parent.visible_dialog().is_none());
+            assert!(button.is_sensitive());
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn a_folder_changed_during_the_check_is_checked_too() {
+        use crate::ui::test_helpers::{file_entry, multistatus, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, server, _requests) = held_server(|request| {
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let full = path.ends_with("/Full/");
+                let entry = full.then(|| file_entry(&format!("{path}a"), 1));
+                (207, multistatus(&entry.unwrap_or_default()))
+            });
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Empty")]);
+            finish_button(&window).emit_clicked();
+            window.context.state.borrow_mut().folders[0].remote_path = "/Full".to_string();
+            drop(release);
+            pump_until(|| parent.visible_dialog().is_some());
+            let dialog = parent
+                .visible_dialog()
+                .and_downcast::<libadwaita::AlertDialog>()
+                .unwrap();
+            assert!(dialog.body().contains("want to merge"), "{}", dialog.body());
+            dialog.force_close();
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn a_remote_check_answered_after_going_back_asks_nothing() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, server, _requests) = held_server(|_| (503, String::new()));
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Docs")]);
+            let button = finish_button(&window);
+            button.emit_clicked();
+            let page = window.context.stack.visible_child().unwrap();
+            find_button(&page, "Back").unwrap().emit_clicked();
+            drop(release);
+            crate::ui::test_helpers::pump_until(|| button.is_sensitive());
+            pump_for(300);
+            assert!(button.is_sensitive());
+            assert!(parent.visible_dialog().is_none());
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    /// Alice's remote folder has files and bob's has none.
+    #[test]
+    fn a_remote_check_of_the_previous_account_is_ignored() {
+        use crate::ui::test_helpers::{file_entry, multistatus, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, server, _requests) = held_server(|request| {
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let alice = path.contains("/alice/");
+                let entry = alice.then(|| file_entry(&format!("{path}a"), 1));
+                (207, multistatus(&entry.unwrap_or_default()))
+            });
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Docs")]);
+            let ctx = &window.context;
+            let button = finish_button(&window);
+            button.emit_clicked();
+            let page = ctx.stack.visible_child().unwrap();
+            find_button(&page, "Back").unwrap().emit_clicked();
+            ctx.state.borrow_mut().username = "bob".to_string();
+            assert!(credential_stored(ctx, stored(ctx, "bob", false)));
+            assert!(button.is_sensitive(), "bob waits for alice's answer");
+
+            button.emit_clicked();
+            drop(release);
+            pump_until(|| parent.visible_dialog().is_some());
+            let dialog = parent
+                .visible_dialog()
+                .and_downcast::<libadwaita::AlertDialog>()
+                .unwrap();
+            let body = dialog.body();
+            assert!(body.contains("bob@"), "{body}");
+            assert!(body.contains("they will be uploaded"), "{body}");
+            dialog.force_close();
+            pump_for(300);
+            assert!(parent.visible_dialog().is_none(), "only one question");
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn the_spaces_of_the_previous_account_are_ignored() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, server, requests) = held_server(|_| {
+                let drives = r#"{"value":[{"id":"one","name":"One","driveType":"project"}]}"#;
+                (200, drives.to_string())
+            });
+            let (parent, window, _dir) = wizard_with_folders(Provider::OpenCloud, &server, &[]);
+            let ctx = &window.context;
+            let discover = |user: &str| start_space_discovery(ctx, &server, user, "secret");
+            let answered = || {
+                let wait = std::time::Duration::from_secs(20);
+                requests.recv_timeout(wait).unwrap();
+                pump_for(300);
+            };
+            discover("alice");
+            assert!(credential_stored(ctx, stored(ctx, "bob", false)));
+            drop(release);
+            answered();
+            assert!(ctx.state.borrow().spaces.is_empty());
+            assert!(!ctx.widgets.space_label.is_visible());
+            discover("bob");
+            answered();
+            assert_eq!(ctx.state.borrow().spaces.len(), 1);
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    /// The address to poll comes from the server, and may be another one.
+    #[test]
+    fn a_certificate_rejected_while_waiting_for_the_browser_is_said() {
+        use crate::ui::test_helpers::{http_server, self_signed_server};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let untrusted = self_signed_server();
+            let (server, _requests) = http_server(move |_| {
+                let flow = format!(
+                    r#"{{"poll":{{"token":"t","endpoint":"{untrusted}/poll"}},"login":"{untrusted}/login"}}"#
+                );
+                (200, flow)
+            });
+            assert_eq!(sign_in_error(&server, true), CERTIFICATE_MESSAGE);
+            reset_locale();
         });
     }
 }

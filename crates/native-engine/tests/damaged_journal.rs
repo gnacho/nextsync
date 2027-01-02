@@ -275,12 +275,13 @@ fn an_index_that_does_not_match_is_rebuilt_without_repeating_work() {
     assert_eq!(summary.journal_rebuilt, None);
     repeat(&journal, 0..1);
     assert!(synced.sync().journal_rebuilt.is_some());
-    let beside: Vec<_> = std::fs::read_dir(journal.parent().unwrap())
+    let mut beside: Vec<_> = std::fs::read_dir(journal.parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| !name.ends_with("-wal") && !name.ends_with("-shm"))
         .collect();
-    assert_eq!(beside.len(), 2, "{beside:?}");
+    beside.sort();
+    assert_eq!(beside, ["state.db", "state.db.damaged", "state.db.synced"]);
 }
 
 #[test]
@@ -839,6 +840,192 @@ fn the_full_check_finds_rows_swapped_behind_the_index() {
     synced.assert_sound();
 }
 
+/// The rows of two files change places and the index does not know: it leads to
+/// the row of the other one. Only the full check sees it.
+fn exchange(journal: &Path, one: usize, other: usize) {
+    behind_the_index(journal, "entries", |conn| {
+        let rowid = |n: usize| -> i64 {
+            conn.query_row(
+                "SELECT rowid FROM entries WHERE path = ?1",
+                [name(n)],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let (first, second) = (rowid(one), rowid(other));
+        for (from, to) in [(first, -1), (second, first), (-1, second)] {
+            conn.execute(
+                "UPDATE entries SET rowid = ?2 WHERE rowid = ?1",
+                params![from, to],
+            )
+            .unwrap();
+        }
+    });
+}
+
+/// A row that is only in the index, next to one that is only in the table: the
+/// numbers match, so the quick check sees nothing and the run trips over it. It
+/// repairs the journal for the next one, without waiting for the full check of
+/// the next day.
+#[test]
+fn a_run_that_finds_the_journal_damaged_repairs_it() {
+    let synced = Synced::new();
+    repeat(&synced.journal(), 1..2);
+    behind_the_index(&synced.journal(), "entries", |conn| {
+        conn.execute("DELETE FROM entries WHERE path = ?1", [name(0)])
+            .unwrap();
+    });
+    let mut cfg = synced.config();
+    cfg.dry_run = true;
+    let _ = Engine::new(cfg).run(&NullSink, &CancelToken::new());
+    assert!(!synced.beside(".damaged").exists());
+
+    let error = synced.run().unwrap_err();
+    assert!(error.is_damaged_journal(), "{error}");
+    assert!(synced.beside(".damaged").is_file());
+    synced.assert_sound();
+
+    let summary = synced.sync();
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!(moved(&summary), [0; 6]);
+    for n in 0..FILES {
+        assert!(synced.local(n).is_file() && synced.server.exists(&path_on_server(n)));
+    }
+}
+
+/// The damage may also show up while a change is noted down. Nothing else is
+/// deleted with that journal: the next run does it with the repaired one.
+#[test]
+fn a_change_that_finds_the_journal_damaged_repairs_it() {
+    let synced = Synced::new();
+    std::fs::remove_file(synced.local(0)).unwrap();
+    std::fs::remove_file(synced.local(1)).unwrap();
+    let journal = synced.journal();
+    synced.server.on("DELETE", &path_on_server(0), move || {
+        behind_the_index(&journal, "entries", |conn| {
+            conn.execute("UPDATE entries SET rowid = 9999 WHERE path = ?1", [name(0)])
+                .unwrap();
+        });
+    });
+
+    let error = synced.run().unwrap_err();
+    assert!(error.is_damaged_journal(), "{error}");
+    assert!(!synced.server.exists(&path_on_server(0)));
+    assert!(synced.server.exists(&path_on_server(1)));
+    synced.assert_sound();
+
+    let summary = synced.sync();
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!(moved(&summary), [0, 0, 0, 1, 0, 0]);
+    for n in 2..FILES {
+        assert!(synced.local(n).is_file() && synced.server.exists(&path_on_server(n)));
+    }
+}
+
+/// The rows below a folder that went away are removed later, after a folder
+/// next to it. Damage found there stops the run too, and the next one does not
+/// bring back or delete again what is already gone.
+#[test]
+fn damage_below_a_deleted_folder_stops_the_other_deletions() {
+    let synced = Synced::new();
+    for dir in ["sub-old", "zz"] {
+        synced.server.mkdir(&format!("docs/{dir}"));
+        synced.server.write(&format!("docs/{dir}/f"), "x");
+    }
+    synced.server.write("docs/stays", "x");
+    synced.sync();
+    for dir in ["sub", "sub-old", "zz"] {
+        std::fs::remove_dir_all(synced.root.path().join(dir)).unwrap();
+    }
+    synced.server.take_log();
+    let deletions = || {
+        let mut log = synced.server.take_log();
+        log.retain(|line| line.starts_with("DELETE"));
+        log
+    };
+    let journal = synced.journal();
+    synced.server.on("DELETE", "docs/sub", move || {
+        behind_the_index(&journal, "entries", |conn| {
+            conn.execute("UPDATE entries SET rowid = 9999 WHERE path = ?1", [name(0)])
+                .unwrap();
+        });
+    });
+
+    let run = || synced.run_newest(|cfg| cfg.delete_guard.max_delete_ratio = 1.0);
+    let error = run().unwrap_err();
+    assert!(error.is_damaged_journal(), "{error}");
+    assert_eq!(deletions(), ["DELETE docs/sub", "DELETE docs/sub-old"]);
+    synced.assert_sound();
+
+    assert_eq!(moved(&run().unwrap())[..3], [0; 3]);
+    // After a rebuild a folder is not deleted whole: it may hold more there.
+    assert_eq!(deletions(), ["DELETE docs/zz/f"]);
+    assert!(!synced.root.path().join("sub").exists() && !synced.server.exists("docs/sub"));
+}
+
+/// The same for what is deleted here, which another loop does.
+#[test]
+fn a_local_deletion_that_finds_the_journal_damaged_stops_the_run() {
+    let synced = Synced::new();
+    synced.server.remove(&path_on_server(0));
+    synced.server.remove(&path_on_server(1));
+    std::fs::create_dir(synced.root.path().join("new")).unwrap();
+    // The last one goes first.
+    let journal = synced.journal();
+    let new = path_on_server(0).replace(&name(0), "new");
+    synced.server.on("MKCOL", &new, move || {
+        behind_the_index(&journal, "entries", |conn| {
+            conn.execute("UPDATE entries SET rowid = 9999 WHERE path = ?1", [name(1)])
+                .unwrap();
+        });
+    });
+
+    let error = synced.run().unwrap_err();
+    assert!(error.is_damaged_journal(), "{error}");
+    assert!(synced.local(0).is_file() && synced.local(1).is_file());
+    synced.assert_sound();
+}
+
+#[test]
+fn the_repair_finds_what_the_quick_check_misses() {
+    let synced = Synced::new();
+    exchange(&synced.journal(), 0, 1);
+    std::fs::remove_file(synced.local(0)).unwrap();
+    let forget = || {
+        StateDb::open_unchecked(&synced.journal())
+            .and_then(|db| db.forget_missing(synced.root.path()))
+    };
+    assert!(forget().unwrap_err().is_damaged_journal());
+    drop(StateDb::open(&synced.journal()).unwrap());
+    assert!(forget().unwrap_err().is_damaged_journal());
+
+    StateDb::repair(&synced.journal()).unwrap();
+
+    assert_eq!(forget().unwrap(), 1);
+}
+
+/// A row that the index misses would come back with the rebuild, and its file
+/// would be deleted on the server.
+#[test]
+fn forgetting_fails_when_the_index_misses_a_missing_file() {
+    let synced = Synced::new();
+    behind_the_index(&synced.journal(), "entries", |conn| {
+        conn.execute(
+            "INSERT INTO entries SELECT 'only in the table', is_dir, size, mtime, etag,
+             fileid, inode FROM entries WHERE path = ?1",
+            [name(0)],
+        )
+        .unwrap();
+    });
+    std::fs::remove_file(synced.local(0)).unwrap();
+    let db = StateDb::open_unchecked(&synced.journal()).unwrap();
+
+    let error = db.forget_missing(synced.root.path()).unwrap_err();
+
+    assert!(error.is_damaged_journal(), "{error}");
+    assert!(db.entry(&name(0)).unwrap().is_some());
+}
+
 #[test]
 fn a_file_that_is_not_a_database_stops_the_run() {
     let synced = Synced::new();
@@ -865,6 +1052,130 @@ fn a_journal_that_lost_its_identity_stops_the_run() {
     wreck(&synced.journal(), "meta", true);
     synced.run().unwrap_err();
     assert!(matches!(synced.assert_stops(), Error::Journal(_)));
+}
+
+/// What a power cut may leave of a journal (#485).
+fn empty(synced: &Synced) {
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(synced.beside(suffix));
+    }
+    std::fs::write(synced.journal(), "").unwrap();
+}
+
+#[test]
+fn an_empty_journal_of_a_synced_folder_is_told_and_loses_nothing() {
+    let synced = Synced::new();
+    empty(&synced);
+    std::fs::remove_file(synced.local(0)).unwrap();
+    std::fs::write(synced.local(1), "edited here").unwrap();
+    filetime::set_file_mtime(synced.local(1), filetime::FileTime::from_unix_time(1, 0)).unwrap();
+    synced.server.write(&path_on_server(1), "edited there");
+
+    let summary = synced.run_newest(|_| {}).unwrap();
+
+    let note = summary.journal_rebuilt.clone().unwrap();
+    assert!(note.contains("was lost"), "{note}");
+    assert!(note.ends_with("Files deleted recently may come back"));
+    assert_eq!((summary.deleted_local, summary.deleted_remote), (0, 0));
+    assert!(synced.local(0).is_file());
+    assert!(synced.holds("edited here") && synced.holds("edited there"));
+
+    // It is told once, and from then on the history counts again.
+    for _ in 0..2 {
+        assert_eq!(synced.sync().journal_rebuilt, None);
+    }
+    std::fs::remove_file(synced.local(2)).unwrap();
+    assert_eq!(moved(&synced.sync()), [0, 0, 0, 1, 0, 0]);
+}
+
+/// Neither a run that stops halfway nor a dry run uses up the warning, nor the
+/// care that goes with it.
+#[test]
+fn an_empty_journal_is_told_by_the_run_that_finishes() {
+    let synced = Synced::new();
+    empty(&synced);
+    let mut cfg = synced.config();
+    cfg.dry_run = true;
+    Engine::new(cfg)
+        .run(&NullSink, &CancelToken::new())
+        .unwrap();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let stopped = Engine::new(synced.config()).run(&NullSink, &cancel);
+    assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
+    assert!(synced.journal().metadata().unwrap().len() > 0);
+
+    assert!(synced.sync().journal_rebuilt.is_some());
+}
+
+/// A dry run plans what the recovery will do: it keeps both versions, where a
+/// first sync would follow the setting and replace the older one.
+#[test]
+fn a_dry_run_plans_the_recovery_of_an_empty_journal() {
+    let synced = Synced::new();
+    empty(&synced);
+    std::fs::write(synced.local(1), "edited here").unwrap();
+    filetime::set_file_mtime(synced.local(1), filetime::FileTime::from_unix_time(1, 0)).unwrap();
+    synced.server.write(&path_on_server(1), "edited there");
+
+    let summary = synced.run_newest(|cfg| cfg.dry_run = true).unwrap();
+
+    assert_eq!(summary.exit, native_engine::ExitState::Conflict);
+    assert!(synced.sync().journal_rebuilt.is_some(), "still to be told");
+}
+
+#[test]
+fn an_empty_journal_of_an_interrupted_first_sync_is_not_told() {
+    let server = Server::start();
+    server.mkdir("docs");
+    server.mkdir("docs/sub");
+    server.write(&path_on_server(0), "one");
+    let synced = Synced {
+        server,
+        root: tempfile::tempdir().unwrap(),
+    };
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    Engine::new(synced.config())
+        .run(&NullSink, &cancel)
+        .unwrap_err();
+    assert!(synced.journal().is_file());
+    empty(&synced);
+
+    let summary = synced.sync();
+
+    assert_eq!(summary.journal_rebuilt, None);
+    assert_eq!(summary.downloaded, 1);
+}
+
+#[test]
+fn a_missing_journal_of_a_synced_folder_is_told_and_loses_nothing() {
+    let synced = Synced::new();
+    empty(&synced);
+    std::fs::remove_file(synced.journal()).unwrap();
+    std::fs::remove_file(synced.local(0)).unwrap();
+    std::fs::write(synced.local(1), "edited here").unwrap();
+    filetime::set_file_mtime(synced.local(1), filetime::FileTime::from_unix_time(1, 0)).unwrap();
+    synced.server.write(&path_on_server(1), "edited there");
+    synced.server.remove(&path_on_server(2));
+
+    let summary = synced.run_newest(|_| {}).unwrap();
+
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!((summary.deleted_local, summary.deleted_remote), (0, 0));
+    assert!(synced.local(0).is_file() && synced.local(2).is_file());
+    assert!(synced.holds("edited here") && synced.holds("edited there"));
+    assert_eq!(synced.sync().journal_rebuilt, None);
+}
+
+/// The app sets the journal aside when a folder is removed or starts over.
+#[test]
+fn a_journal_that_was_set_aside_is_a_first_sync() {
+    let synced = Synced::new();
+    assert!(native_engine::db::set_aside(&synced.journal()).unwrap());
+    assert!(!synced.beside(".synced").exists());
+    assert_eq!(synced.sync().journal_rebuilt, None);
+    assert!(synced.beside(".synced").is_file());
 }
 
 #[test]

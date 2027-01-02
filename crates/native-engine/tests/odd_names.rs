@@ -653,6 +653,42 @@ fn without_a_journal_the_old_file_comes_back() {
     assert_idle_after_fetch(&server, root);
 }
 
+/// A lost journal takes what it remembered with it (#485). Nothing is deleted
+/// for that, and the one of another server, set aside here, is not asked.
+#[test]
+fn a_lost_journal_does_not_take_over_what_another_one_held() {
+    let files = ["old.txt", "keep.txt"];
+    let (first, root, bad) = saved_under_a_bad_name(&files);
+    let root = root.path();
+    let lose_the_journal = || {
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(root.join(format!(".nextsync/state.db{end}")));
+        }
+    };
+    assert!(remembered(root).contains("old.txt"));
+    let second = Server::start();
+    for file in files {
+        second.write(file, file);
+    }
+    sync(&second, root);
+    assert!(!remembered(root).contains("old.txt"));
+    std::fs::remove_file(root.join("old.txt")).unwrap();
+    second.take_log();
+
+    lose_the_journal();
+    assert!(sync(&second, root).journal_rebuilt.is_some());
+    assert_eq!(work(&second), ["GET old.txt"]);
+    assert!(!remembered(root).contains("old.txt"));
+    assert!(bad.exists());
+    assert_idle(&second, root);
+
+    std::fs::remove_file(root.join("old.txt")).unwrap();
+    sync(&second, root);
+    assert_eq!(work(&second), ["DELETE old.txt"]);
+    assert_eq!(work(&first), [""; 0]);
+    assert!(first.exists("old.txt"));
+}
+
 /// A disk that is not mounted looks empty. The run is refused, and what was
 /// remembered is still there when the disk is back.
 #[test]
