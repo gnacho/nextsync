@@ -2370,6 +2370,21 @@ msgstr "Из корзины сервера восстановлено элеме
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Элементы, которые не удалось восстановить, остаются в корзине сервера."
 
+msgid "The server did not allow the restore."
+msgstr "Сервер не разрешил восстановление."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Уже восстановлено или удалено из корзины сервера."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "Файл заблокирован на сервере. Повторите попытку позже."
+
+msgid "Not enough free space on the server."
+msgstr "На сервере недостаточно свободного места."
+
+msgid "The server returned HTTP {status}."
+msgstr "Сервер вернул HTTP {status}."
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "Восстановить из корзины сервера…"

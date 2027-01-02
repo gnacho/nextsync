@@ -2307,6 +2307,21 @@ msgstr "{count} di {total} elementi ripristinati dal cestino del server."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Gli elementi non ripristinati restano nel cestino del server."
 
+msgid "The server did not allow the restore."
+msgstr "Il server non ha consentito il ripristino."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Già ripristinato o rimosso dal cestino del server."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "Il file è bloccato sul server. Riprova più tardi."
+
+msgid "Not enough free space on the server."
+msgstr "Spazio libero insufficiente sul server."
+
+msgid "The server returned HTTP {status}."
+msgstr "Il server ha restituito HTTP {status}."
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "Ripristina dal cestino del server…"

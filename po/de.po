@@ -2339,6 +2339,21 @@ msgstr ""
 "Elemente, die nicht wiederhergestellt werden konnten, verbleiben im "
 "Papierkorb des Servers."
 
+msgid "The server did not allow the restore."
+msgstr "Der Server hat die Wiederherstellung nicht erlaubt."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Bereits wiederhergestellt oder aus dem Papierkorb des Servers entfernt."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "Die Datei ist auf dem Server gesperrt. Versuchen Sie es später erneut."
+
+msgid "Not enough free space on the server."
+msgstr "Nicht genügend freier Speicherplatz auf dem Server."
+
+msgid "The server returned HTTP {status}."
+msgstr "Der Server hat HTTP {status} zurückgegeben."
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "Aus dem Papierkorb des Servers wiederherstellen…"

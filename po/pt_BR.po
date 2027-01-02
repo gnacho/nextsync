@@ -2284,6 +2284,21 @@ msgstr "{count} de {total} itens foram restaurados da lixeira do servidor."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Os itens que não puderam ser restaurados permanecem na lixeira do servidor."
 
+msgid "The server did not allow the restore."
+msgstr "O servidor não permitiu a restauração."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Já foi restaurado ou removido da lixeira do servidor."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "O arquivo está bloqueado no servidor. Tente novamente mais tarde."
+
+msgid "Not enough free space on the server."
+msgstr "Não há espaço livre suficiente no servidor."
+
+msgid "The server returned HTTP {status}."
+msgstr "O servidor retornou HTTP {status}."
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "Restaurar da lixeira do servidor…"

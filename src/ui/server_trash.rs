@@ -8,7 +8,7 @@
 
 use libadwaita::prelude::*;
 
-use crate::nextcloud::api::{NextcloudApi, TrashItem};
+use crate::nextcloud::api::{ApiError, NextcloudApi, TrashItem};
 use crate::nextcloud::credentials::CredentialsStore;
 use crate::storage::config::AccountConfig;
 use crate::util::i18n::t;
@@ -167,13 +167,87 @@ fn present_trash_list(items: &[TrashItem], account: &AccountConfig, parent: &gtk
     dialog.present(Some(parent));
 }
 
-/// Restore every item sequentially off the UI thread, then report.
+/// Restore every item in turn and return why the failed ones failed.
+fn restore_items(
+    api: &NextcloudApi,
+    server: &str,
+    login: &str,
+    password: &str,
+    items: &[TrashItem],
+) -> Vec<ApiError> {
+    items
+        .iter()
+        .filter_map(|item| api.restore_trash_item(server, login, password, item).err())
+        .collect()
+}
+
+/// Why one restore failed, in words the user can act on.
+fn restore_failure_cause(error: &ApiError) -> String {
+    match error {
+        ApiError::AuthRejected => t("The server rejected the account credentials.").to_string(),
+        ApiError::Http { status: 403 } => t("The server did not allow the restore.").to_string(),
+        ApiError::Http { status: 404 } => {
+            t("Already restored or removed from the server trash.").to_string()
+        }
+        ApiError::Http { status: 423 } => {
+            t("The file is locked on the server. Try again later.").to_string()
+        }
+        ApiError::Http { status: 507 } => t("Not enough free space on the server.").to_string(),
+        ApiError::Http { status } => {
+            t("The server returned HTTP {status}.").replacen("{status}", &status.to_string(), 1)
+        }
+        ApiError::Transport => t("Network error.").to_string(),
+        ApiError::InvalidResponse => error.to_string(),
+    }
+}
+
+/// Title and detail of the closing dialog: the count, then each distinct
+/// cause once.
+fn restore_report(total: usize, failures: &[ApiError]) -> (String, String) {
+    let title = t("{count} of {total} items were restored from the server trash.")
+        .replacen("{count}", &(total - failures.len()).to_string(), 1)
+        .replacen("{total}", &total.to_string(), 1);
+    let mut lines: Vec<String> = Vec::new();
+    for cause in failures.iter().map(restore_failure_cause) {
+        if !lines.contains(&cause) {
+            lines.push(cause);
+        }
+    }
+    // An item answering 404 is no longer in the trash.
+    if failures
+        .iter()
+        .any(|error| *error != ApiError::Http { status: 404 })
+    {
+        lines.push(t("Items that could not be restored stay in the server trash.").to_string());
+    }
+    (title, lines.join("\n"))
+}
+
+/// The closing dialog. `on_close` runs once the user dismisses it.
+fn present_restore_report(
+    title: &str,
+    detail: &str,
+    parent: &gtk4::Widget,
+    on_close: impl Fn() + 'static,
+) -> libadwaita::AlertDialog {
+    let dialog = libadwaita::AlertDialog::new(Some(title), Some(detail));
+    dialog.add_response("close", t("Close"));
+    dialog.set_close_response("close");
+    dialog.connect_response(None, move |_, _| on_close());
+    dialog.present(Some(parent));
+    dialog
+}
+
+/// Restore every item sequentially off the UI thread, then report. After a
+/// failure the trash is listed again, so the user sees what is left.
 fn restore_all(items: Vec<TrashItem>, account: &AccountConfig, parent: &gtk4::Widget) {
     // The account travels as plain data; the password is resolved inside
     // the blocking closure and never leaves it.
     let parent = parent.clone();
     let account = account.clone();
-    let restore = gio::spawn_blocking(move || -> Option<(String, String)> {
+    let account_for_restore = account.clone();
+    let restore = gio::spawn_blocking(move || -> Option<(usize, Vec<ApiError>)> {
+        let account = account_for_restore;
         let password = CredentialsStore::get_for_account(
             &account.id,
             &account.server_url,
@@ -181,35 +255,36 @@ fn restore_all(items: Vec<TrashItem>, account: &AccountConfig, parent: &gtk4::Wi
         )
         .ok()
         .flatten()?;
-        let api = NextcloudApi::new();
-        let mut restored = 0usize;
-        for item in &items {
-            if api
-                .restore_trash_item(
-                    &account.server_url,
-                    &account.login_name,
-                    &password,
-                    &item.filename,
-                )
-                .is_ok()
-            {
-                restored += 1;
-            }
-        }
-        Some((
-            t("{count} of {total} items were restored from the server trash.")
-                .replacen("{count}", &restored.to_string(), 1)
-                .replacen("{total}", &items.len().to_string(), 1),
-            t("Items that could not be restored stay in the server trash.").to_string(),
-        ))
+        let failures = restore_items(
+            &NextcloudApi::new(),
+            &account.server_url,
+            &account.login_name,
+            &password,
+            &items,
+        );
+        Some((items.len(), failures))
     });
     glib::spawn_future_local(async move {
-        let Some((title, detail)) = restore.await.ok().flatten() else {
+        let Ok(outcome) = restore.await else {
             return;
         };
-        let dialog = libadwaita::AlertDialog::new(Some(&title), Some(&detail));
-        dialog.add_response("close", t("Close"));
-        dialog.present(Some(&parent));
+        let (title, detail, failed) = match outcome {
+            Some((total, failures)) => {
+                let (title, detail) = restore_report(total, &failures);
+                (title, detail, !failures.is_empty())
+            }
+            None => (
+                t("Server Trash").to_string(),
+                t("No saved credentials").to_string(),
+                false,
+            ),
+        };
+        let widget = parent.clone();
+        present_restore_report(&title, &detail, &parent, move || {
+            if failed {
+                present_server_trash(&account, &widget);
+            }
+        });
     });
 }
 
@@ -229,6 +304,7 @@ mod tests {
     fn item(filename: &str, original: Option<&str>, deleted: Option<i64>) -> TrashItem {
         TrashItem {
             filename: filename.to_string(),
+            trash_name: filename.to_string(),
             original_location: original.map(str::to_string),
             deletion_time: deleted,
             is_collection: false,
@@ -293,6 +369,105 @@ mod tests {
             ..AccountConfig::default()
         };
         assert!(!trash_supported(&opencloud));
+    }
+
+    #[test]
+    fn restore_report_names_each_cause_once() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let stays = "Items that could not be restored stay in the server trash.";
+        assert_eq!(
+            restore_report(2, &[]),
+            (
+                "2 of 2 items were restored from the server trash.".to_string(),
+                String::new()
+            )
+        );
+        let http = |status| ApiError::Http { status };
+        let (title, detail) = restore_report(3, &[http(507), http(507)]);
+        assert_eq!(title, "1 of 3 items were restored from the server trash.");
+        assert_eq!(
+            detail,
+            format!("Not enough free space on the server.\n{stays}")
+        );
+        // Gone from the trash: nothing to say it stays there.
+        assert_eq!(
+            restore_report(1, &[http(404)]).1,
+            "Already restored or removed from the server trash."
+        );
+        for (error, cause) in [
+            (
+                ApiError::AuthRejected,
+                "The server rejected the account credentials.",
+            ),
+            (http(403), "The server did not allow the restore."),
+            (
+                http(423),
+                "The file is locked on the server. Try again later.",
+            ),
+            (http(409), "The server returned HTTP 409."),
+            (ApiError::Transport, "Network error."),
+        ] {
+            assert_eq!(restore_report(1, &[error]).1, format!("{cause}\n{stays}"));
+        }
+        crate::util::i18n::reset_locale();
+    }
+
+    /// Answers the user endpoint, then one status per `MOVE`.
+    struct Statuses(std::cell::RefCell<Vec<u16>>);
+
+    impl crate::nextcloud::api::HttpClient for Statuses {
+        fn request(
+            &self,
+            method: &str,
+            _url: &str,
+            _headers: &[(&str, &str)],
+            _body: Option<&[u8]>,
+        ) -> Result<crate::nextcloud::api::HttpResponse, ApiError> {
+            let (status, body) = if method == "MOVE" {
+                (self.0.borrow_mut().remove(0), "")
+            } else {
+                (200, r#"{"ocs":{"data":{"id":"alice"}}}"#)
+            };
+            Ok(crate::nextcloud::api::HttpResponse {
+                status,
+                body: body.into(),
+            })
+        }
+    }
+
+    #[test]
+    fn restore_items_goes_on_after_a_failure() {
+        let api = NextcloudApi::with_http(Box::new(Statuses(vec![201, 404, 507].into())));
+        let items = [
+            item("a.d1", None, None),
+            item("b.d1", None, None),
+            item("c.d1", None, None),
+        ];
+        assert_eq!(
+            restore_items(&api, "https://many.example.com", "alice", "pw", &items),
+            vec![
+                ApiError::Http { status: 404 },
+                ApiError::Http { status: 507 }
+            ]
+        );
+    }
+
+    #[test]
+    fn restore_report_dialog_runs_the_refresh_when_closed() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let window = gtk4::Window::new();
+            let closed = std::rc::Rc::new(std::cell::Cell::new(0));
+            let seen = closed.clone();
+            let dialog = present_restore_report(
+                "title",
+                "detail",
+                window.upcast_ref::<gtk4::Widget>(),
+                move || seen.set(seen.get() + 1),
+            );
+            assert_eq!(closed.get(), 0);
+            dialog.emit_by_name::<()>("response", &[&"close"]);
+            assert_eq!(closed.get(), 1);
+        });
     }
 
     #[test]
