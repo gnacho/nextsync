@@ -496,11 +496,16 @@ fn build_general_page(
                         1,
                     ),
                 );
-                let previous = !row.is_active();
-                // The switch and the file go back to what the entry says.
+                // The switch and the setting go back to what the entry says,
+                // read again then: more presses may have come in between.
+                let previous = autostart::AutostartManager::new(None).is_enabled();
                 let _ = persist_config(&store, |config| config.general.autostart = previous);
-                let row = row.clone();
-                put_back(move || row.set_active(previous));
+                let (row, store) = (row.clone(), store.clone());
+                put_back(move || {
+                    if let Ok(saved) = store.load() {
+                        row.set_active(saved.general.autostart);
+                    }
+                });
             }
         });
     }
@@ -4403,6 +4408,75 @@ mod tests {
                     turn_autostart_without_permission(start),
                     (start, start, start, 1, 2),
                     "from {start}"
+                );
+            }
+            reset_locale();
+        });
+    }
+
+    /// Turn the switch once per item of `writable`, before the main loop can
+    /// run, and return (switch, saved setting, entry there).
+    fn press_autostart(start: bool, writable: &[bool]) -> (bool, bool, bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let _guard = crate::util::test_env::lock();
+        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", dir.path().join("config"));
+        let directory = paths::autostart_dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        let entry = directory.join(format!("{}.desktop", autostart::APP_ID));
+        if start {
+            std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
+        }
+        let mode = |mode| {
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let general = GeneralConfig {
+            autostart: start,
+            ..GeneralConfig::default()
+        };
+        let config = Config {
+            general: general.clone(),
+            ..Config::default()
+        };
+        store.save(&config).unwrap();
+        let page = build_general_page(&store, &general, &SettingsCallbacks::default());
+        let switch = find_switch(page.upcast_ref(), "Start NextSync when I sign in").unwrap();
+        for writable in writable {
+            mode(if *writable { 0o700 } else { 0o500 });
+            switch.set_active(!switch.is_active());
+        }
+        run_pending();
+        let result = (
+            switch.is_active(),
+            store.load().unwrap().general.autostart,
+            entry.exists(),
+        );
+        mode(0o700);
+        match previous {
+            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        result
+    }
+
+    #[test]
+    fn quick_presses_of_the_autostart_switch_end_on_what_was_saved() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            for (start, writable) in [
+                (true, &[false, false][..]),
+                (true, &[false, true, true]),
+                (false, &[false, true, true]),
+                (false, &[false, false]),
+            ] {
+                let (switch, saved, entry) = press_autostart(start, writable);
+                assert_eq!(
+                    (switch, saved),
+                    (entry, entry),
+                    "from {start} with {writable:?}"
                 );
             }
             reset_locale();
