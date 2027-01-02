@@ -60,6 +60,7 @@ use crate::storage::config::{
     AccountConfig, Config, ConfigError, ConfigStore, FolderConfig, GeneralConfig, LoggingConfig,
     DEFAULT_PATTERNS,
 };
+use crate::ui::remote_picker::{check_default_remote, RemotePicker};
 use crate::util::i18n::t;
 use crate::util::paths::{self, state_dir};
 
@@ -1595,7 +1596,7 @@ struct NewFolder {
 #[derive(Clone)]
 struct AddFolderSpaceControls {
     combo: libadwaita::ComboRow,
-    picker: gtk4::DropDown,
+    picker: RemotePicker,
     status: gtk4::Label,
     spaces: Rc<RefCell<Vec<OpenCloudSpace>>>,
 }
@@ -1636,6 +1637,7 @@ pub fn present_add_folder_dialog(
     error: Option<String>,
 ) {
     let account = store.account(&account_id).ok().flatten();
+    let reopened = previous.is_some();
     let (previous_local, previous_remote) = previous.unwrap_or_default();
     let provider = account
         .as_ref()
@@ -1701,21 +1703,12 @@ pub fn present_add_folder_dialog(
     if !previous_remote.is_empty() {
         remote_entry.set_text(&previous_remote);
     }
-    let remote_list = gtk4::StringList::new(&[]);
-    let picker = gtk4::DropDown::from_strings(&[]);
-    picker.set_model(Some(&remote_list));
-    picker.set_selected(u32::MAX);
-    picker.set_tooltip_text(Some(t("Choose an existing remote folder")));
-    let entry_for_pick = remote_entry.clone();
-    picker.connect_selected_notify(move |picker| {
-        if let Some(item) = picker.selected_item() {
-            if let Ok(item) = item.downcast::<gtk4::StringObject>() {
-                entry_for_pick.set_text(&item.string());
-                picker.set_selected(u32::MAX);
-            }
-        }
-    });
-    remote_entry.add_suffix(&picker);
+    let configured = account
+        .iter()
+        .flat_map(|account| &account.folders)
+        .map(|folder| (folder.remote_path.clone(), folder.space_id.clone()))
+        .collect();
+    let picker = RemotePicker::new(&remote_entry, configured, reopened);
     entry_box.append(&remote_entry);
 
     let picker_status = gtk4::Label::builder()
@@ -1761,7 +1754,7 @@ pub fn present_add_folder_dialog(
                 &account_id,
                 &account.server_url,
                 &account.login_name,
-                &remote_list,
+                &picker,
                 &picker_status,
             ),
         }
@@ -1791,6 +1784,21 @@ pub fn present_add_folder_dialog(
             store_for_response
                 .check_local_root_free(&local_root)
                 .and_then(|()| remote_path_for(&local_root, &remote_text))
+                .and_then(|remote| {
+                    let account = store_for_response.account(&account_id_for_response)?;
+                    let folders = account.map(|account| account.folders).unwrap_or_default();
+                    // The space `review_then_add_folder` falls back to.
+                    let space = space_id
+                        .clone()
+                        .or_else(|| folders.iter().find_map(|f| f.space_id.clone()));
+                    let configured: Vec<_> = folders
+                        .into_iter()
+                        .map(|f| (f.remote_path, f.space_id))
+                        .collect();
+                    check_default_remote(&remote_text, &remote, &configured, space.as_deref())
+                        .map(|()| remote)
+                        .map_err(ConfigError::new)
+                })
         };
         match outcome {
             Ok(remote) => {
@@ -2011,8 +2019,10 @@ enum RemoteFolderLookup {
     NoCredentials,
     /// The server rejected the stored credentials.
     AuthFailed,
-    /// The folder list could not be retrieved (network, HTTP or protocol).
+    /// The folder list could not be retrieved (network or HTTP).
     Network,
+    /// The server answered, but the listing was refused: broken or too large.
+    Unreadable,
 }
 
 /// Map the resolved keyring credential and the remote-folder fetch into a
@@ -2031,6 +2041,7 @@ fn classify_remote_lookup(
         Some((_password, folders)) => match folders {
             Ok(list) => RemoteFolderLookup::Ok(list),
             Err(ApiError::AuthRejected) => RemoteFolderLookup::AuthFailed,
+            Err(ApiError::InvalidResponse | ApiError::TooLarge) => RemoteFolderLookup::Unreadable,
             Err(_) => RemoteFolderLookup::Network,
         },
     }
@@ -2141,6 +2152,7 @@ fn populate_opencloud_remote_picker(
     let username = username.to_string();
     let picker = controls.picker.clone();
     let status = controls.status.clone();
+    let space_for_marks = space_id.clone();
     let handle = gio::spawn_blocking(move || -> Option<Vec<String>> {
         let space = space_id?;
         let password = CredentialsStore::get_for_account(&account_id, &server, &username)
@@ -2151,24 +2163,16 @@ fn populate_opencloud_remote_picker(
             .ok()
     });
     glib::spawn_future_local(async move {
-        let model = gtk4::StringList::new(&[]);
         match handle.await {
             Ok(Some(folders)) => {
-                let empty = folders.is_empty();
-                for folder in folders {
-                    // Display without the leading slash (issue #91).
-                    model.append(folder.trim_start_matches('/'));
-                }
-                // An empty drop-down alone reads as a failure; say why.
-                status.set_text(if empty {
-                    t("This space has no folders.")
-                } else {
-                    ""
-                });
+                let message = picker.fill(&folders, space_for_marks.as_deref());
+                picker.report(&status, message);
             }
-            _ => status.set_text(t("Could not list the remote folders.")),
+            _ => {
+                picker.fill(&[], space_for_marks.as_deref());
+                picker.report(&status, t("Could not list the remote folders."));
+            }
         }
-        picker.set_model(Some(&model));
     });
 }
 
@@ -2178,19 +2182,19 @@ fn populate_opencloud_remote_picker(
 /// The keyring lookup and the PROPFIND run off the UI thread (blocking Secret
 /// Service + network); the model and the status label are updated back on the
 /// main loop. The picker itself is left always-sensitive by the caller: an
-/// empty model is harmless because the adjacent remote EntryRow is the source
+/// empty list is harmless because the adjacent remote EntryRow is the source
 /// of truth.
 fn populate_remote_picker(
     account_id: &str,
     server: &str,
     username: &str,
-    list: &gtk4::StringList,
+    picker: &RemotePicker,
     status: &gtk4::Label,
 ) {
     let account_id = account_id.to_string();
     let server = server.to_string();
     let username = username.to_string();
-    let list = list.clone();
+    let picker = picker.clone();
     let status = status.clone();
     let handle = gio::spawn_blocking(move || -> RemoteFolderLookup {
         let server_for_lookup = server.clone();
@@ -2216,22 +2220,21 @@ fn populate_remote_picker(
         };
         match outcome {
             RemoteFolderLookup::Ok(folders) => {
-                for folder in folders {
-                    // Display without the leading slash (issue #91); the
-                    // stored value normalizes back to a path.
-                    list.append(folder.trim_start_matches('/'));
-                }
                 // An empty list is fine: the user can still type a remote path.
-                status.set_text("");
+                let message = picker.fill(&folders, None);
+                picker.report(&status, message);
             }
             RemoteFolderLookup::NoCredentials => {
-                status.set_text(t("No saved credentials for this account."));
+                picker.report(&status, t("No saved credentials for this account."));
             }
             RemoteFolderLookup::AuthFailed => {
-                status.set_text(t("Could not authenticate with the server."));
+                picker.report(&status, t("Could not authenticate with the server."));
             }
             RemoteFolderLookup::Network => {
-                status.set_text(t("Could not reach the server."));
+                picker.report(&status, t("Could not reach the server."));
+            }
+            RemoteFolderLookup::Unreadable => {
+                picker.report(&status, t("Could not list the remote folders."));
             }
         }
     });
@@ -2521,6 +2524,16 @@ fn typed_confirmation_matches(text: &str) -> bool {
     text.trim().eq_ignore_ascii_case("remove")
 }
 
+/// The explanation of the sign-in-again dialog. An OpenCloud account signs in
+/// with an App Token, which always expires (issue #395).
+fn sign_in_again_body(provider: Provider) -> String {
+    let body = t("Re-enter the credentials for this account. The previous password is replaced.");
+    match provider {
+        Provider::OpenCloud => format!("{body} {}", t("The App Token may have expired.")),
+        Provider::Nextcloud => body.to_string(),
+    }
+}
+
 /// The user name as "Sign in again" shows it: to be read, not changed.
 fn sign_in_username_row(login_name: &str) -> libadwaita::EntryRow {
     let row = libadwaita::EntryRow::builder()
@@ -2539,7 +2552,7 @@ fn finish_sign_in(
 ) -> Result<(), String> {
     match result {
         Ok(true) => save().map_err(|err| format!("{} {err}", t("Could not save credentials."))),
-        Ok(false) => Err(t("This user name now belongs to another person. Nothing was saved. Remove the account and add it again.").to_string()),
+        Ok(false) => Err(t("This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person.").to_string()),
         Err(ApiError::AuthRejected) => {
             Err(t("Could not authenticate with the server.").to_string())
         }
@@ -2560,9 +2573,7 @@ fn present_sign_in_again_dialog(
 ) {
     let dialog = libadwaita::AlertDialog::new(
         Some(t("Sign in again")),
-        Some(t(
-            "Re-enter the credentials for this account. The previous password is replaced.",
-        )),
+        Some(&sign_in_again_body(account.provider)),
     );
     let entry_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
 
@@ -2596,9 +2607,7 @@ fn present_sign_in_again_dialog(
     dialog.set_can_close(false);
 
     let account_id = account_id.to_string();
-    let server = account.server_url.clone();
-    let provider = account.provider;
-    let user = account.login_name.clone();
+    let account_w = account.clone();
     let password_w = password.clone();
     let status_w = status.clone();
     let parent_w = host.clone();
@@ -2618,12 +2627,10 @@ fn present_sign_in_again_dialog(
         }
         status_w.set_text(t("Checking credentials…"));
 
-        let server_c = server.clone();
-        let user_c = user.clone();
+        let account_c = account_w.clone();
         let pass_c = pass.clone();
-        let handle = gio::spawn_blocking(move || {
-            NextcloudApi::new().check_sign_in(provider, &server_c, &user_c, &pass_c)
-        });
+        let handle =
+            gio::spawn_blocking(move || NextcloudApi::new().sign_in_again(&account_c, &pass_c));
 
         let account_id = account_id.clone();
         let pass_save = pass.clone();
@@ -2910,7 +2917,7 @@ mod tests {
             combo.set_model(Some(&model));
             let controls = AddFolderSpaceControls {
                 combo: combo.clone(),
-                picker: gtk4::DropDown::from_strings(&[]),
+                picker: RemotePicker::new(&libadwaita::EntryRow::new(), Vec::new(), false),
                 status: gtk4::Label::new(None),
                 spaces: Rc::new(RefCell::new(vec![
                     OpenCloudSpace {
@@ -2949,6 +2956,332 @@ mod tests {
                 "Account: bob (https://cloud-b.example.com)"
             );
             reset_locale();
+        });
+    }
+
+    #[test]
+    fn add_folder_dialog_proposes_a_remote_folder_that_is_not_synced() {
+        use crate::ui::test_helpers::{dav_server, entry_row, label_texts, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let server = dav_server(&["Docs", "Photos"]);
+            let dir = tempfile::tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let mut account = sample_account();
+            account.server_url = server.clone();
+            account.id = crate::storage::config::account_id(&server, "alice");
+            account.folders[0].local_root = dir.path().join("docs").display().to_string();
+            account.folders[0].remote_path = "/Docs".to_string();
+            let id = store.add_account(&account).unwrap();
+            crate::nextcloud::credentials::seed_cache_for_tests(&id, "secret");
+
+            let window = libadwaita::Window::new();
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            present_add_folder_dialog(
+                store,
+                id,
+                window.upcast_ref::<gtk4::Widget>(),
+                Rc::new(|| {}),
+                Rc::new(|_| {}),
+                None,
+                None,
+            );
+            let root = window.upcast_ref::<gtk4::Widget>();
+            let remote = entry_row(root, "Remote folder");
+            pump_until(|| !remote.text().is_empty());
+
+            assert_eq!(remote.text(), "Photos");
+            assert!(label_texts(root).contains(&"Already synced".to_string()));
+            window.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn only_opencloud_is_told_the_app_token_may_have_expired() {
+        set_locale(Locale::English);
+        assert!(sign_in_again_body(Provider::OpenCloud).ends_with("App Token may have expired."));
+        assert!(!sign_in_again_body(Provider::Nextcloud).contains("App Token"));
+        reset_locale();
+    }
+
+    /// Open Add Folder for an account on a fake server listing `Docs` and
+    /// `Photos`, wait for the list, and return the window and the remote entry.
+    fn open_add_folder(
+        provider: Provider,
+        configured: &[(&str, Option<&str>)],
+        previous: Option<(String, String)>,
+    ) -> (libadwaita::Window, libadwaita::EntryRow) {
+        use crate::ui::test_helpers::{dav_server, entry_row, label_texts, pump_until};
+        libadwaita::init().unwrap();
+        set_locale(Locale::English);
+        let server = dav_server(&["Docs", "Photos"]);
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let mut account = sample_account();
+        account.provider = provider;
+        account.server_url = server.clone();
+        account.id = crate::storage::config::account_id(&server, "alice");
+        account.folders = configured
+            .iter()
+            .enumerate()
+            .map(|(index, (remote, space))| FolderConfig {
+                id: String::new(),
+                local_root: dir.path().join(index.to_string()).display().to_string(),
+                remote_path: remote.to_string(),
+                space_id: space.map(str::to_string),
+                size_confirmed: false,
+            })
+            .collect();
+        let id = store.add_account(&account).unwrap();
+        crate::nextcloud::credentials::seed_cache_for_tests(&id, "secret");
+        let window = libadwaita::Window::new();
+        present_add_folder_dialog(
+            store,
+            id,
+            window.upcast_ref::<gtk4::Widget>(),
+            Rc::new(|| {}),
+            Rc::new(|_| {}),
+            previous,
+            None,
+        );
+        let root = window.clone().upcast::<gtk4::Widget>();
+        let remote = entry_row(&root, "Remote folder");
+        pump_until(|| label_texts(&root).contains(&"Photos".to_string()));
+        reset_locale();
+        (window, remote)
+    }
+
+    #[test]
+    fn reopened_add_folder_dialog_keeps_the_typed_remote_folder() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            let previous = Some(("/tmp/nsync-reopen".to_string(), "mine".to_string()));
+            let (window, remote) = open_add_folder(Provider::Nextcloud, &[], previous);
+            assert_eq!(remote.text(), "mine");
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn add_folder_dialog_marks_only_the_chosen_opencloud_space() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            // The dialog starts on the space of the first folder, "one".
+            let configured = [("/Other", Some("one")), ("/Docs", Some("two"))];
+            let (window, remote) = open_add_folder(Provider::OpenCloud, &configured, None);
+            assert_eq!(remote.text(), "Docs");
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn opencloud_sign_in_again_dialog_says_the_token_may_have_expired() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let window = libadwaita::Window::new();
+            let host = SettingsHost::new(&window, &libadwaita::ToastOverlay::new());
+            let mut account = sample_account();
+            account.provider = Provider::OpenCloud;
+            present_sign_in_again_dialog("id", &account, &host, &SettingsCallbacks::default());
+            let body = crate::ui::test_helpers::descendants(window.upcast_ref())
+                .into_iter()
+                .find_map(|widget| widget.downcast::<libadwaita::AlertDialog>().ok())
+                .expect("no dialog")
+                .body();
+            assert!(body.ends_with("App Token may have expired."), "{body}");
+            window.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn refused_listing_is_said_in_the_add_folder_dialog() {
+        assert_eq!(
+            classify_remote_lookup(Some(("pw".to_string(), Err(ApiError::TooLarge)))),
+            RemoteFolderLookup::Unreadable
+        );
+        // A folder named "<" leaves the server's XML broken.
+        let server = crate::ui::test_helpers::dav_server(&["<"]);
+        add_folder_dialog_says(
+            server,
+            Provider::Nextcloud,
+            "Could not list the remote folders.",
+        );
+    }
+
+    #[test]
+    fn refused_space_listing_is_said_in_the_add_folder_dialog() {
+        let server = crate::ui::test_helpers::dav_server(&["<"]);
+        add_folder_dialog_says(
+            server,
+            Provider::OpenCloud,
+            "Could not list the remote folders.",
+        );
+    }
+
+    #[test]
+    fn unreachable_server_is_said_in_the_add_folder_dialog() {
+        // Nothing listens on the port once the listener is dropped.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        add_folder_dialog_says(server, Provider::Nextcloud, "Could not reach the server.");
+    }
+
+    /// Open "Add Folder" for an account on `server` and wait for `expected`.
+    fn add_folder_dialog_says(server: String, provider: Provider, expected: &'static str) {
+        use crate::ui::test_helpers::{label_texts, pump_until};
+        crate::ui::test_helpers::gtk_smoke(move || {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let mut account = sample_account();
+            account.provider = provider;
+            account.folders.clear();
+            account.server_url = server.clone();
+            account.id = crate::storage::config::account_id(&server, "alice");
+            let id = store.add_account(&account).unwrap();
+            crate::nextcloud::credentials::seed_cache_for_tests(&id, "secret");
+            let window = libadwaita::Window::new();
+            present_add_folder_dialog(
+                store,
+                id,
+                window.upcast_ref::<gtk4::Widget>(),
+                Rc::new(|| {}),
+                Rc::new(|_| {}),
+                None,
+                None,
+            );
+            let root = window.clone().upcast::<gtk4::Widget>();
+            let said = || label_texts(&root).contains(&expected.into());
+            pump_until(said);
+            assert!(said(), "{:?}", label_texts(&root));
+            window.destroy();
+            reset_locale();
+        });
+    }
+
+    /// Press "Add" with an empty remote folder for `alice`, next to folders
+    /// `alice` and `bob` (same server) already synchronize. Returns the errors
+    /// said at once and alice's remote paths once she gained a folder.
+    fn add_with_empty_remote(
+        provider: Provider,
+        alice: &[(&str, Option<&str>)],
+        bob: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
+        use crate::ui::test_helpers::{dav_server, descendants, entry_row, pump_until};
+        libadwaita::init().unwrap();
+        set_locale(Locale::English);
+        let server = dav_server(&["Docs"]);
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let add = |login: &str, remotes: &[(&str, Option<&str>)]| {
+            let mut account = sample_account();
+            account.provider = provider;
+            account.login_name = login.to_string();
+            account.server_url = server.clone();
+            account.id = crate::storage::config::account_id(&server, login);
+            account.folders = remotes
+                .iter()
+                .enumerate()
+                .map(|(index, (remote, space))| FolderConfig {
+                    id: String::new(),
+                    local_root: dir
+                        .path()
+                        .join(format!("{login}{index}"))
+                        .display()
+                        .to_string(),
+                    remote_path: remote.to_string(),
+                    space_id: space.map(str::to_string),
+                    size_confirmed: false,
+                })
+                .collect();
+            let id = store.add_account(&account).unwrap();
+            crate::nextcloud::credentials::seed_cache_for_tests(&id, "secret");
+            id
+        };
+        let bob: Vec<_> = bob.iter().map(|remote| (*remote, None)).collect();
+        add("bob", &bob);
+        let id = add("alice", alice);
+        let window = libadwaita::Window::new();
+        let errors = Rc::new(RefCell::new(Vec::new()));
+        present_add_folder_dialog(
+            store.clone(),
+            id.clone(),
+            window.upcast_ref::<gtk4::Widget>(),
+            Rc::new(|| {}),
+            Rc::new({
+                let errors = errors.clone();
+                move |message| errors.borrow_mut().push(message)
+            }),
+            None,
+            None,
+        );
+        let root = window.clone().upcast::<gtk4::Widget>();
+        // Missing, it would not count as empty and "Add" would ask first.
+        let local = dir.path().join("NextCloud");
+        std::fs::create_dir(&local).unwrap();
+        entry_row(&root, "Local folder").set_text(&local.display().to_string());
+        entry_row(&root, "Remote folder").set_text("");
+        descendants(&root)
+            .into_iter()
+            .find_map(|widget| widget.downcast::<libadwaita::AlertDialog>().ok())
+            .expect("no dialog")
+            .emit_by_name::<()>("response", &[&"add"]);
+        let folders = || store.account(&id).unwrap().unwrap().folders;
+        let said = errors.borrow().clone();
+        if said.is_empty() {
+            pump_until(|| folders().len() > alice.len());
+        }
+        let remotes = folders().into_iter().map(|f| f.remote_path).collect();
+        window.destroy();
+        reset_locale();
+        (said, remotes)
+    }
+
+    #[test]
+    fn add_folder_refuses_an_empty_remote_that_would_overlap() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            // Empty means "/NextCloud", inside the synchronized root.
+            let (said, remotes) = add_with_empty_remote(Provider::Nextcloud, &[("", None)], &[]);
+            assert!(said.iter().any(|m| m.contains("would overlap")), "{said:?}");
+            assert_eq!(remotes, [""]);
+        });
+    }
+
+    #[test]
+    fn folders_of_another_account_do_not_block_an_empty_remote() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            let (said, remotes) = add_with_empty_remote(Provider::Nextcloud, &[], &[""]);
+            assert!(said.is_empty(), "{said:?}");
+            assert_eq!(remotes, ["/NextCloud"]);
+        });
+    }
+
+    #[test]
+    fn folders_of_another_space_do_not_block_an_empty_remote() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            // The dialog opens on the space of the first folder, "one". The
+            // root synchronized in "two" has nothing to do with it.
+            let alice = [("/Docs", Some("one")), ("", Some("two"))];
+            let (said, remotes) = add_with_empty_remote(Provider::OpenCloud, &alice, &[]);
+            assert!(said.is_empty(), "{said:?}");
+            assert_eq!(remotes, ["/Docs", "", "/NextCloud"]);
         });
     }
 
@@ -3017,7 +3350,7 @@ mod tests {
         );
         assert_eq!(
             classify_remote_lookup(Some(("pw".to_string(), Err(ApiError::InvalidResponse)))),
-            RemoteFolderLookup::Network
+            RemoteFolderLookup::Unreadable
         );
     }
 

@@ -2953,6 +2953,27 @@ msgstr "No se ha podido cargar la configuración"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "No se está sincronizando nada. El archivo no se ha modificado: corrígelo o muévelo a otro sitio y vuelve a abrir NextSync."
 
+msgid "Already synced"
+msgstr "Ya sincronizada"
+
+msgid "Inside a synced folder"
+msgstr "Dentro de una carpeta sincronizada"
+
+msgid "Contains a synced folder"
+msgstr "Contiene una carpeta sincronizada"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "Los tokens de aplicación caducan: elige una duración larga."
+
+msgid "The App Token may have expired."
+msgstr "Puede que el token de aplicación haya caducado."
+
+msgid "No remote folder is left unsynced."
+msgstr "No queda ninguna carpeta remota sin sincronizar."
+
+msgid "There are no remote folders."
+msgstr "No hay carpetas remotas."
+
 #: src/nextcloud/push.rs
 msgid "Reconnecting in {seconds} seconds"
 msgstr "Reconectando en {seconds} segundos"
@@ -2994,8 +3015,23 @@ msgid "To use another user name, add it as a new account."
 msgstr "Para usar otro nombre de usuario, añádalo como cuenta nueva."
 
 #: src/ui/settings.rs
-msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
-msgstr "Este nombre de usuario pertenece ahora a otra persona. No se ha guardado nada. Elimine la cuenta y añádala de nuevo."
+msgid "This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person."
+msgstr "Este nombre de usuario pertenece ahora a otro usuario del servidor. No se ha guardado nada. Inicie sesión de nuevo como el usuario anterior, o elimine la cuenta y añádala de nuevo, con otra carpeta local si se trata de otra persona."
+
+#: src/core/scheduler.rs
+msgid "This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."
+msgstr "Este nombre de usuario pertenece ahora a otro usuario del servidor. No se ha sincronizado nada. Inicie sesión de nuevo como el usuario anterior, o elimine la cuenta y añádala de nuevo, con otra carpeta local si se trata de otra persona."
+
+#: src/ui/folder_status.rs
+msgid "User name belongs to another user"
+msgstr "El nombre de usuario pertenece a otro usuario"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: the user name belongs to another user"
+msgstr "Sincronización bloqueada: el nombre de usuario pertenece a otro usuario"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "La carpeta remota predeterminada se solaparía con una que ya sincronizas. Elige una carpeta remota."
 
 #: src/ui/settings.rs
 msgid "Changes here apply after you restart NextSync."

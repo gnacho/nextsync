@@ -45,7 +45,7 @@ impl Folder {
     fn on_opencloud() -> Self {
         let mut folder = Self::new();
         folder.provider = Provider::OpenCloud;
-        folder.server.serve_a_space();
+        folder.server.set_space("space");
         std::fs::remove_file(folder.config().db_path()).unwrap();
         folder.clean_sync();
         folder.server.take_log();

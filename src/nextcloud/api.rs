@@ -66,6 +66,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::nextcloud::provider::Provider;
+use crate::storage::config::AccountConfig;
 use data_encoding::BASE64;
 use native_engine::http::{parse_xml, read_listing, MAX_LISTING_BYTES};
 use roxmltree::Node;
@@ -346,25 +347,32 @@ impl NextcloudApi {
         Ok(display_name)
     }
 
+    /// "Sign in again" with `password`: [`Self::check_sign_in`] against the
+    /// users the folders of `account` were synchronized with. Reads files.
+    pub fn sign_in_again(&self, account: &AccountConfig, password: &str) -> Result<bool, ApiError> {
+        self.check_sign_in(
+            account.provider,
+            &account.server_url,
+            &account.login_name,
+            password,
+            &crate::storage::config::synced_users(account),
+        )
+    }
+
     /// Check the password typed in "Sign in again", the way each provider's
     /// setup does. `Ok(false)` means the server now gives this user name to
-    /// another user than the one it did before, so nothing must be saved.
-    pub fn check_sign_in(
+    /// another user than the ones its folders were synchronized with
+    /// (`synced`) or it did before, so nothing must be saved.
+    fn check_sign_in(
         &self,
         provider: Provider,
         server: &str,
         username: &str,
         password: &str,
+        synced: &[String],
     ) -> Result<bool, ApiError> {
-        if provider == Provider::OpenCloud {
-            self.validate_opencloud_credentials(server, username, password)?;
-            return Ok(true);
-        }
-        let url = format!(
-            "{}{}",
-            server.trim_end_matches('/'),
-            native_engine::user_id::ENDPOINT
-        );
+        let endpoint = native_engine::user_id::endpoint(provider.into());
+        let url = format!("{}{endpoint}", server.trim_end_matches('/'));
         let authorization = basic_authorization(username, password);
         let headers = [
             ("Accept", "application/json"),
@@ -376,9 +384,11 @@ impl NextcloudApi {
         serde_json::from_slice::<serde_json::Value>(&response.body)
             .map_err(|_| ApiError::InvalidResponse)?;
         Ok(native_engine::user_id::confirm(
+            provider.into(),
             server,
             username,
             &response.body,
+            synced,
         ))
     }
 
@@ -1385,8 +1395,14 @@ fn trash_item_name(href: &str, trash_url: &str) -> Option<String> {
     if authority(href).is_some_and(|host| Some(host) != authority(trash_url)) {
         return None;
     }
-    let (parent, name) = href_path_of(href).rsplit_once('/')?;
-    if comparable_href(parent) != comparable_href(href_path_of(trash_url)) {
+    child_name(href_path_of(href), href_path_of(trash_url))
+}
+
+/// The decoded name of the item at `path`, only when it sits directly in the
+/// collection at `root_path` and its name is one segment that cannot climb out.
+fn child_name(path: &str, root_path: &str) -> Option<String> {
+    let (parent, name) = path.rsplit_once('/')?;
+    if comparable_href(parent) != comparable_href(root_path) {
         return None;
     }
     let name = percent_decode_path(name);
@@ -1405,10 +1421,18 @@ fn folder_paths(entries: &[PropfindEntry], root_path: &str) -> Vec<String> {
         if comparable_href(&entry.href_path) == root || !entry.is_collection {
             continue;
         }
-        // Filter only the folder name (the last path segment): earlier
-        // segments include the username and the fixed dav root, whose
-        // substrings must not hide every folder (issue #128).
-        let name = entry.href_path.rsplit('/').next().unwrap_or_default();
+        // WebDAV hrefs arrive percent-encoded; the name comes out decoded so
+        // pickers show and store the real one (issue #88).
+        let Some(name) = child_name(&entry.href_path, root_path) else {
+            eprintln!(
+                "nextsync: ignoring a listed folder outside the listed root: {:?}",
+                entry.href_path
+            );
+            continue;
+        };
+        // Filter only the folder name: the rest of the path includes the
+        // username and the fixed dav root, whose substrings must not hide
+        // every folder (issue #128).
         if name.starts_with('.')
             || name.contains("trashbin")
             || name.contains("trash")
@@ -1416,10 +1440,6 @@ fn folder_paths(entries: &[PropfindEntry], root_path: &str) -> Vec<String> {
         {
             continue;
         }
-        // WebDAV hrefs arrive percent-encoded; decode so pickers show and
-        // store the real name (issue #88). The engine re-encodes when
-        // building URLs.
-        let name = percent_decode_path(name);
         folders.push(format!("/{name}"));
     }
     folders.sort();
@@ -1495,6 +1515,10 @@ fn parse_root_etag(body: &[u8]) -> Option<String> {
 fn parse_multistatus(body: &[u8]) -> Result<Vec<PropfindEntry>, ApiError> {
     let text = std::str::from_utf8(body).map_err(|_| ApiError::InvalidResponse)?;
     let doc = parse_xml(text).map_err(|_| ApiError::InvalidResponse)?;
+    // A captive portal or a maintenance page answers 2xx too.
+    if !doc.root_element().has_tag_name((DAV_NS, "multistatus")) {
+        return Err(ApiError::InvalidResponse);
+    }
     let mut entries = Vec::new();
     for response in doc
         .descendants()
@@ -1881,6 +1905,63 @@ mod tests {
     // ---- user id in the paths (issue #380) ---------------------------------
 
     /// Answers the user endpoint with `user` and anything else with `fallback`.
+    fn listed(server: &str, status: u16, body: &str) -> [Result<Vec<String>, ApiError>; 2] {
+        let api = || NextcloudApi::with_http(Box::new(FakeHttp::new(status, body.as_bytes())));
+        [
+            api().list_remote_folders(server, "alice", "pw"),
+            api().list_opencloud_space_folders(server, "alice", "pw", "one"),
+        ]
+    }
+
+    #[test]
+    fn a_page_answered_with_200_is_not_an_empty_listing() {
+        for body in [
+            "<html><body>login</body></html>",
+            "<!DOCTYPE html><html><body>maintenance</body></html>",
+        ] {
+            for result in listed("https://portal.example.com", 200, body) {
+                assert!(
+                    matches!(result, Err(ApiError::InvalidResponse)),
+                    "{result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn listing_offers_only_direct_children_of_the_root() {
+        let server = "https://hrefs.example.com";
+        for (root, result_index) in [
+            ("/remote.php/dav/files/alice", 0),
+            ("/remote.php/dav/spaces/one", 1),
+        ] {
+            let responses: String = [
+                format!("{root}/"),
+                format!("{root}/Docs/"),
+                format!("{root}/a/deep/"),
+                format!("{root}/%2E%2E/"),
+                format!("{root}/a%2Fb/"),
+                "/remote.php/dav/files/bob/Secret/".to_string(),
+                "/elsewhere/X/".to_string(),
+            ]
+            .iter()
+            .map(|href| {
+                format!(
+                    "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:resourcetype>\
+                     <d:collection/></d:resourcetype></d:prop></d:propstat></d:response>"
+                )
+            })
+            .collect();
+            let body = format!("<d:multistatus xmlns:d=\"DAV:\">{responses}</d:multistatus>");
+            let [nextcloud, opencloud] = listed(server, 207, &body);
+            let result = [nextcloud, opencloud]
+                .into_iter()
+                .nth(result_index)
+                .unwrap();
+            assert_eq!(result.unwrap(), ["/Docs"], "{root}");
+        }
+    }
+
     struct UserHttp {
         user: HttpResponse,
         fallback: HttpResponse,
@@ -3742,9 +3823,10 @@ mod tests {
         let check = |status| {
             NextcloudApi::with_http(Box::new(OpenCloudHttp(status))).check_sign_in(
                 Provider::OpenCloud,
-                "https://cloud.example.com",
+                "https://sign-in-opencloud.example.com",
                 "alice",
                 "token",
+                &[],
             )
         };
         assert_eq!(check(200), Ok(true));
@@ -3755,18 +3837,48 @@ mod tests {
     #[test]
     fn sign_in_again_refuses_another_user() {
         // The ids already seen last for the process: a server of its own.
-        let check = |id: &str| {
+        let check = |id: &str, synced: &[String]| {
             let body = format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#);
             NextcloudApi::with_http(Box::new(FakeHttp::new(200, body.as_bytes()))).check_sign_in(
                 Provider::Nextcloud,
                 "https://sign-in-identity.example.com",
                 "ana@example.com",
                 "secret",
+                synced,
             )
         };
-        assert_eq!(check("ana"), Ok(true));
-        assert_eq!(check("eve"), Ok(false));
+        assert_eq!(check("ana", &[]), Ok(true));
+        assert_eq!(check("eve", &[]), Ok(false));
         // The refused user is not remembered in place of the first.
+        assert_eq!(check("ana", &[]), Ok(true));
+        // What the folders were synchronized with counts more.
+        let bob = ["Bob".to_string()];
+        assert_eq!(check("ana", &bob), Ok(false));
+        assert_eq!(check("bob", &bob), Ok(true));
+        assert_eq!(check("bob", &[]), Ok(true), "remembered");
+    }
+
+    /// Issue #396: right after the start only the journals know the user.
+    #[test]
+    fn sign_in_again_asks_the_journals_of_the_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let account: AccountConfig = serde_json::from_value(serde_json::json!({
+            "id": "journals",
+            "server_url": "https://sign-in-journals.example.com",
+            "login_name": "ana@example.com",
+            "folders": [{"id": "one", "local_root": dir.path(), "remote_path": "/"}],
+        }))
+        .unwrap();
+        let journal = native_engine::journal_path(dir.path());
+        std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        let db = native_engine::StateDb::open(&journal).unwrap();
+        db.set_meta("user_id", "ana").unwrap();
+        let check = |id: &str| {
+            let body = format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#);
+            NextcloudApi::with_http(Box::new(FakeHttp::new(200, body.as_bytes())))
+                .sign_in_again(&account, "secret")
+        };
+        assert_eq!(check("eve"), Ok(false));
         assert_eq!(check("ana"), Ok(true));
     }
 }

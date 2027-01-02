@@ -2942,6 +2942,27 @@ msgstr "設定を読み込めませんでした"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "同期は行われていません。ファイルは変更されていません。修正するか別の場所に移動してから、NextSync を開き直してください。"
 
+msgid "Already synced"
+msgstr "同期済み"
+
+msgid "Inside a synced folder"
+msgstr "同期済みフォルダー内"
+
+msgid "Contains a synced folder"
+msgstr "同期済みフォルダーを含む"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "アプリトークンには有効期限があるため、長い期間を選んでください。"
+
+msgid "The App Token may have expired."
+msgstr "アプリトークンの有効期限が切れた可能性があります。"
+
+msgid "No remote folder is left unsynced."
+msgstr "未同期のリモートフォルダーはありません。"
+
+msgid "There are no remote folders."
+msgstr "リモートフォルダーはありません。"
+
 #: src/nextcloud/push.rs
 msgid "Reconnecting in {seconds} seconds"
 msgstr "{seconds} 秒後に再接続します"
@@ -2983,8 +3004,23 @@ msgid "To use another user name, add it as a new account."
 msgstr "別のユーザー名を使うには、新しいアカウントとして追加してください。"
 
 #: src/ui/settings.rs
-msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
-msgstr "このユーザー名は現在、別の人のものです。何も保存していません。アカウントを削除して追加し直してください。"
+msgid "This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person."
+msgstr "このユーザー名は現在、サーバーの別のユーザーのものです。何も保存していません。以前のユーザーでログインし直すか、アカウントを削除して追加し直してください。別の人の場合は、別のローカルフォルダーを使用してください。"
+
+#: src/core/scheduler.rs
+msgid "This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."
+msgstr "このユーザー名は現在、サーバーの別のユーザーのものです。何も同期していません。以前のユーザーでログインし直すか、アカウントを削除して追加し直してください。別の人の場合は、別のローカルフォルダーを使用してください。"
+
+#: src/ui/folder_status.rs
+msgid "User name belongs to another user"
+msgstr "ユーザー名は別のユーザーのものです"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: the user name belongs to another user"
+msgstr "同期がブロックされました: ユーザー名は別のユーザーのものです"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "既定のリモートフォルダーは、すでに同期しているフォルダーと重複します。リモートフォルダーを選択してください。"
 
 #: src/ui/settings.rs
 msgid "Changes here apply after you restart NextSync."

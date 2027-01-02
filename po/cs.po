@@ -2790,6 +2790,27 @@ msgstr "Konfiguraci se nepodařilo načíst"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nic se nesynchronizuje. Soubor nebyl změněn: opravte ho nebo přesuňte a znovu otevřete NextSync."
 
+msgid "Already synced"
+msgstr "Již synchronizováno"
+
+msgid "Inside a synced folder"
+msgstr "Uvnitř synchronizované složky"
+
+msgid "Contains a synced folder"
+msgstr "Obsahuje synchronizovanou složku"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "Tokeny aplikace vyprší, proto zvolte dlouhou dobu platnosti."
+
+msgid "The App Token may have expired."
+msgstr "Token aplikace mohl vypršet."
+
+msgid "No remote folder is left unsynced."
+msgstr "Nezbývá žádná nesynchronizovaná vzdálená složka."
+
+msgid "There are no remote folders."
+msgstr "Žádné vzdálené složky."
+
 #: src/nextcloud/push.rs
 msgid "Reconnecting in {seconds} seconds"
 msgstr "Opětovné připojení za {seconds} s"
@@ -2831,8 +2852,23 @@ msgid "To use another user name, add it as a new account."
 msgstr "Chcete-li použít jiné uživatelské jméno, přidejte ho jako nový účet."
 
 #: src/ui/settings.rs
-msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
-msgstr "Toto uživatelské jméno nyní patří jiné osobě. Nic nebylo uloženo. Odeberte účet a přidejte ho znovu."
+msgid "This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person."
+msgstr "Toto uživatelské jméno nyní patří jinému uživateli serveru. Nic nebylo uloženo. Přihlaste se znovu jako předchozí uživatel, nebo odeberte účet a přidejte ho znovu, s jinou místní složkou, pokud jde o jinou osobu."
+
+#: src/core/scheduler.rs
+msgid "This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."
+msgstr "Toto uživatelské jméno nyní patří jinému uživateli serveru. Nic nebylo synchronizováno. Přihlaste se znovu jako předchozí uživatel, nebo odeberte účet a přidejte ho znovu, s jinou místní složkou, pokud jde o jinou osobu."
+
+#: src/ui/folder_status.rs
+msgid "User name belongs to another user"
+msgstr "Uživatelské jméno patří jinému uživateli"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: the user name belongs to another user"
+msgstr "Synchronizace zablokována: uživatelské jméno patří jinému uživateli"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "Výchozí vzdálená složka by se překrývala se složkou, kterou již synchronizujete. Vyberte vzdálenou složku."
 
 #: src/ui/settings.rs
 msgid "Changes here apply after you restart NextSync."

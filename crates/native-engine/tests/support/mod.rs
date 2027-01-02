@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const USER_ENDPOINT: &str = "/ocs/v2.php/cloud/user";
+const GRAPH_ENDPOINT: &str = "/graph/v1.0/me";
 /// `getlastmodified` of every file, unless told otherwise.
 pub const MODIFIED_EPOCH: i64 = 784_111_777;
 
@@ -51,6 +52,13 @@ struct State {
     /// How the user endpoint answers, and how often it was asked.
     user_status: u16,
     user_lookups: usize,
+    /// What it answers instead of the user, with a 200.
+    user_answer: Option<String>,
+    /// The folders of other users are there and empty, without an ETag, as the
+    /// `RootCollection` of Nextcloud shows them.
+    others_look_empty: bool,
+    /// Answer as OpenCloud, with this space as the personal one.
+    space: Option<String>,
     /// Chunks of unfinished uploads, by `<transfer>/<chunk>`.
     chunks: BTreeMap<String, Vec<u8>>,
     canned: Vec<Canned>,
@@ -79,8 +87,6 @@ struct State {
     /// How every PROPFIND is answered once a file has been uploaded.
     listings_after_upload: Option<u16>,
     uploaded: bool,
-    /// Serve the files as a space of OpenCloud, in `/dav/spaces/space`.
-    space: bool,
     /// How the next chunked upload to be assembled is refused.
     assembly_failure: Option<u16>,
     /// The `Destination` of every file moved, as it was sent.
@@ -97,12 +103,12 @@ pub struct Pace {
 }
 
 impl State {
-    /// Where the files are served.
+    /// The folder of the user, below which every file is.
     fn root(&self) -> String {
-        if self.space {
-            return "/dav/spaces/space".to_string();
+        match &self.space {
+            Some(space) => format!("/dav/spaces/{space}"),
+            None => format!("/remote.php/dav/files/{}", self.user),
         }
-        format!("/remote.php/dav/files/{}", self.user)
     }
 
     fn touch(&mut self, path: &str) {
@@ -210,6 +216,11 @@ impl Server {
         self.state.lock().unwrap().user_status = status;
     }
 
+    /// Answer the user endpoint with `body`, as if it were not the server.
+    pub fn user_answer(&self, body: Option<&str>) {
+        self.state.lock().unwrap().user_answer = body.map(str::to_string);
+    }
+
     /// How often the user id was asked for.
     pub fn user_lookups(&self) -> usize {
         self.state.lock().unwrap().user_lookups
@@ -222,6 +233,16 @@ impl Server {
 
     pub fn set_user(&self, user: &str) {
         self.state.lock().unwrap().user = user.to_string();
+    }
+
+    /// Show the folders of other users as empty ones instead of answering 404.
+    pub fn show_others_as_empty(&self) {
+        self.state.lock().unwrap().others_look_empty = true;
+    }
+
+    /// Answer as OpenCloud from now on, with `space` as the personal space.
+    pub fn set_space(&self, space: &str) {
+        self.state.lock().unwrap().space = Some(space.to_string());
     }
 
     pub fn mkdir(&self, path: &str) {
@@ -325,11 +346,6 @@ impl Server {
             status,
             left: times,
         });
-    }
-
-    /// Serve the files as the space `space` of OpenCloud from now on.
-    pub fn serve_a_space(&self) {
-        self.state.lock().unwrap().space = true;
     }
 
     /// Refuse to assemble the next chunked upload, with `status`.
@@ -546,19 +562,34 @@ fn respond(
     headers: &BTreeMap<String, String>,
     body: Vec<u8>,
 ) -> (u16, Vec<u8>) {
-    if format!("/{path}").starts_with(USER_ENDPOINT) {
+    if state.space.is_none() && format!("/{path}").starts_with(USER_ENDPOINT) {
         state.user_lookups += 1;
         let body = format!(
             r#"{{"ocs":{{"meta":{{"statuscode":200}},"data":{{"id":"{}"}}}}}}"#,
             state.user
         );
         return match headers.get("ocs-apirequest") {
-            Some(_) if state.user_status == 200 => (200, body.into_bytes()),
+            Some(_) if state.user_status == 200 => {
+                (200, state.user_answer.clone().unwrap_or(body).into_bytes())
+            }
             Some(_) => (state.user_status, Vec::new()),
             None => (412, Vec::new()),
         };
     }
+    if format!("/{path}") == GRAPH_ENDPOINT {
+        state.user_lookups += 1;
+        let body = format!(r#"{{"id":"{}"}}"#, state.user);
+        return match state.user_status {
+            _ if state.space.is_none() => (404, Vec::new()),
+            200 => (200, body.into_bytes()),
+            status => (status, Vec::new()),
+        };
+    }
     state.log.push(format!("{method} {path}"));
+    if let (Some(space), true) = (&state.space, path == "graph/v1.0/me/drives") {
+        let body = format!(r#"{{"value":[{{"driveType":"personal","id":"{space}"}}]}}"#);
+        return (200, body.into_bytes());
+    }
     if let Some(index) = state
         .hooks
         .iter()
@@ -578,7 +609,28 @@ fn respond(
     if let Some(upload) = path.strip_prefix(&uploads) {
         return respond_upload(state, method, upload, headers, body);
     }
-    if path.starts_with("remote.php/dav/") {
+    if state.others_look_empty && path.starts_with("remote.php/dav/files/") {
+        // Only the folder itself: nothing is inside, and nothing can be made.
+        let inside = path.matches('/').count() > 3;
+        return match method {
+            "PROPFIND" if !inside => (
+                207,
+                format!(
+                    "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\"><d:response>\
+                     <d:href>/{path}/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/>\
+                     </d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>\
+                     </d:response></d:multistatus>"
+                )
+                .into_bytes(),
+            ),
+            "PROPFIND" => (404, Vec::new()),
+            "MKCOL" if !inside => (405, Vec::new()),
+            _ => (403, Vec::new()),
+        };
+    }
+    if path.starts_with("remote.php/dav/")
+        || state.space.is_some() && path.starts_with("dav/spaces/")
+    {
         return (if method == "MKCOL" { 409 } else { 404 }, Vec::new());
     }
     match method {

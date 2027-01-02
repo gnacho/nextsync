@@ -270,15 +270,15 @@ impl HttpClient {
         })
     }
 
-    /// The description of the signed-in user, `None` when it cannot be read.
-    pub(crate) fn current_user(&self, base: &str) -> Option<Vec<u8>> {
-        let url = format!("{base}{}", crate::user_id::ENDPOINT);
+    /// The id of the signed-in user, `None` when it cannot be read.
+    pub(crate) fn current_user(&self, base: &str, provider: crate::Provider) -> Option<String> {
+        let url = format!("{base}{}", crate::user_id::endpoint(provider));
         let answer = self.fetch(&url, &[("OCS-APIRequest", "true")]);
         let mut body = Vec::new();
         match answer.and_then(|mut a| Ok(a.reader.read_to_end(&mut body)?)) {
-            Ok(_) => Some(body),
+            Ok(_) => crate::user_id::parse_or_say(provider, &body),
             Err(e) => {
-                log::warn!("user id lookup failed, using the login name: {e}");
+                log::warn!("user id lookup failed: {e}");
                 None
             }
         }

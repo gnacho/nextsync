@@ -25,6 +25,7 @@ use crate::core::delete_guard::GuardCheck;
 use crate::core::engine_writes::EngineWrites;
 use crate::core::sync_permit::SyncPermit;
 use crate::core::triggers::{manual_only, CoalescingQueue, Trigger, TriggerSettings};
+use crate::nextcloud::provider::Provider;
 use crate::state::{AppState, StateController};
 use crate::storage::config::{DeleteGuardConfig, SyncConfig};
 use crate::util::i18n::t;
@@ -112,6 +113,9 @@ pub enum SyncOutcome {
     KeyringUnavailable,
     /// No credentials are stored for this account (issue #95).
     NoCredentials,
+    /// The server gives the login to another user than the one this folder was
+    /// synchronized with (issue #396).
+    AnotherUser,
     /// Another configured folder uses the same local folder (issue #371).
     ConfiguredTwice,
     /// The synchronization failed (any other error).
@@ -268,6 +272,8 @@ type DeleteReviewCallback = Rc<dyn Fn(bool, Option<DeleteAlert>)>;
 
 struct SchedulerInner {
     state: StateController,
+    /// Decides what a rejected credential is explained with (issue #395).
+    provider: Provider,
     permit: Option<SyncPermit>,
     queue: CoalescingQueue,
     source: Rc<RefCell<dyn TimeoutSource>>,
@@ -388,6 +394,7 @@ impl Scheduler {
     ) -> Self {
         let inner = SchedulerInner {
             state,
+            provider: Provider::default(),
             permit: sync_permit,
             queue: CoalescingQueue::new(),
             source: source.clone(),
@@ -556,6 +563,11 @@ impl Scheduler {
     /// external-engine scan before every run.
     pub fn set_local_root(&self, local_root: Option<std::path::PathBuf>) {
         self.inner.borrow_mut().local_root = local_root;
+    }
+
+    /// Tell the scheduler which kind of server the account signs in to.
+    pub fn set_provider(&self, provider: Provider) {
+        self.inner.borrow_mut().provider = provider;
     }
 
     /// Apply fresh synchronization settings to the scheduler and its runner.
@@ -818,10 +830,8 @@ impl SchedulerInner {
         // the server until it trips the brute-force protection.
         if self.auth_required && trigger != Trigger::Manual {
             self.queue.add(trigger);
-            self.state.set(
-                AppState::AuthRequired,
-                t("Credentials rejected. Sign in again in Account settings."),
-            );
+            self.state
+                .set(AppState::AuthRequired, self.credentials_rejected());
             return;
         }
         // Issue #179: while the account server is unreachable, automatic
@@ -1096,10 +1106,8 @@ impl SchedulerInner {
         // (permit release, cooldown finish).
         if self.auth_required && !reasons.contains(&Trigger::Manual) {
             self.queue.extend(reasons.iter().copied());
-            self.state.set(
-                AppState::AuthRequired,
-                t("Credentials rejected. Sign in again in Account settings."),
-            );
+            self.state
+                .set(AppState::AuthRequired, self.credentials_rejected());
             return StartAttempt::Aborted;
         }
         if self.delete_alert.is_some() && !self.delete_bypass_once {
@@ -1276,10 +1284,8 @@ impl SchedulerInner {
                 // inotify triggers stop retrying a dead password.
                 self.auth_required = true;
                 self.consecutive_failing_syncs += 1;
-                self.state.set(
-                    AppState::AuthRequired,
-                    t("Credentials rejected. Sign in again in Account settings."),
-                );
+                self.state
+                    .set(AppState::AuthRequired, self.credentials_rejected());
                 (false, false)
             }
             SyncOutcome::NoCredentials => {
@@ -1311,6 +1317,15 @@ impl SchedulerInner {
                     AppState::KeyringUnavailable,
                     t("No password keyring service. Install or start one to synchronize."),
                 );
+                (false, false)
+            }
+            SyncOutcome::AnotherUser => {
+                self.keyring_locked = false;
+                self.auth_required = false;
+                self.server_unreachable = false;
+                self.consecutive_failing_syncs = 0;
+                self.last_outcome = Some(SyncOutcome::AnotherUser);
+                self.show_another_user();
                 (false, false)
             }
             SyncOutcome::ConfiguredTwice => {
@@ -1582,6 +1597,16 @@ impl SchedulerInner {
         self.quiet_source = Some(id);
     }
 
+    /// What a folder says once the server rejects its credentials. An
+    /// OpenCloud App Token always expires, so that is named too.
+    fn credentials_rejected(&self) -> String {
+        let message = t("Credentials rejected. Sign in again in Account settings.");
+        match self.provider {
+            Provider::OpenCloud => format!("{message} {}", t("The App Token may have expired.")),
+            Provider::Nextcloud => message.to_string(),
+        }
+    }
+
     /// Change an environment setting, then run the work it was holding back.
     fn update_gate(&mut self, change: impl FnOnce(&mut Self)) {
         let before = self.environment_gate(false);
@@ -1698,10 +1723,10 @@ impl SchedulerInner {
             self.state
                 .set(AppState::Offline, t("Waiting for a network connection"));
         } else if self.auth_required {
-            self.state.set(
-                AppState::AuthRequired,
-                t("Credentials rejected. Sign in again in Account settings."),
-            );
+            self.state
+                .set(AppState::AuthRequired, self.credentials_rejected());
+        } else if self.last_outcome == Some(SyncOutcome::AnotherUser) {
+            self.show_another_user();
         } else if self.manual_only() {
             self.state.set(
                 AppState::IdleManualOnly,
@@ -1724,6 +1749,13 @@ impl SchedulerInner {
         } else {
             self.state.set(AppState::IdleOk, t("Synchronized"));
         }
+    }
+
+    fn show_another_user(&mut self) {
+        self.state.set(
+                AppState::AnotherUser,
+                t("This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."),
+            );
     }
 
     fn notify_delete_review(&self, raised: bool, alert: Option<&DeleteAlert>) {
@@ -4121,6 +4153,35 @@ mod tests {
         assert_eq!(runner.0.borrow().start_calls, 3);
         finish(&runner, SyncOutcome::Success);
         assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
+    }
+
+    /// Issue #396: neither a rejected password nor a network problem. Nothing
+    /// retries on its own, and the next run that goes well clears it.
+    #[test]
+    fn another_user_has_its_own_error_until_the_right_one_is_back() {
+        for back in [Some(Trigger::RemoteInterval), None] {
+            let (scheduler, source, runner) = make_scheduler(None);
+            scheduler.request(Trigger::Startup);
+            run_idle(&source);
+            finish(&runner, SyncOutcome::AnotherUser);
+            drain(&source);
+
+            assert_eq!(runner.0.borrow().start_calls, 1, "it does not retry");
+            let snapshot = scheduler.state().snapshot();
+            assert_eq!(snapshot.state, AppState::AnotherUser);
+            assert!(snapshot.message.contains("belongs to another user"));
+            assert!(!scheduler.auth_required());
+
+            match back {
+                Some(trigger) => scheduler.request(trigger),
+                None => scheduler.credentials_renewed(),
+            }
+            run_idle(&source);
+            assert_eq!(runner.0.borrow().start_calls, 2);
+            finish(&runner, SyncOutcome::Success);
+            drain(&source);
+            assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
+        }
     }
 
     fn drain(source: &Rc<RefCell<FakeTimeoutSource>>) {
