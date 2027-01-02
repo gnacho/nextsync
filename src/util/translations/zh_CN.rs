@@ -628,6 +628,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("not synchronized, rename them without backslashes or unreadable characters", "项未同步，请重命名，去掉反斜杠或无法识别的字符"),
     ("not synchronized, the name cannot be used on this system", "项未同步，此系统无法使用该名称"),
     ("not uploaded, the storage on the server is full", "项未上传，服务器存储空间已满"),
+    ("partial downloads of files no longer on the server, delete them if you do not need them", "项未下载完的内容，对应文件已不在服务器上，如不需要请删除"),
     ("server state not checked", "未检查服务器状态"),
     ("shared", "共享"),
     ("still on the server", "仍在服务器上"),

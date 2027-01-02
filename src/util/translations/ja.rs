@@ -672,6 +672,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("not synchronized, the name cannot be used on this system", "件は同期されていません。このシステムでは使用できない名前です"),
     ("not uploaded, the storage on the server is full", "件はアップロードされていません。サーバーのストレージがいっぱいです"),
     ("notify_push", "notify_push"),
+    ("partial downloads of files no longer on the server, delete them if you do not need them", "件の未完了のダウンロードがあります。元のファイルはサーバーにありません。不要な場合は削除してください"),
     ("server state not checked", "サーバーの状態は未確認"),
     ("shared", "共有"),
     ("still on the server", "サーバーに残っています"),

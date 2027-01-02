@@ -2879,6 +2879,9 @@ msgstr "niezsynchronizowane, zmień nazwy, usuwając ukośniki odwrotne i nieczy
 msgid "not uploaded, the storage on the server is full"
 msgstr "nieprzesłane, pamięć na serwerze jest pełna"
 
+msgid "partial downloads of files no longer on the server, delete them if you do not need them"
+msgstr "niedokończone pobrania plików, których nie ma już na serwerze, usuń je, jeśli ich nie potrzebujesz"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "Domyślny folder zdalny nakładałby się na już synchronizowany. Wybierz folder zdalny."
 

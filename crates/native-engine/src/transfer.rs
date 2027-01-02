@@ -574,18 +574,6 @@ fn discard_part(part: &Path) {
     let _ = std::fs::remove_file(version_sidecar(part));
 }
 
-/// Remove what unfinished downloads left in `dir`. The version marker tells a
-/// part file of the engine from one of the user.
-pub(crate) fn discard_leftovers(dir: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.to_string_lossy().ends_with(".part.etag") {
-            discard_part(&path.with_extension(""));
-        }
-    }
-    Ok(())
-}
-
 /// Where the bytes of `dest` wait until all of them are here. The name is our
 /// own, because `<name>.part` may be a file of the user, and short, because
 /// that one does not fit next to a long name (#386). It depends on nothing but

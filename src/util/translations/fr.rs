@@ -672,6 +672,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("not synchronized, the name cannot be used on this system", "non synchronisé(s), le nom ne peut pas être utilisé sur ce système"),
     ("not uploaded, the storage on the server is full", "non envoyés, l'espace de stockage du serveur est plein"),
     ("notify_push", "notify_push"),
+    ("partial downloads of files no longer on the server, delete them if you do not need them", "téléchargements partiels de fichiers qui ne sont plus sur le serveur, supprimez-les si vous n'en avez pas besoin"),
     ("server state not checked", "état sur le serveur non vérifié"),
     ("shared", "partagé"),
     ("still on the server", "toujours sur le serveur"),

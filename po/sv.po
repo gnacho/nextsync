@@ -2879,6 +2879,9 @@ msgstr "inte synkroniserade, byt namn utan omvända snedstreck eller oläsliga t
 msgid "not uploaded, the storage on the server is full"
 msgstr "inte uppladdade, lagringen på servern är full"
 
+msgid "partial downloads of files no longer on the server, delete them if you do not need them"
+msgstr "ofullständiga hämtningar av filer som inte längre finns på servern, ta bort dem om du inte behöver dem"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "Standardmappen på servern skulle överlappa en mapp som du redan synkroniserar. Välj en fjärrmapp."
 

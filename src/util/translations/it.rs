@@ -628,6 +628,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("not synchronized, rename them without backslashes or unreadable characters", "non sincronizzati, rinominali senza barre rovesciate né caratteri illeggibili"),
     ("not synchronized, the name cannot be used on this system", "non sincronizzati, il nome non può essere usato su questo sistema"),
     ("not uploaded, the storage on the server is full", "non caricati, lo spazio di archiviazione sul server è esaurito"),
+    ("partial downloads of files no longer on the server, delete them if you do not need them", "download parziali di file non più presenti sul server, eliminali se non ti servono"),
     ("server state not checked", "stato sul server non verificato"),
     ("shared", "condivisa"),
     ("still on the server", "è ancora sul server"),
