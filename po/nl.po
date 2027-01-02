@@ -2431,6 +2431,10 @@ msgid "The missing files could not be restored. Nothing was changed."
 msgstr "De ontbrekende bestanden konden niet worden hersteld. Er is niets gewijzigd."
 
 #: src/core/scheduler.rs
+msgid "The missing files could not be restored. Nothing was changed. Try again in a moment."
+msgstr "De ontbrekende bestanden konden niet worden hersteld. Er is niets gewijzigd. Probeer het over een moment opnieuw."
+
+#: src/core/scheduler.rs
 msgid "Synchronization is paused"
 msgstr "Synchronisatie is gepauzeerd"
 
@@ -2893,3 +2897,19 @@ msgstr "De server meldde een interne fout (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "De server is momenteel niet beschikbaar (HTTP {status})"
+
+#: src/nextcloud/api.rs
+msgid "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so."
+msgstr "Het certificaat van de server is ongeldig of wordt niet vertrouwd. Deze computer moet de instantie vertrouwen die het heeft ondertekend, en het certificaat moet binnen de geldigheidsperiode vallen en overeenkomen met het adres van de server. Ook dan kan een zelfondertekend certificaat worden geweigerd."
+
+#: src/ui/setup.rs
+msgid "The remote folder could not be checked."
+msgstr "De externe map kon niet worden gecontroleerd."
+
+#: src/ui/safety_review.rs
+msgid "The remote folder could not be checked. If it contains files, they will be merged with the local ones."
+msgstr "De externe map kon niet worden gecontroleerd. Als deze bestanden bevat, worden ze samengevoegd met de lokale bestanden."
+
+#: src/ui/setup.rs
+msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
+msgstr "Nu {account} verbinden en {count} map(pen) ({folders}) synchroniseren?"

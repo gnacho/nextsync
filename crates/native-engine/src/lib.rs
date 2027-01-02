@@ -22,6 +22,13 @@ mod unsynced;
 pub mod unsynced_local;
 pub mod user_id;
 
+// The server of the tests in `tests/`, for those that need to get inside a run.
+#[cfg(test)]
+extern crate self as native_engine;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
 pub use db::{DbEntry, StateDb};
 pub use engine::{account_identity, Engine, SyncSummary};
 pub use http::HttpClient;

@@ -697,7 +697,7 @@ fn change_journal<T>(
     let changed = native_engine::StateDb::open_unchecked(&journal).and_then(|db| change(&db));
     if changed.as_ref().is_err_and(|e| e.is_damaged_journal()) {
         std::thread::spawn(move || {
-            if let Err(error) = native_engine::StateDb::open(&journal) {
+            if let Err(error) = native_engine::StateDb::repair(&journal) {
                 eprintln!("{error}");
             }
         });
@@ -1518,6 +1518,24 @@ mod tests {
 
     /// Give `path` a second row that the index does not know.
     fn repeat_behind_the_index(journal: &Path, path: &str) {
+        behind_the_index(
+            journal,
+            &format!("INSERT INTO entries SELECT * FROM entries WHERE path = '{path}';"),
+        );
+    }
+
+    /// The first two rows change places, which the quick check does not see.
+    fn exchange_behind_the_index(journal: &Path, _: &str) {
+        behind_the_index(
+            journal,
+            "UPDATE entries SET rowid = -1 WHERE rowid = 1;
+             UPDATE entries SET rowid = 1 WHERE rowid = 2;
+             UPDATE entries SET rowid = 2 WHERE rowid = -1;",
+        );
+    }
+
+    /// Run `change` while the entries have no index, so the index misses it.
+    fn behind_the_index(journal: &Path, change: &str) {
         let db = rusqlite::Connection::open(journal).expect("open");
         let (root, sql): (i64, String) = db
             .query_row(
@@ -1533,7 +1551,7 @@ mod tests {
              UPDATE sqlite_schema SET sql = replace(sql, ' PRIMARY KEY', '')
                  WHERE name = 'entries';
              PRAGMA writable_schema = RESET;
-             INSERT INTO entries SELECT * FROM entries WHERE path = '{path}';
+             {change}
              PRAGMA writable_schema = ON;
              UPDATE sqlite_schema SET sql = '{sql}' WHERE name = 'entries';
              INSERT INTO sqlite_schema(type, name, tbl_name, rootpage, sql)
@@ -1576,14 +1594,18 @@ mod tests {
             |guard, _| guard.restore_from_server().map(|_| ()),
             |guard, file| guard.forget(&[file.to_path_buf()]),
         ];
-        for forget in ways {
+        let damages: [fn(&Path, &str); 2] = [repeat_behind_the_index, exchange_behind_the_index];
+        for (forget, damage) in ways
+            .iter()
+            .flat_map(|way| damages.map(|damage| (way, damage)))
+        {
             let dir = root();
             let files = named(10);
             write_files(dir.path(), &refs(&files));
             let (guard, _manifest_dir) = guard_excluding_state_dir(dir.path(), guard_config(1, 60));
             journal(dir.path(), &files);
             let path = dir.path().join(".nextsync/state.db");
-            repeat_behind_the_index(&path, &files[0]);
+            damage(&path, &files[0]);
             let file = dir.path().join(&files[0]);
             fs::remove_file(&file).expect("remove");
 
