@@ -3115,6 +3115,10 @@ msgid "not synchronized, the name cannot be used on this system"
 msgstr "не синхронизировано: такое имя нельзя использовать в этой системе"
 
 #: src/nextcloud/native_runner.rs
+msgid "Not synchronized until the disk that was mounted or removed there is back as it was:"
+msgstr "Не синхронизируется, пока подключённый или отключённый там диск не вернётся в прежнее состояние:"
+
+#: src/nextcloud/native_runner.rs
 msgid "Some deletions are not applied while these names exist:"
 msgstr "Некоторые удаления не применяются, пока существуют эти имена:"
 

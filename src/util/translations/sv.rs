@@ -307,6 +307,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Not Synchronized Yet", "Inte synkroniserad än"),
     ("Not connected", "Inte ansluten"),
     ("Not enough free space on the server.", "Det finns inte tillräckligt med ledigt utrymme på servern."),
+    ("Not synchronized until the disk that was mounted or removed there is back as it was:", "Synkroniseras inte förrän disken som monterades eller togs bort där är som förut igen:"),
     ("Not synchronized yet", "Inte synkroniserad än"),
     ("Not yet synchronized", "Inte synkroniserad än"),
     ("Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again.", "Ingenting synkroniseras. Filen har inte ändrats: rätta eller flytta den och öppna sedan NextSync igen."),
