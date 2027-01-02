@@ -807,7 +807,7 @@ fn an_empty_journal_of_a_synced_folder_is_told_and_loses_nothing() {
     let summary = synced.run_newest(|_| {}).unwrap();
 
     let note = summary.journal_rebuilt.clone().unwrap();
-    assert!(note.contains("was empty"), "{note}");
+    assert!(note.contains("was lost"), "{note}");
     assert!(note.ends_with("Files deleted recently may come back"));
     assert_eq!((summary.deleted_local, summary.deleted_remote), (0, 0));
     assert!(synced.local(0).is_file());
@@ -865,17 +865,34 @@ fn an_empty_journal_of_an_interrupted_first_sync_is_not_told() {
     assert_eq!(summary.downloaded, 1);
 }
 
-/// Removing the journal is how a folder starts over, in the app too.
 #[test]
-fn a_journal_that_was_removed_is_a_first_sync() {
+fn a_missing_journal_of_a_synced_folder_is_told_and_loses_nothing() {
     let synced = Synced::new();
+    empty(&synced);
     std::fs::remove_file(synced.journal()).unwrap();
-    let mut cfg = synced.config();
-    cfg.dry_run = true;
-    Engine::new(cfg)
-        .run(&NullSink, &CancelToken::new())
-        .unwrap();
+    std::fs::remove_file(synced.local(0)).unwrap();
+    std::fs::write(synced.local(1), "edited here").unwrap();
+    filetime::set_file_mtime(synced.local(1), filetime::FileTime::from_unix_time(1, 0)).unwrap();
+    synced.server.write(&path_on_server(1), "edited there");
+    synced.server.remove(&path_on_server(2));
+
+    let summary = synced.run_newest(|_| {}).unwrap();
+
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!((summary.deleted_local, summary.deleted_remote), (0, 0));
+    assert!(synced.local(0).is_file() && synced.local(2).is_file());
+    assert!(synced.holds("edited here") && synced.holds("edited there"));
     assert_eq!(synced.sync().journal_rebuilt, None);
+}
+
+/// The app sets the journal aside when a folder is removed or starts over.
+#[test]
+fn a_journal_that_was_set_aside_is_a_first_sync() {
+    let synced = Synced::new();
+    assert!(native_engine::db::set_aside(&synced.journal()).unwrap());
+    assert!(!synced.beside(".synced").exists());
+    assert_eq!(synced.sync().journal_rebuilt, None);
+    assert!(synced.beside(".synced").is_file());
 }
 
 #[test]

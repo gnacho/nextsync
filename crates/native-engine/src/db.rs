@@ -26,7 +26,7 @@ const REBUILT: &str = "rebuilt";
 const SYNCED: &str = ".synced";
 
 /// What to tell the user about a journal that lost everything.
-const EMPTY: &str = "the synchronization history was empty and has been started again. \
+const EMPTY: &str = "the synchronization history was lost and has been started again. \
                      Files deleted recently may come back";
 
 /// Every open pays for `quick_check`, which finds an index with missing or
@@ -107,16 +107,13 @@ impl StateDb {
     /// sets them aside when a folder is added, so the ones that get here belong
     /// to a folder that was already configured, and are adopted.
     ///
-    /// A journal with nothing in it, of a folder that has finished a run with
+    /// An empty or missing journal, of a folder that has finished a run with
     /// this remote, lost its history: it starts again as a rebuilt one (#485).
+    /// Whoever wants a folder to start over uses [`set_aside`].
     ///
     /// A dry run changes nothing: it plans against an empty journal instead.
     pub fn open_for(path: &Path, identity: &str, dry_run: bool) -> Result<Self> {
         let mark = with_suffix(path, SYNCED);
-        if !dry_run && !path.exists() {
-            // Whoever removed the journal wants to start over.
-            remove_if_present(&mark)?;
-        }
         let db = if dry_run {
             Self::open_for_dry_run(path)?
         } else {
@@ -140,7 +137,7 @@ impl StateDb {
                 db.set_meta(IDENTITY, identity)?;
                 tx.commit()?;
                 if lost {
-                    eprintln!("{} was empty: starting again", path.display());
+                    eprintln!("{} was empty or missing: starting again", path.display());
                 }
                 return Ok(db);
             }
@@ -896,6 +893,18 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// has no history, and the older one may. Returns whether there was a journal. Fails,
 /// without touching it, while somebody else has it open.
 pub fn set_aside(path: &Path) -> Result<bool> {
+    let found = set_journal_aside(path)?;
+    forget_synced(path)?;
+    Ok(found)
+}
+
+/// Remove the mark of [`StateDb::mark_synced`], so that the engine does not
+/// miss a journal that was removed on purpose (#485).
+pub fn forget_synced(path: &Path) -> Result<()> {
+    remove_if_present(&with_suffix(path, SYNCED))
+}
+
+fn set_journal_aside(path: &Path) -> Result<bool> {
     if !path.exists() {
         return Ok(false);
     }
@@ -1093,8 +1102,8 @@ mod tests {
         assert_eq!(kept.count().unwrap(), 1);
     }
 
-    /// Issue #485: only the mark of this remote, and only while nobody removed
-    /// the journal, tells that an empty one lost its history.
+    /// Issue #485: only the mark of this remote, until the journal is set
+    /// aside, tells that an empty or missing one lost its history.
     #[test]
     fn an_empty_journal_counts_as_lost_only_with_its_own_mark() {
         let dir = tempfile::tempdir().unwrap();
@@ -1111,6 +1120,12 @@ mod tests {
 
         std::fs::write(&path, "").unwrap();
         assert!(!recovering("two"));
+        StateDb::mark_synced(&path, "two").unwrap();
+        std::fs::write(&path, "").unwrap();
+        assert!(!recovering("one"), "the folder went to another remote");
+        std::fs::write(&path, "").unwrap();
+        assert!(recovering("two"));
+        StateDb::mark_synced(&path, "one").unwrap();
         std::fs::write(&path, "").unwrap();
         assert!(recovering("one"));
         assert!(recovering("one"), "until a run finishes");
@@ -1120,9 +1135,33 @@ mod tests {
         drop(StateDb::open_unchecked(&path).unwrap());
         assert!(recovering("one"));
 
-        assert!(set_aside(&path).unwrap());
-        assert!(!recovering("one"));
-        assert!(!mark.exists());
+        remove_database(&path).unwrap();
+        assert!(recovering("one"), "missing");
+
+        // With rows it lost nothing but the name of its remote.
+        let db = StateDb::open(&path).unwrap();
+        db.conn.execute("DELETE FROM meta", []).unwrap();
+        db.upsert(&DbEntry {
+            path: "a".into(),
+            is_dir: false,
+            size: 1,
+            mtime: 1,
+            etag: String::new(),
+            fileid: None,
+            inode: 1,
+        })
+        .unwrap();
+        drop(db);
+        assert!(!recovering("one"), "it has rows");
+
+        for _ in 0..2 {
+            set_aside(&path).unwrap();
+            assert!(!mark.exists());
+            assert!(!recovering("one"));
+            // Also when the journal itself is already gone.
+            StateDb::mark_synced(&path, "one").unwrap();
+            remove_database(&path).unwrap();
+        }
     }
 
     #[test]
