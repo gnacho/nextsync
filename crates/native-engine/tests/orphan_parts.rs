@@ -256,6 +256,8 @@ fn files_that_look_like_partial_downloads_of_others_stay() {
         assert_eq!(std::fs::read_to_string(part).unwrap(), "theirs");
     }
     assert_eq!(first.leftovers.len(), 2, "{:?}", first.leftovers);
+    // A warning is not a deletion.
+    assert_eq!((first.deleted_local, first.deleted_remote), (0, 0));
     // Said once.
     assert!(sync(&server, root).leftovers.is_empty());
 }
@@ -406,6 +408,21 @@ fn a_folder_deleted_on_the_server_keeps_part_files_of_others() {
     assert!(!temp_path(&root.join("docs/video.mp4")).exists());
     assert!(!root.join("docs/keep.txt").exists());
     assert!(!server.exists("docs"), "the folder went up again");
+}
+
+/// The path of a noted download, but not the version noted there.
+#[test]
+fn a_folder_deleted_on_the_server_keeps_a_part_with_another_version() {
+    let (server, root) = cut_in_docs(false);
+    let part = temp_path(&root.path().join("docs/video.mp4"));
+    leave(&part, "\"another\"");
+    for gone in ["docs/video.mp4", "docs/keep.txt", "docs"] {
+        server.remove(gone);
+    }
+
+    sync(&server, root.path());
+
+    assert_eq!(std::fs::read_to_string(&part).unwrap(), "theirs");
 }
 
 /// The server cannot be asked about the file, but it did delete the folder.
