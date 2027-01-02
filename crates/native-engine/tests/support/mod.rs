@@ -10,14 +10,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const USER_ENDPOINT: &str = "/ocs/v2.php/cloud/user";
-/// `getlastmodified` of every file, and the same instant in epoch seconds.
-const MODIFIED: &str = "Sun, 06 Nov 1994 08:49:37 GMT";
+/// `getlastmodified` of every file, unless told otherwise.
 pub const MODIFIED_EPOCH: i64 = 784_111_777;
 
 struct Node {
     content: Option<Vec<u8>>,
     etag: u64,
     id: u64,
+    mtime: i64,
+    processing: bool,
 }
 
 struct Failure {
@@ -59,6 +60,15 @@ struct State {
     moves_change_etags: bool,
     /// A change only moves the ETag of the entry and of its folder.
     etags_stay_below: bool,
+    /// Files keep the date sent with them, as on a real server.
+    keeps_dates: bool,
+    /// An upload is answered without its ETag.
+    hides_upload_etags: bool,
+    /// An upload stays in post-processing until told otherwise.
+    processes_uploads: bool,
+    /// How every PROPFIND is answered once a file has been uploaded.
+    listings_after_upload: Option<u16>,
+    uploaded: bool,
     /// The `Destination` of every file moved, as it was sent.
     destinations: Vec<String>,
 }
@@ -92,9 +102,26 @@ impl State {
         self.clock += 1;
         let id = self.nodes.get(path).map_or(self.clock, |node| node.id);
         let etag = 0;
-        self.nodes
-            .insert(path.to_string(), Node { content, etag, id });
+        let node = Node {
+            content,
+            etag,
+            id,
+            mtime: MODIFIED_EPOCH,
+            processing: false,
+        };
+        self.nodes.insert(path.to_string(), node);
         self.touch(path);
+    }
+
+    fn receive(&mut self, path: &str, content: Vec<u8>, headers: &BTreeMap<String, String>) {
+        self.put(path, Some(content));
+        self.uploaded = true;
+        let (dates, processing) = (self.keeps_dates, self.processes_uploads);
+        let node = self.nodes.get_mut(path).unwrap();
+        node.processing = processing;
+        if let Some(mtime) = headers.get("x-oc-mtime").filter(|_| dates) {
+            node.mtime = mtime.parse().unwrap();
+        }
     }
 
     fn is_folder(&self, path: &str) -> bool {
@@ -184,6 +211,42 @@ impl Server {
             .lock()
             .unwrap()
             .put(path, Some(content.as_bytes().to_vec()));
+    }
+
+    /// Whether to keep the date of every upload from now on.
+    pub fn keep_dates(&self, keep: bool) {
+        self.state.lock().unwrap().keeps_dates = keep;
+    }
+
+    /// Set the date of a file, as the upload of another client would.
+    pub fn set_date(&self, path: &str, mtime: i64) {
+        let mut state = self.state.lock().unwrap();
+        state.nodes.get_mut(path).unwrap().mtime = mtime;
+    }
+
+    /// Answer uploads without an ETag from now on.
+    pub fn hide_upload_etags(&self) {
+        self.state.lock().unwrap().hides_upload_etags = true;
+    }
+
+    /// Answer every PROPFIND with `status` once a file has been uploaded, or
+    /// as usual again with `None`.
+    pub fn fail_listings_after_upload(&self, status: Option<u16>) {
+        let mut state = self.state.lock().unwrap();
+        state.listings_after_upload = status;
+        state.uploaded = false;
+    }
+
+    /// Leave every upload in post-processing from now on, as OpenCloud does.
+    pub fn process_uploads(&self) {
+        self.state.lock().unwrap().processes_uploads = true;
+    }
+
+    /// While a file is in post-processing, OpenCloud lists it with `425 TOO
+    /// EARLY` and answers 425 to a GET. Its ETag does not change afterwards.
+    pub fn set_processing(&self, path: &str, processing: bool) {
+        let mut state = self.state.lock().unwrap();
+        state.nodes.get_mut(path).unwrap().processing = processing;
     }
 
     /// Delete a file or a whole collection, as another client would.
@@ -360,6 +423,7 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
     let (etag, pace, answer_delay) = {
         let state = shared.lock().unwrap();
         let etag = state.nodes.get(&path).map(|node| node.etag);
+        let etag = etag.filter(|_| method != "PUT" || !state.hides_upload_etags);
         (etag, state.pace, state.answer_delay)
     };
     if method == "PUT" {
@@ -438,6 +502,9 @@ fn respond(
     }
     match method {
         "PROPFIND" => {
+            if let Some(status) = state.listings_after_upload.filter(|_| state.uploaded) {
+                return (status, Vec::new());
+            }
             if !state.nodes.contains_key(path) {
                 return (404, Vec::new());
             }
@@ -461,10 +528,16 @@ fn respond(
                 } else {
                     ""
                 };
+                let modified = http_date(node.mtime);
+                let status = if node.processing {
+                    "425 TOO EARLY"
+                } else {
+                    "200 OK"
+                };
                 xml.push_str(&format!(
                     "<d:response><d:href>/remote.php/dav/files/{user}/{name}{slash}</d:href><d:propstat><d:prop>\
-                     <d:getetag>\"e{}\"</d:getetag><d:getlastmodified>{MODIFIED}</d:getlastmodified>\
-                     <oc:fileid>{}</oc:fileid>{kind}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+                     <d:getetag>\"e{}\"</d:getetag><d:getlastmodified>{modified}</d:getlastmodified>\
+                     <oc:fileid>{}</oc:fileid>{kind}</d:prop><d:status>HTTP/1.1 {status}</d:status></d:propstat></d:response>",
                     node.etag, node.id
                 ));
             }
@@ -472,6 +545,9 @@ fn respond(
             (207, xml.into_bytes())
         }
         "GET" => {
+            if state.nodes.get(path).is_some_and(|n| n.processing) {
+                return (425, Vec::new());
+            }
             let Some(content) = state.nodes.get(path).and_then(|n| n.content.clone()) else {
                 return (404, Vec::new());
             };
@@ -507,7 +583,7 @@ fn respond(
             if !state.is_folder(&parent(path)) {
                 return (409, Vec::new());
             }
-            state.put(path, Some(body));
+            state.receive(path, body, headers);
             (201, Vec::new())
         }
         "MKCOL" => {
@@ -587,9 +663,38 @@ fn respond_upload(
                 }
                 !mine
             });
-            state.put(target, Some(content));
+            state.receive(target, content, headers);
             (201, Vec::new())
         }
         _ => (404, Vec::new()),
     }
+}
+
+/// Without the name of the day, which nobody reads.
+fn http_date(epoch: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let leap = |year: i64| (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let (mut days, seconds) = (epoch.div_euclid(86_400), epoch.rem_euclid(86_400));
+    let mut year = 1970;
+    while days >= 365 + i64::from(leap(year)) {
+        days -= 365 + i64::from(leap(year));
+        year += 1;
+    }
+    let february = 28 + i64::from(leap(year));
+    let lengths = [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut month = 0;
+    while days >= lengths[month] {
+        days -= lengths[month];
+        month += 1;
+    }
+    format!(
+        "Day, {:02} {} {year} {:02}:{:02}:{:02} GMT",
+        days + 1,
+        MONTHS[month],
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
 }

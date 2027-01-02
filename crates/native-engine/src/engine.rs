@@ -542,6 +542,18 @@ fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
     }
 }
 
+/// Make sure that `copy`, put back under its old name, is seen as an edit. The
+/// journal has `size` and `mtime` there, and an edit is told by those (#433).
+/// Two seconds, because FAT rounds the date down to an even one.
+fn tell_apart(copy: &Path, size: u64, mtime: i64) -> std::io::Result<()> {
+    let meta = std::fs::metadata(copy)?;
+    if meta.len() == size && mtime_of_meta(&meta) == Some(mtime) {
+        std::fs::File::open(copy)?
+            .set_modified(meta.modified()? + std::time::Duration::from_secs(2))?;
+    }
+    Ok(())
+}
+
 struct Endpoints {
     /// WebDAV root of the synced folder, no trailing slash.
     remote_root: String,
@@ -1425,11 +1437,18 @@ impl Engine {
                 if let Some(parent) = dst.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                if src.exists() && crate::rename::move_file(&src, &dst)?.is_some() {
-                    progress("conflict", to);
-                    *conflicts += 1;
+                let mut set_aside = None;
+                if src.exists() {
+                    set_aside = crate::rename::move_file(&src, &dst)?;
                 }
                 db.rename(from, to)?;
+                if let Some(copy) = set_aside {
+                    progress("conflict", to);
+                    *conflicts += 1;
+                    if let Some(entry) = db.entry(to)? {
+                        tell_apart(&copy, entry.size, entry.mtime)?;
+                    }
+                }
                 Ok(())
             }
             Action::MoveRemote { from, to } => {
@@ -1508,7 +1527,11 @@ impl Engine {
                     Some(copy) if db.recovering()? && same_content(&copy, &dest)? => {
                         std::fs::remove_file(copy)?;
                     }
-                    _ => *conflicts += 1,
+                    Some(copy) => {
+                        *conflicts += 1;
+                        tell_apart(&copy, meta.size, meta.mtime)?;
+                    }
+                    None => *conflicts += 1,
                 }
                 Ok(())
             }

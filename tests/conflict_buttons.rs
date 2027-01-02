@@ -212,7 +212,14 @@ fn same_size_and_second_is_uploaded() {
     let (server, root) = conflicted_alike();
     let bin = tempdir().unwrap();
     let found = conflicts(root.path());
+    let date = || {
+        let meta = fs::metadata(root.path().join("informe.docx")).unwrap();
+        meta.modified().unwrap()
+    };
+    let before = date();
     assert_eq!(keep(Side::Local, &found, &into(&bin)), (1, 0));
+    // FAT keeps the date in steps of two seconds.
+    assert!(date() >= before + Duration::from_secs(2));
     sync(&server, root.path());
     assert_eq!(server.read("informe.docx").unwrap(), "AAAA local");
 }
