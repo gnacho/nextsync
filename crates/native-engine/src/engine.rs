@@ -3,12 +3,12 @@
 use crate::db::{DbEntry, StateDb};
 use crate::http::{percent_encode_path, HttpClient, HttpOptions, RemoteEntry};
 use crate::local::{scan_all, LocalEntry};
-use crate::mounts::{covers, Mounts};
+use crate::mounts::{covers, Mounts, Sides};
 use crate::reconcile::{
     deletes_of_locally_renamed_files, deletes_of_renamed_files, reconcile, same_mtime, sort_plan,
     Action,
 };
-use crate::unsynced::Rejected;
+use crate::unsynced::{within, Rejected};
 use crate::{
     CancelToken, ConflictPolicy, EngineConfig, Error, ExitState, Progress, ProgressSink, Provider,
     Result, ServerFailure,
@@ -167,6 +167,12 @@ pub fn filter_blacklisted(
 /// trustworthy (#389).
 const FULL_WALK: &str = "full_walk";
 const FULL_WALK_DONE: &str = "1";
+
+/// The filters the stored ETags were settled with (#384).
+pub(crate) const FILTERS: &str = "filters";
+
+/// Set from a change of filters until a run has reconciled everything.
+const FILTERS_CHANGED: &str = "filters_changed";
 
 /// The remote entries, whether they are the whole tree, the directories that
 /// could not be listed, the server error behind one of them and the entries that
@@ -590,6 +596,29 @@ const TOLD_UNSYNCED: &str = "unsynced_local";
 /// none, and it is never stored.
 const UNKNOWN_ETAG: &str = "(unknown)";
 
+/// Files on both sides that the journal does not know, as conflicts. Nothing
+/// that is known about them here tells that they are equal, not even the same
+/// size and date, so the conflict compares them once it has both.
+fn keep_both_strangers(
+    plan: Vec<Action>,
+    loc: &BTreeMap<&str, &LocalEntry>,
+    rem: &BTreeMap<&str, &RemoteEntry>,
+    journal: &BTreeMap<&str, &DbEntry>,
+) -> Vec<Action> {
+    plan.into_iter()
+        .map(|action| match &action {
+            Action::Upload { rel } | Action::Download { rel, .. } | Action::RecordOnly { rel }
+                if loc.get(rel.as_str()).is_some_and(|l| !l.is_dir)
+                    && rem.get(rel.as_str()).is_some_and(|r| !r.is_dir)
+                    && !journal.contains_key(rel.as_str()) =>
+            {
+                Action::Conflict { rel: rel.clone() }
+            }
+            _ => action,
+        })
+        .collect()
+}
+
 fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
     use std::io::{BufRead, BufReader};
     let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
@@ -703,7 +732,64 @@ impl Engine {
         if let (Some(user), false) = (&user, self.cfg.dry_run) {
             db.adopt_user(user)?;
         }
-        let mut db_entries = db.load_all()?;
+        let (mut db_entries, out_of_scope): (Vec<_>, Vec<_>) = db
+            .load_all()?
+            .into_iter()
+            .partition(|e| !crate::local::ignored(&e.path, e.is_dir, &self.cfg));
+        // What left the scope is forgotten, whatever this run achieves. With
+        // its row, a file that comes back into scope without one of its sides
+        // would be deleted on the other (#384).
+        //
+        // Not where a disk is not as before, though: these rows are what tells
+        // that files are missing there (#529).
+        let excluded = |folder: &str| crate::local::ignored(folder, true, &self.cfg);
+        let known_mounts = Mounts::stored(&db)?;
+        let adopting = known_mounts.is_none();
+        let mut mounts = known_mounts.unwrap_or_default();
+        // A disk that gives an error is not as before either.
+        let mut mounted = mounts.mounted(&out_of_scope, |rel| {
+            crate::local::is_mount_point(&self.cfg.local_root.join(rel), rel).unwrap_or(false)
+        });
+        let unsettled = match adopting {
+            true => Vec::new(),
+            false => mounts.unsettled(&mounted),
+        };
+        let left_scope = !out_of_scope.is_empty();
+        let (mut rows_out, out_of_scope): (Vec<_>, Vec<_>) = out_of_scope
+            .into_iter()
+            .partition(|e| covers(&unsettled, &e.path));
+        let filters_before = db.get_meta(FILTERS)?.unwrap_or_default();
+        mounts.filter_out(&unsettled, &rows_out, &filters_before);
+        mounts.lose(
+            out_of_scope.iter().map(|e| e.path.as_str()),
+            &filters_before,
+        );
+        if !self.cfg.dry_run && !adopting {
+            mounts.store(&db)?;
+            if mounts.lacks_rows() {
+                db.set_meta(FILTERS_CHANGED, "1")?;
+            }
+        }
+        if !self.cfg.dry_run && !out_of_scope.is_empty() {
+            // First, so that the ETags are not trusted without these rows even
+            // if this run ends here and the filters are put back.
+            db.set_meta(FILTERS, "")?;
+            for entry in &out_of_scope {
+                db.remove(&entry.path)?;
+            }
+        }
+        // A folder's ETag only vouches for what was in scope when it was
+        // stored. After a change of filters everything is listed again, and
+        // files that are on both sides meet as on a first run: none of them
+        // is dropped for being older.
+        let filters = self.cfg.scope().fingerprint();
+        let known_filters = db.get_meta(FILTERS)?;
+        let new_filters = known_filters.as_ref() != Some(&filters);
+        let first_run = known_filters.is_none()
+            && db.get_meta(FULL_WALK)?.is_none()
+            && db_entries.is_empty()
+            && !left_scope;
+        let meeting = (new_filters && !first_run) || db.get_meta(FILTERS_CHANGED)?.is_some();
         // Until a run has reconciled everything after a rebuild, a missing row
         // may be the one that said which side changed. So nothing is dropped
         // for being older, and a folder is not deleted whole on the server:
@@ -742,8 +828,14 @@ impl Engine {
         // use as seen. Until one run has listed everything, no stored ETag
         // stands in for a listing. The rows are left as they are, because their
         // ETags still guard the recursive deletes (#412).
-        let walk_all = db.get_meta(FULL_WALK)?.as_deref() != Some(FULL_WALK_DONE);
+        let walk_all = new_filters || db.get_meta(FULL_WALK)?.as_deref() != Some(FULL_WALK_DONE);
+        // Below a folder that may be left alone, what the filters leave out is
+        // listed too, or nobody could tell when it has everything again. Where
+        // rows are gone, the journal cannot stand in for that listing.
+        let listed: Vec<String> = unsettled.iter().filter(|f| !excluded(f)).cloned().collect();
+        let unknown = mounts.unknown(&listed);
         let reusable = !walk_all
+            && unknown.is_empty()
             && !db_entries.is_empty()
             && root_etag.is_some()
             && db.get_meta("root_etag")? == root_etag;
@@ -751,6 +843,7 @@ impl Engine {
             log::info!("root etag unchanged, reusing the journal instead of walking the tree");
             let entries = db_entries
                 .iter()
+                .chain(&rows_out)
                 .map(|e| RemoteEntry {
                     path: e.path.clone(),
                     is_dir: e.is_dir,
@@ -763,26 +856,62 @@ impl Engine {
                 .collect();
             (entries, true, Vec::new(), None, Vec::new())
         } else {
-            let cached: &[DbEntry] = if walk_all { &[] } else { &db_entries };
-            self.discover_remote(&http, &endpoints, cached, sink, cancel)?
+            let trusted = |e: &&DbEntry| {
+                let at_or_near = |folder: &&str| {
+                    e.path == **folder || within(&e.path, folder) || within(folder, &e.path)
+                };
+                !walk_all && !unknown.iter().any(at_or_near)
+            };
+            let cached = db_entries.iter().chain(&rows_out).filter(trusted);
+            self.discover_remote(&http, &endpoints, cached.collect(), &listed, sink, cancel)?
         };
-        // Drop everything the engine is configured to ignore before planning.
-        // The local scan already skips these, so keeping them in the remote set
-        // would turn every ignored entry into a server-side deletion (#271).
-        let remote: Vec<RemoteEntry> = remote
-            .into_iter()
-            .filter(|entry| !crate::local::ignored(&entry.path, entry.is_dir, &self.cfg))
-            .collect();
         let scan = scan_all(&self.cfg.local_root, &self.cfg)?;
         let (local, unsynced, markers) = (scan.entries, scan.unsynced, scan.markers);
         // Where a disk was mounted or removed since the last run, what is here
         // is not what was synchronized. Until it is again, that folder is not
         // part of the run on any side (#506).
-        let mut mounts = Mounts::for_run(&db, &scan.mounts, |folder| {
-            crate::local::ignored(folder, true, &self.cfg)
-        })?;
-        let left_alone =
-            mounts.changed_in_run(&scan.mounts, &local, &remote, complete, &db_entries);
+        mounted.retain(|folder| excluded(folder));
+        mounted.extend(scan.mounts);
+        if adopting {
+            mounts = Mounts::first(&mounted);
+        }
+        let rows_in = db_entries.len();
+        let mut rows = db_entries;
+        rows.append(&mut rows_out);
+        let sides = Sides {
+            root: &self.cfg.local_root,
+            local: &local,
+            remote: &remote,
+            listed: &listed,
+            complete,
+        };
+        let all_left_alone = mounts.changed_in_run(&mounted, &sides, &rows, |path, is_dir| {
+            crate::local::ignored(path, is_dir, &self.cfg)
+        });
+        let rows_out = rows.split_off(rows_in);
+        let mut db_entries = rows;
+        // What goes on is as any other folder again. While some of its rows were
+        // out of the filters, a missing side was no deletion.
+        let forgotten: HashSet<String> = mounts
+            .forgotten(&all_left_alone, &sides, &db_entries)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        db_entries.retain(|entry| !forgotten.contains(&entry.path));
+        let (rows_out, settled): (Vec<_>, Vec<_>) = rows_out
+            .into_iter()
+            .partition(|entry| covers(&all_left_alone, &entry.path));
+        mounts.lose(settled.iter().map(|e| e.path.as_str()), &filters_before);
+        // Here is what the filters leave out of the listing in the end. The
+        // local scan already skips it, so keeping it in the remote set would
+        // turn every ignored entry into a server-side deletion (#271).
+        let remote: Vec<RemoteEntry> = remote
+            .into_iter()
+            .filter(|entry| !crate::local::ignored(&entry.path, entry.is_dir, &self.cfg))
+            .collect();
+        // An excluded folder is not told: nobody expects it to be synchronized.
+        let mut left_alone = all_left_alone.clone();
+        left_alone.retain(|folder| !excluded(folder));
         let apart = |path: &str| covers(&left_alone, path);
         let (local_apart, local): (Vec<_>, Vec<_>) =
             local.into_iter().partition(|entry| apart(&entry.rel));
@@ -805,6 +934,11 @@ impl Engine {
             remote.iter().map(|e| (e.path.as_str(), e)).collect();
         let journal: BTreeMap<&str, &DbEntry> =
             db_entries.iter().map(|e| (e.path.as_str(), e)).collect();
+        let plan = if meeting {
+            keep_both_strangers(plan, &loc, &rem, &journal)
+        } else {
+            plan
+        };
         // Without a complete listing no rename is planned at all.
         if complete && !self.cfg.dry_run {
             forget_undone_moves(&plan, &db)?;
@@ -882,12 +1016,24 @@ impl Engine {
 
         let total_actions = plan.iter().filter(|a| a.is_write()).count();
         let held_rows = held_by_name.len() + rows_apart.len();
-        let allowed_to_delete =
-            self.guard_deletes(&plan, &local, held_rows, &remote, &db_entries, &db);
+        let allowed_to_delete = self.guard_deletes(
+            &plan,
+            &local,
+            held_rows,
+            rows_apart.len(),
+            &remote,
+            &db_entries,
+        );
         // Before anything is done, however the run ends.
         if !self.cfg.dry_run {
-            mounts.update(&scan.mounts, &left_alone);
+            mounts.update(&mounted, &all_left_alone, complete);
             mounts.store(&db)?;
+            if !settled.is_empty() {
+                db.set_meta(FILTERS, "")?;
+            }
+            for path in settled.iter().map(|e| &e.path).chain(&forgotten) {
+                db.remove(path)?;
+            }
             // Names that hold something cannot be seen under a mount either.
             if allowed_to_delete.is_ok() && left_alone.is_empty() {
                 db.hold_by_local_name(&holds)?;
@@ -942,6 +1088,16 @@ impl Engine {
         }
         forget_etags(&db, &unsettled)?;
         if walk_all {
+            // The server did not change for what has just come into scope, so
+            // the folders above it are only settled again once it is here.
+            let mut above_new = BTreeSet::new();
+            for entry in remote
+                .iter()
+                .filter(|e| !journal.contains_key(e.path.as_str()))
+            {
+                add_ancestors(&mut above_new, &entry.path);
+            }
+            forget_etags(&db, &above_new)?;
             // What is below a folder that could not be listed was not looked at
             // either, so its stored ETags cannot be trusted.
             for entry in db_entries.iter().filter(|e| e.is_dir) {
@@ -953,9 +1109,17 @@ impl Engine {
                     db.set_etag(path, "")?;
                 }
             }
+            // Nor was what is in a folder that is left alone.
+            for entry in rows_apart.iter().chain(&rows_out).filter(|e| e.is_dir) {
+                db.set_etag(&entry.path, "")?;
+            }
             if left_alone.is_empty() {
                 db.set_meta(FULL_WALK, FULL_WALK_DONE)?;
             }
+            if meeting {
+                db.set_meta(FILTERS_CHANGED, "1")?;
+            }
+            db.set_meta(FILTERS, &filters)?;
         }
 
         // A row that is gone on both sides must not outlive this run: the next
@@ -1490,6 +1654,13 @@ impl Engine {
             && summary.errors == 0
             && !summary.another_sync_needed;
         summary.journal_rebuilt = db.take_rebuilt(reconciled)?;
+        if reconciled && meeting {
+            db.remove_meta(FILTERS_CHANGED)?;
+        }
+        if reconciled {
+            mounts.found(&filters);
+            mounts.store(&db)?;
+        }
         let _ = total_actions;
         Ok(summary)
     }
@@ -1504,9 +1675,9 @@ impl Engine {
         plan: &[Action],
         local: &[LocalEntry],
         held: usize,
+        apart: usize,
         remote: &[RemoteEntry],
         db_entries: &[DbEntry],
-        db: &StateDb,
     ) -> Result<()> {
         let renamed = deletes_of_renamed_files(plan, local, remote, db_entries);
         let locally_renamed = deletes_of_locally_renamed_files(plan, local, db_entries);
@@ -1532,7 +1703,8 @@ impl Engine {
         // what a mount hides. Other files that are left out are not, or they
         // would make a loss look smaller.
         let tracked = local.len() + held;
-        check_delete_guard(&self.cfg.delete_guard, &counted, tracked, db.count()?)
+        let known = db_entries.len() + apart;
+        check_delete_guard(&self.cfg.delete_guard, &counted, tracked, known)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1812,6 +1984,7 @@ impl Engine {
                     *conflicts += 1;
                     return Ok(());
                 }
+                let meeting = db.get_meta(FILTERS_CHANGED)?.is_some();
                 let meta = crate::transfer::download(
                     http,
                     &url,
@@ -1830,14 +2003,24 @@ impl Engine {
                     // appeared there since.
                     None,
                     set_aside.as_deref(),
-                )?;
+                )
+                .inspect_err(|_| {
+                    // Most files that meet after a change of filters are
+                    // equal, so one that could not be compared goes back and
+                    // the next run tries again.
+                    if let (Some(copy), true) = (&set_aside, meeting) {
+                        if let Err(e) = crate::rename::rename_noreplace(copy, &dest) {
+                            log::warn!("{rel} stays as {}: {e}", copy.display());
+                        }
+                    }
+                })?;
                 if let Some(entry) = rem.get(rel.as_str()) {
                     self.record_download(db, entry, &meta)?;
                 }
                 // Without its row, a file whose dates differ looks like a
                 // conflict even if both sides are equal (#467).
                 match set_aside {
-                    Some(copy) if db.recovering()? && same_content(&copy, &dest)? => {
+                    Some(copy) if (meeting || db.recovering()?) && same_content(&copy, &dest)? => {
                         std::fs::remove_file(copy)?;
                     }
                     _ => *conflicts += 1,
@@ -2549,12 +2732,13 @@ impl Engine {
         &self,
         http: &HttpClient,
         ep: &Endpoints,
-        cached: &[DbEntry],
+        cached: Vec<&DbEntry>,
+        whole: &[String],
         sink: &dyn ProgressSink,
         cancel: &CancelToken,
     ) -> Result<Discovered> {
         let cached_by_path: BTreeMap<String, &DbEntry> = cached
-            .iter()
+            .into_iter()
             .map(|entry| (entry.path.clone(), entry))
             .collect();
         let workers = std::env::var("NATIVE_DISCOVERY_WORKERS")
@@ -2567,7 +2751,8 @@ impl Engine {
             for _ in 0..workers {
                 scope.spawn(|| {
                     while let Some((prefix, url, _busy)) = walk.next(cancel) {
-                        let listed = self.list_directory(http, ep, &cached_by_path, &prefix, &url);
+                        let listed =
+                            self.list_directory(http, ep, &cached_by_path, whole, &prefix, &url);
                         let count = walk.finish(prefix.clone(), listed);
                         let path = if prefix.is_empty() { "/" } else { &prefix };
                         sink.event(Progress::new("checking", path).with_processed(count));
@@ -2594,15 +2779,26 @@ impl Engine {
     }
 
     /// One `PROPFIND` of the walk: what is in `prefix`, and which directories
-    /// below it still have to be listed.
+    /// below it still have to be listed. The filters do not count in `whole`.
     fn list_directory(
         &self,
         http: &HttpClient,
         ep: &Endpoints,
         cached_by_path: &BTreeMap<String, &DbEntry>,
+        whole: &[String],
         prefix: &str,
         url: &str,
     ) -> Result<Listing> {
+        let unfiltered = crate::scope::Scope {
+            sync_hidden_files: true,
+            patterns: &[],
+        };
+        let accept = |rel: &str, is_dir: bool| {
+            accept_remote_entry(rel, is_dir, &self.cfg)
+                || covers(whole, rel)
+                    && crate::is_safe_rel(rel)
+                    && !unfiltered.excludes(rel, is_dir)
+        };
         let entries = http.propfind(url, "1")?;
         let mut out = Vec::new();
         let mut queue = Vec::new();
@@ -2630,7 +2826,7 @@ impl Engine {
                     "unsafe path in a listing: {rel:?}"
                 )));
             }
-            if !accept_remote_entry(&rel, entry.is_dir, &self.cfg) {
+            if !accept(&rel, entry.is_dir) {
                 // Issue #271: the local scan never yields hidden or
                 // excluded paths, so a remote entry the local side would
                 // not produce must not look like a local deletion.
@@ -2651,9 +2847,7 @@ impl Engine {
                         cached_by_path
                             .range(prefix.clone()..)
                             .take_while(|(path, _)| path.starts_with(&prefix))
-                            .filter(|(_, cached)| {
-                                accept_remote_entry(&cached.path, cached.is_dir, &self.cfg)
-                            })
+                            .filter(|(_, cached)| accept(&cached.path, cached.is_dir))
                             .map(|(_, cached)| RemoteEntry {
                                 path: cached.path.clone(),
                                 is_dir: cached.is_dir,
@@ -3152,7 +3346,8 @@ mod tests {
             .discover_remote(
                 &http,
                 &endpoints,
-                cached,
+                cached.iter().collect(),
+                &[],
                 &crate::NullSink,
                 &CancelToken::new(),
             )

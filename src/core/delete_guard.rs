@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 use native_engine::db::DbEntry;
 use native_engine::mounts::{covers, is_mount_point, Found};
+pub use native_engine::scope::is_sync_database_name;
 use native_engine::unsynced_local::{can_travel, key, Trace};
 use serde::{Deserialize, Serialize};
 
@@ -170,24 +171,6 @@ impl DeleteGuardManifest {
     }
 }
 
-/// Whether a file name is a `nextcloudcmd` journal database: `.sync_<hex>.db`,
-/// the older `._sync_<hex>.db`, or one of their SQLite side files. Anything
-/// looser would match the user's own databases, like `sync_clients.db`.
-pub fn is_sync_database_name(name: &str) -> bool {
-    let Some(tail) = name
-        .strip_prefix(".sync_")
-        .or_else(|| name.strip_prefix("._sync_"))
-    else {
-        return false;
-    };
-    let Some((id, suffix)) = tail.split_once(".db") else {
-        return false;
-    };
-    !id.is_empty()
-        && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && matches!(suffix, "" | "-wal" | "-shm" | "-journal")
-}
-
 /// The `nextcloudcmd` journal files at the top of a sync folder, sorted by
 /// name. Missing/unreadable folders yield an empty list.
 pub fn find_sync_databases(root: &Path) -> Vec<PathBuf> {
@@ -214,8 +197,8 @@ pub fn find_sync_databases(root: &Path) -> Vec<PathBuf> {
 /// modification time.
 ///
 /// Directories, symlinks and special files are skipped (the guard only cares
-/// about regular files disappearing); journal databases and excluded names are
-/// ignored, matching what `nextcloudcmd` sees.
+/// about regular files disappearing), and so is what the engine leaves out
+/// (issue #384).
 ///
 /// Neither are files with a name that cannot be synchronized, or in a folder
 /// with one: [`scan_known_files`] tells what they used to be (issue #451).
@@ -251,9 +234,6 @@ fn scan_tree(root: &Path, matcher: &ExclusionMatcher) -> Tree {
         };
         for child in children.flatten() {
             let name = child.file_name().to_string_lossy().into_owned();
-            if is_sync_database_name(&name) || matcher.matches_name(&name) {
-                continue;
-            }
             let relative = if relative_directory.is_empty() {
                 name.clone()
             } else {
@@ -263,6 +243,9 @@ fn scan_tree(root: &Path, matcher: &ExclusionMatcher) -> Tree {
                 Ok(kind) => kind,
                 Err(_) => continue,
             };
+            if matcher.excludes(&relative, kind.is_dir()) {
+                continue;
+            }
             let travels = travels && can_travel(&child.file_name());
             if !travels && (kind.is_dir() || kind.is_file()) {
                 if let Ok(meta) = child.metadata() {
@@ -329,19 +312,19 @@ pub fn scan_known_files(root: &Path, matcher: &ExclusionMatcher) -> Vec<Manifest
         return files;
     };
     if let Some(before) = before {
-        let left_alone = before.changed(&mounts, &entries, |row| {
-            if row.path.split('/').any(|name| matcher.matches_name(name)) {
-                return Found::Gone;
+        // With what the filters leave out, as the engine does it.
+        let find = |row: &DbEntry| match fs::symlink_metadata(root.join(&row.path)) {
+            Ok(file) if file.is_file() => {
+                Found::at_its_path(row, file.ino(), file.len(), file.mtime())
             }
-            match fs::symlink_metadata(root.join(&row.path)) {
-                Ok(file) if file.is_file() => {
-                    Found::at_its_path(row, file.ino(), file.len(), file.mtime())
-                }
-                _ => Found::Missing,
-            }
-        });
+            _ => Found::Missing,
+        };
+        let left_alone = before.changed(&mounts, &entries, find, |_| false);
         files.retain(|file| !covers(&left_alone, &file.path));
-        let hidden = |row: &&DbEntry| !row.is_dir && covers(&left_alone, &row.path);
+        let hidden = |row: &&DbEntry| {
+            let in_scope = !row.is_dir && !matcher.excludes(&row.path, false);
+            in_scope && covers(&left_alone, &row.path)
+        };
         files.extend(entries.iter().filter(hidden).map(journaled));
     }
     let rows = entries.iter().map(|row| (row.path.as_str(), row)).collect();
@@ -422,8 +405,7 @@ impl DeleteGuard {
                 &folder.remote_path,
             ),
             &folder.local_root,
-            account.sync.exclude_patterns.clone(),
-            account.sync.exclude_patterns_enabled,
+            ExclusionMatcher::for_sync(&account.sync),
             account.delete_guard.clone(),
             DeleteGuardManifest::for_folder(
                 &account.server_url,
@@ -435,19 +417,17 @@ impl DeleteGuard {
     }
 
     /// Build the guard from its parts (used by tests).
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         fingerprint: String,
         local_root: impl AsRef<Path>,
-        exclude_patterns: Vec<String>,
-        exclusions_enabled: bool,
+        matcher: ExclusionMatcher,
         config: DeleteGuardConfig,
         manifest: DeleteGuardManifest,
     ) -> Self {
         Self {
             fingerprint,
             local_root: local_root.as_ref().to_path_buf(),
-            matcher: ExclusionMatcher::new(exclude_patterns, exclusions_enabled),
+            matcher,
             config,
             manifest,
         }
@@ -487,6 +467,9 @@ impl DeleteGuard {
             None
         };
         let mut previous: Vec<ManifestFile> = journaled.unwrap_or(manifest.files);
+        // The baseline may be older than the filters, or than the rule. The
+        // engine deletes nothing that is out of scope (issue #384).
+        previous.retain(|file| !self.matcher.excludes(&file.path, false));
         self.drop_never_synchronized(&mut previous);
 
         let current_by_path: HashMap<&str, &ManifestFile> = current
@@ -635,6 +618,7 @@ impl DeleteGuard {
             journaled.iter().map(|file| file.path.clone()).collect();
         let mut baseline = current;
         for file in previous {
+            // `journaled` has nothing that is out of scope.
             if !on_disk.contains(&file.path) && journaled_paths.contains(&file.path) {
                 baseline.push(file);
             }
@@ -667,11 +651,10 @@ impl DeleteGuard {
             return Ok(None);
         }
         let entries = native_engine::db::peek(&journal)?;
-        let ignored = |name: &str| is_sync_database_name(name) || self.matcher.matches_name(name);
         Ok(Some(
             entries
                 .into_iter()
-                .filter(|entry| !entry.is_dir && !entry.path.split('/').any(ignored))
+                .filter(|entry| !entry.is_dir && !self.matcher.excludes(&entry.path, false))
                 .map(|entry| ManifestFile {
                     path: entry.path,
                     size: entry.size,
@@ -953,8 +936,7 @@ mod tests {
         let guard = DeleteGuard::new(
             "test-fingerprint".to_string(),
             base,
-            vec!["*.swp".to_string()],
-            true,
+            ExclusionMatcher::new(vec!["*.swp".to_string()], true),
             guard,
             manifest,
         );
@@ -1252,6 +1234,98 @@ mod tests {
         assert_eq!(guard.check().expect("alert").missing_paths.len(), 10);
     }
 
+    /// Issues #384 and #506: a folder whose disk is away and one that was just
+    /// excluded, at the same time. Only what was deleted is missing.
+    #[test]
+    fn neither_a_removed_disk_nor_an_excluded_folder_is_missing() {
+        let dir = root();
+        let base = dir.path();
+        fs::create_dir(base.join(".nextsync")).expect("mkdir");
+        let db = native_engine::StateDb::open(&base.join(".nextsync/state.db")).expect("db");
+        for folder in ["away", "away/out", "out", "k"] {
+            fs::create_dir(base.join(folder)).expect("mkdir");
+            for i in 0..5 {
+                let path = format!("{folder}/{i}");
+                fs::write(base.join(&path), "x").expect("write");
+                let meta = fs::metadata(base.join(&path)).expect("meta");
+                db.upsert(&native_engine::db::DbEntry {
+                    path,
+                    is_dir: false,
+                    size: meta.len(),
+                    mtime: meta.mtime(),
+                    inode: meta.ino(),
+                    etag: "e".into(),
+                    fileid: None,
+                })
+                .expect("upsert");
+            }
+        }
+        db.set_meta("mounts", r#"{"folders":["away"]}"#)
+            .expect("mounts");
+        let (mut guard, _manifest_dir) = guard_for(base, guard_config(1, 1));
+        assert!(guard.record_current());
+        guard.matcher = ExclusionMatcher::new(["out"], true);
+        for gone in ["away", "out"] {
+            fs::remove_dir_all(base.join(gone)).expect("remove");
+        }
+        assert!(guard.check().is_none());
+        fs::remove_file(base.join("k/1")).expect("remove");
+        fs::remove_file(base.join("k/2")).expect("remove");
+        assert_eq!(guard.check().expect("alert").missing_paths, ["k/1", "k/2"]);
+
+        // Without the rows of a folder that was excluded, as after a run.
+        for entry in db.load_all().expect("rows") {
+            if entry.path.starts_with("away") {
+                db.remove(&entry.path).expect("remove");
+            }
+        }
+        fs::create_dir(base.join("away")).expect("mkdir");
+        fs::write(base.join("away/stranger"), "x").expect("write");
+        let mounts = r#"{"folders":["away"],"held":["away"],"lost":{"away":""}}"#;
+        db.set_meta("mounts", mounts).expect("mounts");
+        let known = scan_known_files(base, &guard.matcher);
+        assert!(!known.iter().any(|file| file.path.starts_with("away")));
+    }
+
+    /// Issue #529: a file that is excluded also tells that the disk of its
+    /// folder is away, as in the engine, but it does not count itself.
+    #[test]
+    fn an_excluded_file_still_leaves_its_folder_alone() {
+        let dir = root();
+        let base = dir.path();
+        fs::create_dir(base.join(".nextsync")).expect("mkdir");
+        fs::create_dir_all(base.join("disk/out")).expect("mkdir");
+        let db = native_engine::StateDb::open(&base.join(".nextsync/state.db")).expect("db");
+        for path in ["disk/a", "disk/out/b"] {
+            fs::write(base.join(path), "x").expect("write");
+            let meta = fs::metadata(base.join(path)).expect("meta");
+            db.upsert(&native_engine::db::DbEntry {
+                path: path.into(),
+                is_dir: false,
+                size: meta.len(),
+                mtime: meta.mtime(),
+                inode: meta.ino(),
+                etag: "e".into(),
+                fileid: None,
+            })
+            .expect("upsert");
+        }
+        db.set_meta("mounts", r#"{"folders":["disk"]}"#)
+            .expect("mounts");
+        fs::remove_dir_all(base.join("disk/out")).expect("remove");
+        fs::write(base.join("disk/new"), "x").expect("write");
+        let paths = |matcher: &ExclusionMatcher| {
+            let known = scan_known_files(base, matcher);
+            let mut paths: Vec<String> = known.into_iter().map(|file| file.path).collect();
+            paths.sort();
+            paths
+        };
+        let all = ExclusionMatcher::new(Vec::<String>::new(), true);
+        assert_eq!(paths(&all), ["disk/a", "disk/out/b"]);
+        let without = ExclusionMatcher::new(["out"], true);
+        assert_eq!(paths(&without), ["disk/a"]);
+    }
+
     /// Issue #506: the real question to the system, which tests cannot mount on.
     #[test]
     fn the_scan_sees_mount_points() {
@@ -1414,8 +1488,7 @@ mod tests {
         let guard = DeleteGuard::new(
             "test-fingerprint".to_string(),
             dir.path(),
-            Vec::<String>::new(),
-            true,
+            ExclusionMatcher::new(Vec::<String>::new(), true),
             DeleteGuardConfig {
                 enabled: false,
                 count_threshold: 3,
@@ -1450,8 +1523,7 @@ mod tests {
         let other = DeleteGuard::new(
             "different-fingerprint".to_string(),
             dir.path(),
-            Vec::<String>::new(),
-            true,
+            ExclusionMatcher::new(Vec::<String>::new(), true),
             guard_config(3, 60),
             manifest(),
         );
@@ -1460,8 +1532,7 @@ mod tests {
         let guard = DeleteGuard::new(
             "test-fingerprint".to_string(),
             dir.path(),
-            Vec::<String>::new(),
-            true,
+            ExclusionMatcher::new(Vec::<String>::new(), true),
             guard_config(3, 60),
             manifest(),
         );
@@ -1547,8 +1618,7 @@ mod tests {
         let guard = DeleteGuard::new(
             "test-fingerprint".to_string(),
             base,
-            vec!["*.swp".to_string(), ".nextsync".to_string()],
-            true,
+            ExclusionMatcher::new(vec!["*.swp".to_string(), ".nextsync".to_string()], true),
             config,
             DeleteGuardManifest::new(manifest_dir.path().join("guard.json")),
         );

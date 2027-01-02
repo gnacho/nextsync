@@ -509,7 +509,13 @@ impl AccountView {
             );
             // Issue #43: show the folder's local used space, refreshed
             // whenever a synchronization completes.
-            spawn_local_size_refresh(&row.row, &row.local_size, std::path::Path::new(&local_root));
+            let matcher = crate::core::exclusions::ExclusionMatcher::for_sync(&account.sync);
+            spawn_local_size_refresh(
+                &row.row,
+                &row.local_size,
+                std::path::Path::new(&local_root),
+                &matcher,
+            );
             // Issue #92: the pending-changes entry only appears when a
             // background scan finds something pending for this folder.
             let pending_handle = Rc::new(row.pending_handle());
@@ -567,6 +573,7 @@ impl AccountView {
                             &row_for_updates,
                             &size_for_updates,
                             &local_root_for_updates,
+                            &matcher,
                         );
                         spawn_pending_refresh(
                             &pending_handle,
@@ -633,11 +640,14 @@ fn spawn_local_size_refresh(
     row: &libadwaita::ActionRow,
     size: &gtk4::Label,
     local_root: &std::path::Path,
+    matcher: &crate::core::exclusions::ExclusionMatcher,
 ) {
     let local_root = local_root.to_path_buf();
+    let matcher = matcher.clone();
     let title_for_check = row.title().to_string();
-    let handle =
-        gio::spawn_blocking(move || crate::ui::folder_status::local_tree_size(&local_root));
+    let handle = gio::spawn_blocking(move || {
+        crate::ui::folder_status::local_tree_size(&local_root, &matcher)
+    });
     let row = row.clone();
     let size = size.clone();
     glib::spawn_future_local(async move {
@@ -1125,10 +1135,7 @@ impl MainWindow {
         let Some(folder) = account.folders.iter().find(|folder| folder.id == folder_id) else {
             return;
         };
-        let matcher = crate::core::exclusions::ExclusionMatcher::new(
-            account.sync.exclude_patterns.clone(),
-            account.sync.exclude_patterns_enabled,
-        );
+        let matcher = crate::core::exclusions::ExclusionMatcher::for_sync(&account.sync);
         let logger = self.logger.clone();
         let scheduler = self
             .account_manager

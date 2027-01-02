@@ -1,9 +1,8 @@
-//! Name-based exclusion matcher.
+//! What the application leaves out of its own scans.
 //!
-//! Fase 3 (Task 3.1): mirrors `core/exclusions.py` — a small `fnmatch`-style
-//! matcher over file *names* (no paths) that decides which disposable files
-//! the filesystem watcher and the deletion guard ignore, so both agree with
-//! what `nextcloudcmd` sees via its `--exclude` file.
+//! The rule itself is the engine's ([`native_engine::scope`]), so the watcher,
+//! the deletion guard, the pending changes and every other scan agree with the
+//! sync (issue #384). Here it only gets the account's settings.
 //!
 //! Patterns are validated exactly like `exclusions.validate_pattern`: no path
 //! separators, no `..`, and the three too-broad patterns (`*`, `.*`, `*.*`)
@@ -11,26 +10,42 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::storage::config::{validate_pattern, DEFAULT_PATTERNS};
+use native_engine::scope::Scope;
 
-/// A matcher over a validated list of glob patterns.
+use crate::storage::config::{validate_pattern, SyncConfig, DEFAULT_PATTERNS};
+
+/// The filters of an account, with its patterns validated.
 ///
-/// `enabled = false` (the `exclude_patterns_enabled` switch) makes every
-/// [`matches_name`](Self::matches_name) call return `false`.
+/// `enabled = false` (the `exclude_patterns_enabled` switch) leaves the
+/// patterns without effect.
 #[derive(Debug, Clone)]
 pub struct ExclusionMatcher {
     enabled: bool,
     patterns: Vec<String>,
+    sync_hidden_files: bool,
 }
 
 impl ExclusionMatcher {
+    /// The filters the engine gets for an account.
+    pub fn for_sync(sync: &SyncConfig) -> Self {
+        Self {
+            sync_hidden_files: sync.sync_hidden_files,
+            ..Self::new(&sync.exclude_patterns, sync.exclude_patterns_enabled)
+        }
+    }
+
     /// Build a matcher, validating every pattern (invalid ones are dropped).
+    /// Hidden files are in scope.
     pub fn new(patterns: impl IntoIterator<Item = impl AsRef<str>>, enabled: bool) -> Self {
         let patterns = patterns
             .into_iter()
             .filter_map(|pattern| validate_pattern(pattern.as_ref()).ok())
             .collect();
-        Self { enabled, patterns }
+        Self {
+            enabled,
+            patterns,
+            sync_hidden_files: true,
+        }
     }
 
     /// The default matcher used when the user has not configured patterns.
@@ -48,22 +63,36 @@ impl ExclusionMatcher {
         self.patterns.len()
     }
 
-    /// Match a bare file name against every pattern (`fnmatch.fnmatchcase`).
-    pub fn matches_name(&self, name: &str) -> bool {
-        if !self.enabled {
-            return false;
+    /// The patterns in force.
+    pub fn active_patterns(&self) -> &[String] {
+        if self.enabled {
+            &self.patterns
+        } else {
+            &[]
         }
-        self.patterns
-            .iter()
-            .any(|pattern| glob_match(pattern.as_bytes(), name.as_bytes()))
     }
 
-    /// Match the file name of a path (like the Python `matches_path`).
-    pub fn matches_path(&self, path: &Path) -> bool {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .map(|name| self.matches_name(name))
-            .unwrap_or(false)
+    /// Whether hidden files are in scope.
+    pub fn syncs_hidden_files(&self) -> bool {
+        self.sync_hidden_files
+    }
+
+    /// Whether the engine leaves out `rel`, a path relative to the folder.
+    pub fn excludes(&self, rel: &str, is_dir: bool) -> bool {
+        Scope {
+            sync_hidden_files: self.sync_hidden_files,
+            patterns: self.active_patterns(),
+        }
+        .excludes(rel, is_dir)
+    }
+
+    /// The same for a path below `root`. Of any other path only the name counts.
+    pub fn excludes_below(&self, root: &Path, path: &Path, is_dir: bool) -> bool {
+        let rel = match path.strip_prefix(root) {
+            Ok(rel) => rel.as_os_str(),
+            Err(_) => path.file_name().unwrap_or_default(),
+        };
+        self.excludes(&rel.to_string_lossy(), is_dir)
     }
 
     /// Write the validated patterns to a `nextcloudcmd --exclude` file.
@@ -80,101 +109,6 @@ impl ExclusionMatcher {
     }
 }
 
-/// Case-sensitive glob match over bytes, replicating the subset of
-/// `fnmatch.fnmatchcase` the validated patterns can contain (`*`, `?` and
-/// `[...]` character classes with `!` negation and ranges). A `[` without a
-/// closing `]` is treated as a literal character, like fnmatch does.
-fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
-    let mut p = 0;
-    let mut t = 0;
-    // Backtracking positions: when a `*` stops matching we retry with the
-    // star consuming one more byte of text (`t = ++star_t`, `p = star_p + 1`).
-    let mut star_p = usize::MAX;
-    let mut star_t = 0;
-    while t < text.len() {
-        if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == text[t]) {
-            p += 1;
-            t += 1;
-        } else if p < pattern.len() && pattern[p] == b'[' {
-            match match_class(pattern, p, text[t]) {
-                Some((next, matched)) => {
-                    if matched {
-                        p = next;
-                        t += 1;
-                    } else if !backtrack(&mut p, &mut t, &mut star_p, &mut star_t) {
-                        return false;
-                    }
-                }
-                None => {
-                    // Unclosed class: `[` is a literal.
-                    if !backtrack(&mut p, &mut t, &mut star_p, &mut star_t) {
-                        return false;
-                    }
-                }
-            }
-        } else if p < pattern.len() && pattern[p] == b'*' {
-            star_p = p;
-            star_t = t;
-            p += 1;
-        } else if !backtrack(&mut p, &mut t, &mut star_p, &mut star_t) {
-            return false;
-        }
-    }
-    while p < pattern.len() && pattern[p] == b'*' {
-        p += 1;
-    }
-    p == pattern.len()
-}
-
-/// Let the most recent `*` consume one more text byte. Returns `false` when
-/// there is no star to fall back to.
-fn backtrack(p: &mut usize, t: &mut usize, star_p: &mut usize, star_t: &mut usize) -> bool {
-    if *star_p == usize::MAX {
-        return false;
-    }
-    *star_t += 1;
-    *t = *star_t;
-    *p = *star_p + 1;
-    true
-}
-
-/// Try to parse the character class starting at `pattern[start]` (`[`), which
-/// must match byte `text_byte`. Returns the position just past the class and
-/// whether it matched, or `None` when the class is unterminated.
-fn match_class(pattern: &[u8], start: usize, text_byte: u8) -> Option<(usize, bool)> {
-    let mut p = start + 1;
-    let negated = p < pattern.len() && (pattern[p] == b'!' || pattern[p] == b'^');
-    if negated {
-        p += 1;
-    }
-    let mut matched = false;
-    let mut first = true;
-    loop {
-        if p >= pattern.len() {
-            return None;
-        }
-        let byte = pattern[p];
-        if byte == b']' && !first {
-            break;
-        }
-        first = false;
-        if p + 2 < pattern.len() && pattern[p + 1] == b'-' && pattern[p + 2] != b']' {
-            let lo = byte;
-            let hi = pattern[p + 2];
-            if lo <= text_byte && text_byte <= hi {
-                matched = true;
-            }
-            p += 3;
-        } else {
-            if byte == text_byte {
-                matched = true;
-            }
-            p += 1;
-        }
-    }
-    Some((p + 1, if negated { !matched } else { matched }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,55 +116,59 @@ mod tests {
     #[test]
     fn defaults_exclude_disposable_files() {
         let matcher = ExclusionMatcher::defaults();
-        assert!(matcher.matches_name(".DS_Store"));
-        assert!(matcher.matches_name("Thumbs.db"));
-        assert!(matcher.matches_name("~$presentation.docx"));
-        assert!(matcher.matches_name("draft.swp"));
-        assert!(matcher.matches_name("draft.swo"));
-        assert!(matcher.matches_name("backup~"));
-        assert!(matcher.matches_name(".nextcloudsync.log"));
-        assert!(!matcher.matches_name("report.pdf"));
-        assert!(!matcher.matches_name("draft.swp2"));
+        assert!(matcher.excludes(".DS_Store", false));
+        assert!(matcher.excludes("Thumbs.db", false));
+        assert!(matcher.excludes("~$presentation.docx", false));
+        assert!(matcher.excludes("draft.swp", false));
+        assert!(matcher.excludes("draft.swo", false));
+        assert!(matcher.excludes("backup~", false));
+        assert!(matcher.excludes(".nextcloudsync.log", false));
+        assert!(!matcher.excludes("report.pdf", false));
+        assert!(!matcher.excludes("draft.swp2", false));
     }
 
     #[test]
     fn glob_supports_question_mark_and_classes() {
         let matcher = ExclusionMatcher::new(["file?.txt", "[ab]b.*", "log[0-9].txt"], true);
-        assert!(matcher.matches_name("file1.txt"));
-        assert!(matcher.matches_name("fileA.txt"));
-        assert!(!matcher.matches_name("file10.txt"));
-        assert!(matcher.matches_name("ab.zip"));
-        assert!(matcher.matches_name("bb.tar"));
-        assert!(!matcher.matches_name("cb.tar"));
-        assert!(matcher.matches_name("log3.txt"));
-        assert!(!matcher.matches_name("log12.txt"));
+        assert!(matcher.excludes("file1.txt", false));
+        assert!(matcher.excludes("fileA.txt", false));
+        assert!(!matcher.excludes("file10.txt", false));
+        assert!(matcher.excludes("ab.zip", false));
+        assert!(matcher.excludes("bb.tar", false));
+        assert!(!matcher.excludes("cb.tar", false));
+        assert!(matcher.excludes("log3.txt", false));
+        assert!(!matcher.excludes("log12.txt", false));
     }
 
     #[test]
     fn disabled_matcher_never_matches() {
         let matcher = ExclusionMatcher::new(["*.swp"], false);
-        assert!(!matcher.matches_name("x.swp"));
+        assert!(!matcher.excludes("x.swp", false));
     }
 
     #[test]
-    fn matches_path_uses_the_file_name() {
+    fn paths_are_relative_to_the_folder() {
         let matcher = ExclusionMatcher::new(["*.tmp"], true);
-        assert!(matcher.matches_path(Path::new("/data/sub/file.tmp")));
-        assert!(!matcher.matches_path(Path::new("/data/sub/file.txt")));
+        assert!(matcher.excludes_below(Path::new("/data"), Path::new("/data/sub/file.tmp"), false));
+        assert!(!matcher.excludes_below(
+            Path::new("/data.tmp"),
+            Path::new("/data.tmp/file.txt"),
+            false
+        ));
     }
 
     #[test]
     fn invalid_patterns_are_dropped() {
         let matcher = ExclusionMatcher::new(["a/b", "*", "ok.tmp"], true);
         assert_eq!(matcher.len(), 1);
-        assert!(matcher.matches_name("ok.tmp"));
-        assert!(!matcher.matches_name("x.tmp"));
+        assert!(matcher.excludes("ok.tmp", false));
+        assert!(!matcher.excludes("x.tmp", false));
     }
 
     #[test]
     fn unclosed_class_treats_bracket_as_literal() {
         let matcher = ExclusionMatcher::new(["[.txt"], true);
-        assert!(matcher.matches_name("[.txt"));
+        assert!(matcher.excludes("[.txt", false));
     }
 
     #[test]

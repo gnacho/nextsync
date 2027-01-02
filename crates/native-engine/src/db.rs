@@ -368,6 +368,12 @@ impl StateDb {
 
     /// Deleting by rowid, SQLite fails if the index does not have the row.
     fn forget_rows(&self, rows: &[(i64, String)]) -> Result<()> {
+        // A folder whose disk is away is not complete because of this (#529).
+        if let Some(mut mounts) = Mounts::stored(self)? {
+            let filters = self.get_meta(crate::engine::FILTERS)?.unwrap_or_default();
+            mounts.lose(rows.iter().map(|(_, path)| path.as_str()), &filters);
+            mounts.store(self)?;
+        }
         for (rowid, path) in rows {
             self.conn
                 .execute("DELETE FROM entries WHERE rowid = ?1", params![rowid])?;
@@ -401,6 +407,12 @@ impl StateDb {
             "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    pub fn remove_meta(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", params![key])?;
         Ok(())
     }
 

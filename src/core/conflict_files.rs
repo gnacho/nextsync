@@ -15,7 +15,7 @@
 //! # Deviations from `conflict_files.py` (motivated)
 //!
 //! - **Exclusion matcher parameter**: `find_conflicts` takes an
-//!   [`ExclusionMatcher`] and skips excluded names during the walk, keeping
+//!   [`ExclusionMatcher`] and skips what it leaves out during the walk, keeping
 //!   the conflict scan consistent with the watcher and the deletion guard
 //!   (both agree with `nextcloudcmd`'s `--exclude`). The Python walker had no
 //!   exclusions.
@@ -221,8 +221,8 @@ fn parse_extension(rest: &str) -> (Option<&str>, &str) {
 /// Walk a sync folder and return every conflicted copy inside it.
 ///
 /// Only regular files matching the engine's naming pattern are returned; the
-/// walk is iterative, never follows symlinks and skips excluded names and
-/// trash folders. The
+/// walk is iterative, never follows symlinks and skips trash folders and what
+/// the engine leaves out. The
 /// original path is derived from the file name (stripping the conflict
 /// suffix), so the "original" may not exist locally.
 pub fn find_conflicts(root: &Path, matcher: &ExclusionMatcher) -> Vec<ConflictFile> {
@@ -240,9 +240,10 @@ fn find_outside_trash(
         return matches;
     }
 
-    let mut stack: Vec<PathBuf> = vec![root];
+    let left_out = |path: &Path, is_dir: bool| matcher.excludes_below(&root, path, is_dir);
+    let mut stack: Vec<PathBuf> = vec![root.clone()];
     while let Some(directory) = stack.pop() {
-        let found = scan_dir(&directory, Some(matcher), &mut matches);
+        let found = scan_dir(&directory, left_out, &mut matches);
         stack.extend(found.into_iter().filter(|dir| !is_trash(dir, home_trash)));
     }
     matches.sort_by(|a, b| a.path.file_name().cmp(&b.path.file_name()));
@@ -262,7 +263,7 @@ fn is_trash(directory: &Path, home_trash: &Path) -> bool {
 /// its subdirectories for the caller to walk.
 fn scan_dir(
     directory: &Path,
-    matcher: Option<&ExclusionMatcher>,
+    left_out: impl Fn(&Path, bool) -> bool,
     out: &mut Vec<ConflictFile>,
 ) -> Vec<PathBuf> {
     let mut subdirectories: Vec<PathBuf> = Vec::new();
@@ -275,6 +276,9 @@ fn scan_dir(
             Ok(kind) => kind,
             Err(_) => continue,
         };
+        if left_out(&entry.path(), kind.is_dir()) {
+            continue;
+        }
         if kind.is_dir() {
             subdirectories.push(entry.path());
             continue;
@@ -284,9 +288,6 @@ fn scan_dir(
         }
         let file_name = entry.file_name();
         let name = file_name.to_string_lossy();
-        if matcher.is_some_and(|matcher| matcher.matches_name(&name)) {
-            continue;
-        }
         let Some(parts) = parse_conflict_name(&name) else {
             continue;
         };
@@ -344,7 +345,7 @@ impl ConflictIndex {
         let mut folders = self.folders.borrow_mut();
         if let std::collections::hash_map::Entry::Vacant(entry) = folders.entry(folder.clone()) {
             let mut found = Vec::new();
-            scan_dir(&folder, None, &mut found);
+            scan_dir(&folder, |_, _| false, &mut found);
             entry.insert(found);
         }
         let mut copies: Vec<ConflictFile> = folders

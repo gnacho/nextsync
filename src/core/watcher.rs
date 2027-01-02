@@ -215,30 +215,16 @@ pub fn classify_event(
     }
 }
 
-/// Whether the event path, or any of its ancestors below `root`, matches an
-/// exclude pattern.
+/// Whether the engine leaves the event path out of the sync.
 ///
-/// Exclude patterns are name patterns, so a pattern that names a directory
-/// (nextsync's own `.nextsync` state directory, for example) has to hide every
-/// file inside it. Comparing only the basename let those events through, and
-/// each write of the state database re-triggered the scheduler, which wrote the
-/// database again: an endless sync loop that transferred nothing (issue #324).
+/// A folder that is out hides every file inside it. That includes nextsync's
+/// own `.nextsync`: the engine rewrites its journal there on every run, and one
+/// trigger per write would be an endless sync loop (issue #324).
 fn is_excluded(path: &Path, root: &Path, matcher: &ExclusionMatcher) -> bool {
-    /// The app's own state directory. It lives inside the synchronized folder
-    /// and the engine rewrites its journal on every run, so its events must
-    /// never count, whatever the user's patterns say: one trigger per journal
-    /// write is an endless sync loop (issue #324).
-    const STATE_DIR: &str = ".nextsync";
-    match path.strip_prefix(root) {
-        Ok(relative) => {
-            let names: Vec<&str> = relative
-                .components()
-                .filter_map(|component| component.as_os_str().to_str())
-                .collect();
-            names.contains(&STATE_DIR) || names.iter().any(|name| matcher.matches_name(name))
-        }
-        Err(_) => matcher.matches_path(path),
-    }
+    // The event does not say what it is about, and some names are only left
+    // out when they belong to a file.
+    matcher.excludes_below(root, path, false)
+        && (!path.is_dir() || matcher.excludes_below(root, path, true))
 }
 
 /// Whether the event describes a directory (kind says so), so the exclusion

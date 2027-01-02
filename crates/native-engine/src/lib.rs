@@ -18,6 +18,7 @@ pub mod local;
 pub mod mounts;
 pub mod reconcile;
 mod rename;
+pub mod scope;
 pub mod transfer;
 mod unsynced;
 pub mod unsynced_local;
@@ -212,6 +213,13 @@ impl EngineConfig {
         self.db_path
             .clone()
             .unwrap_or_else(|| journal_path(&self.local_root))
+    }
+
+    pub fn scope(&self) -> scope::Scope<'_> {
+        scope::Scope {
+            sync_hidden_files: self.sync_hidden_files,
+            patterns: &self.exclude_patterns,
+        }
     }
 }
 

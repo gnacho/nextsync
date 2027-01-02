@@ -50,7 +50,7 @@ fn set_aside(path: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
+pub(crate) fn rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -78,7 +78,7 @@ fn rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
+pub(crate) fn rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
     checked_rename(src, dst)
 }
 

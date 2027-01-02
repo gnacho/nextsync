@@ -4,6 +4,7 @@
 //! app no longer shells out to an external sync binary.
 
 use crate::core::engine_writes::EngineWrites;
+use crate::core::exclusions::ExclusionMatcher;
 use crate::core::scheduler::{DeleteApproval, SyncOutcome, SyncResult, SyncRunner};
 use crate::nextcloud::credentials::{
     lookup_off_thread, CredentialLookup, CredentialSource, KeyringCredentialSource, LOOKUP_LIMIT,
@@ -170,12 +171,9 @@ impl NativeEngineRunner {
             .clone()
             .or_else(|| self.network.custom_proxy.clone());
         cfg.max_retries = self.account.sync.max_sync_retries.clamp(0, 10) as u32;
-        cfg.sync_hidden_files = self.account.sync.sync_hidden_files;
-        cfg.exclude_patterns = if self.account.sync.exclude_patterns_enabled {
-            self.account.sync.exclude_patterns.clone()
-        } else {
-            Vec::new()
-        };
+        let filters = ExclusionMatcher::for_sync(&self.account.sync);
+        cfg.sync_hidden_files = filters.syncs_hidden_files();
+        cfg.exclude_patterns = filters.active_patterns().to_vec();
         cfg.delete_guard.enabled = self.account.delete_guard.enabled;
         // The engine guard uses the account's own thresholds, not its own
         // hardcoded defaults, so a limit changed in Settings applies (issue #418).
@@ -806,6 +804,28 @@ mod tests {
         );
 
         assert!(runner.config("secret").sync_hidden_files);
+    }
+
+    /// Issue #384: the engine leaves out what the scans of the app leave out,
+    /// also with patterns that were written to the configuration by hand.
+    #[test]
+    fn the_engine_gets_the_patterns_of_the_application() {
+        let (tx, _rx) = async_channel::bounded(4);
+        let mut account = account(
+            crate::nextcloud::provider::Provider::Nextcloud,
+            "https://cloud.example.com/",
+        );
+        account.sync.exclude_patterns = ["*", "a/b", "*.tmp"].map(String::from).to_vec();
+        for (enabled, wanted) in [(true, &["*.tmp"][..]), (false, &[])] {
+            account.sync.exclude_patterns_enabled = enabled;
+            let runner = NativeEngineRunner::new(
+                account.clone(),
+                folder("/tmp/ignored"),
+                NetworkConfig::default(),
+                tx.clone(),
+            );
+            assert_eq!(runner.config("secret").exclude_patterns, wanted);
+        }
     }
 
     /// Issue #399: the user name of "Sign in again" goes with its password.
@@ -1496,8 +1516,7 @@ mod tests {
             let guard = DeleteGuard::new(
                 "pair".into(),
                 root.path(),
-                Vec::new(),
-                false,
+                ExclusionMatcher::new([""; 0], false),
                 DeleteGuardConfig::default(),
                 DeleteGuardManifest::new(state.path().join("manifest.json")),
             );
