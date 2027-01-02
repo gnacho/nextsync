@@ -1810,10 +1810,6 @@ msgid "Could not save credentials."
 msgstr "Kan inloggegevens niet opslaan."
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "Kan het account niet bijwerken."
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Aangemeld."
 
@@ -1982,10 +1978,6 @@ msgstr "Meldingen"
 #: src/core/notifications.rs
 msgid "The server rejected the account credentials."
 msgstr "De server heeft de inloggegevens van het account geweigerd."
-
-#: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "De wachtwoordsleutelring is vergrendeld."
 
 #: src/core/notifications.rs
 msgid "A synchronization failed."
@@ -2782,3 +2774,31 @@ msgstr "Kan de configuratie niet laden"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Er wordt niets gesynchroniseerd. Het bestand is niet gewijzigd: herstel of verplaats het en open NextSync opnieuw."
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "De wachtwoordsleutelring is vergrendeld. Ontgrendel hem om te synchroniseren."
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "Geen sleutelringdienst. Installeer of start er een om te synchroniseren."
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "Wachtwoordsleutelring niet beschikbaar"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "De wachtwoordsleutelring is niet beschikbaar"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "Synchronisatie geblokkeerd: de wachtwoordsleutelring is niet beschikbaar"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "Voeg een andere gebruikersnaam toe als nieuw account."
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "Deze gebruikersnaam is nu van iemand anders. Er is niets opgeslagen. Verwijder het account en voeg het opnieuw toe."

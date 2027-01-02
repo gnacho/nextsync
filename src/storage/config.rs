@@ -857,6 +857,9 @@ impl ConfigStore {
         }
         config.accounts = kept;
         self.save(&config)?;
+        for account in &removed {
+            native_engine::user_id::forget(&account.server_url, &account.login_name);
+        }
         for folder in removed.iter().flat_map(|account| &account.folders) {
             set_aside_journal(&folder.local_root);
         }
@@ -3151,5 +3154,28 @@ mod tests {
         store.update_account(&account).unwrap();
 
         assert!(journal.is_file());
+    }
+
+    /// Issue #396: "remove the account and add it again" is the way out when a
+    /// login belongs to another user, so removing forgets the old user id.
+    #[test]
+    fn removing_an_account_forgets_its_user_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let server = "https://forget-user-id.example.com";
+        let answer = |id: &str| format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#).into_bytes();
+        let confirm = |id| native_engine::user_id::confirm(server, "ana@example.com", &answer(id));
+        let account: AccountConfig = serde_json::from_value(serde_json::json!({
+            "id": account_id(server, "ana@example.com"),
+            "server_url": server,
+            "login_name": "ana@example.com",
+        }))
+        .unwrap();
+        let id = store.add_account(&account).unwrap();
+
+        assert!(confirm("ana"));
+        assert!(!confirm("eve"));
+        assert!(store.remove_account(&id).unwrap());
+        assert!(confirm("eve"));
     }
 }

@@ -2021,10 +2021,6 @@ msgid "Could not save credentials."
 msgstr "Anmeldedaten konnten nicht gespeichert werden."
 
 #: src/ui/settings.rs
-msgid "Could not update the account."
-msgstr "Das Konto konnte nicht aktualisiert werden."
-
-#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Angemeldet."
 
@@ -2193,10 +2189,6 @@ msgstr "Benachrichtigungen"
 #: src/core/notifications.rs
 msgid "The server rejected the account credentials."
 msgstr "Der Server hat die Anmeldedaten des Kontos abgelehnt."
-
-#: src/core/notifications.rs
-msgid "The password keyring is locked."
-msgstr "Der Passwortschlüsselbund ist gesperrt."
 
 #: src/core/notifications.rs
 msgid "A synchronization failed."
@@ -3066,3 +3058,31 @@ msgstr "Die Konfiguration konnte nicht geladen werden"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Es wird nichts synchronisiert. Die Datei wurde nicht verändert: Korrigieren oder verschieben Sie sie und öffnen Sie NextSync erneut."
+
+#: src/core/scheduler.rs
+msgid "Password keyring is locked. Unlock it to synchronize."
+msgstr "Der Passwortschlüsselbund ist gesperrt. Entsperren Sie ihn, um zu synchronisieren."
+
+#: src/core/scheduler.rs
+msgid "No password keyring service. Install or start one to synchronize."
+msgstr "Kein Schlüsselbunddienst. Installieren oder starten Sie einen, um zu synchronisieren."
+
+#: src/ui/folder_status.rs
+msgid "Password Keyring Unavailable"
+msgstr "Passwortschlüsselbund nicht verfügbar"
+
+#: src/ui/main_window.rs
+msgid "Password keyring is not available"
+msgstr "Der Passwortschlüsselbund ist nicht verfügbar"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: password keyring is not available"
+msgstr "Synchronisierung blockiert: Passwortschlüsselbund ist nicht verfügbar"
+
+#: src/ui/settings.rs
+msgid "To use another user name, add it as a new account."
+msgstr "Um einen anderen Benutzernamen zu verwenden, fügen Sie ihn als neues Konto hinzu."
+
+#: src/ui/settings.rs
+msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
+msgstr "Dieser Benutzername gehört jetzt einer anderen Person. Es wurde nichts gespeichert. Entfernen Sie das Konto und fügen Sie es erneut hinzu."
