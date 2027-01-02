@@ -4697,4 +4697,39 @@ mod tests {
             reset_locale();
         });
     }
+
+    /// A save still waiting its turn could otherwise be written after a later
+    /// one: the keyring lock keeps no order.
+    #[test]
+    fn a_voided_save_never_reaches_the_keyring() {
+        use crate::ui::test_helpers::pump_until;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, _revoked) = revocation_server(200);
+            let (parent, mut window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            let writes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let seen = writes.clone();
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let held = std::sync::Mutex::new(held);
+            window.context.save_password = std::sync::Arc::new(move |id: &str, password: &str| {
+                seen.lock().unwrap().push(password.to_string());
+                if password == "first" {
+                    let _ = held.lock().unwrap().recv();
+                }
+                seed_cache_for_tests(id, password);
+                Ok(())
+            });
+            let ctx = &window.context;
+            ctx.stack.set_visible_child_name("authentication");
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "first"));
+            pump_until(|| !writes.lock().unwrap().is_empty());
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "second"));
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "third"));
+            release.send(()).unwrap();
+            pump_until(|| ctx.stack.visible_child_name().as_deref() == Some("folders"));
+            pump_for(500);
+            assert_eq!(*writes.lock().unwrap(), ["first", "third"]);
+            parent.destroy();
+            reset_locale();
+        });
+    }
 }
