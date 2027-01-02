@@ -2,9 +2,7 @@
 
 use crate::{EngineConfig, Error, Result};
 use std::ffi::OsString;
-use std::fs::Metadata;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +15,7 @@ pub struct LocalEntry {
 }
 
 pub fn scan_local(root: &Path, cfg: &EngineConfig) -> Result<Vec<LocalEntry>> {
-    scan(root, cfg, |_| {}, &Kernel)
+    scan(root, cfg, |_| {})
 }
 
 /// The scan behind [`scan_local`]. `seen` gets each entry as soon as it is
@@ -27,39 +25,26 @@ pub fn scan_local(root: &Path, cfg: &EngineConfig) -> Result<Vec<LocalEntry>> {
 /// from the server. So there is no depth limit (#387), and a folder that is
 /// moved while it is being read is an error instead of an empty folder.
 /// Symlinks are not followed, so the walk always ends.
-///
-/// `mounts` lets the tests, which cannot mount anything, play an automount.
-fn scan(
-    root: &Path,
-    cfg: &EngineConfig,
-    mut seen: impl FnMut(&str),
-    mounts: &impl Mounts,
-) -> Result<Vec<LocalEntry>> {
-    let look = |path: &Path| -> std::io::Result<(Metadata, (u64, u64))> {
-        // Only the root may be a symbolic link.
-        let (meta, device) = mounts.look(path, path == root)?;
-        let identity = (device, meta.ino());
-        Ok((meta, identity))
-    };
+fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<Vec<LocalEntry>> {
     let db_path = cfg.db_path();
     let mut out = Vec::new();
-    let top = match look(root) {
-        Ok((_, top)) => top,
+    let top = match std::fs::metadata(root) {
+        Ok(meta) => identity(&meta),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
         Err(e) => return Err(Error::Io(e)),
     };
     let names = names_in(std::fs::read_dir(root)?)?;
     // The folders from the root to the current one, with the names still to
     // visit. They hold no open directory, however deep the tree is.
-    let mut open = vec![(root.to_path_buf(), names, top)];
-    while let Some((dir, names, parent)) = open.last_mut() {
+    let mut open = vec![(root.to_path_buf(), names)];
+    while let Some((dir, names)) = open.last_mut() {
         let Some(name) = names.next() else {
             open.pop();
             continue;
         };
         let path = dir.join(&name);
         let name = name.to_string_lossy().to_string();
-        let (meta, noted) = look(&path)?;
+        let meta = std::fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
             continue;
         }
@@ -78,47 +63,40 @@ fn scan(
         if excluded(&rel, &name, is_dir, cfg) {
             continue;
         }
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         out.push(LocalEntry {
             rel: rel.clone(),
             is_dir,
             size: if is_dir { 0 } else { meta.len() },
-            mtime: mtime_of(&meta),
+            mtime,
             inode: inode_of(&meta),
         });
         seen(&rel);
         if is_dir {
-            let automount = noted.0 != parent.0 && mounts.is_untriggered_automount(&path)?;
-            let mut names = names_in(std::fs::read_dir(&path)?)?;
-            let (_, mut read) = look(&path)?;
-            let mut same = read == noted;
-            // Reading an automount point mounts it, so its device changes. The
-            // folder is listed again, and nothing may change any more, not even
-            // the folder it is in (#484). Only there: whatever else is mounted
-            // meanwhile may hide files that were synchronized. And an empty
-            // list would delete everything, so it does not count either.
-            if automount && read.0 != noted.0 && mounts.is_mount_point(&path, dir)? {
-                names = names_in(std::fs::read_dir(&path)?)?;
-                let (now, again) = look(&path)?;
-                same = again == read && names.len() > 0 && look(dir)?.1 == *parent;
-                read = again;
-                if let Some(entry) = out.last_mut() {
-                    entry.inode = inode_of(&now);
-                    entry.mtime = mtime_of(&now);
-                }
-            }
+            let names = names_in(std::fs::read_dir(&path)?)?;
             // Another folder may have taken the name since it was noted.
-            if !same {
+            if identity(&std::fs::symlink_metadata(&path)?) != identity(&meta) {
                 return Err(replaced(&rel));
             }
-            open.push((path, names, read));
+            open.push((path, names));
         }
     }
-    // A disk mounted on the root, or removed, while it was being read.
-    if look(root)?.1 != top {
+    // Nor may the root change, as when a disk is mounted on it or removed.
+    if identity(&std::fs::metadata(root)?) != top {
         return Err(replaced("the local folder"));
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
     Ok(out)
+}
+
+/// What tells a folder from another one that takes its name.
+fn identity(meta: &std::fs::Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
 }
 
 fn replaced(what: &str) -> Error {
@@ -130,81 +108,6 @@ fn replaced(what: &str) -> Error {
 fn names_in(dir: std::fs::ReadDir) -> std::io::Result<std::vec::IntoIter<OsString>> {
     let names: std::io::Result<Vec<_>> = dir.map(|entry| Ok(entry?.file_name())).collect();
     Ok(names?.into_iter())
-}
-
-/// What the scan asks about mounts.
-trait Mounts {
-    /// The metadata of `path` and its device.
-    fn look(&self, path: &Path, follow: bool) -> std::io::Result<(Metadata, u64)>;
-
-    /// Whether `path` is an automount point with nothing mounted on it yet.
-    /// Asking does not mount it.
-    fn is_untriggered_automount(&self, path: &Path) -> std::io::Result<bool>;
-
-    /// Whether something is mounted on `path`, a folder in `dir`. A device of
-    /// its own does not tell: a Btrfs subvolume has one too, and can be moved.
-    fn is_mount_point(&self, path: &Path, dir: &Path) -> std::io::Result<bool>;
-}
-
-struct Kernel;
-
-impl Mounts for Kernel {
-    fn look(&self, path: &Path, follow: bool) -> std::io::Result<(Metadata, u64)> {
-        let meta = if follow {
-            std::fs::metadata(path)?
-        } else {
-            std::fs::symlink_metadata(path)?
-        };
-        let device = meta.dev();
-        Ok((meta, device))
-    }
-
-    fn is_untriggered_automount(&self, path: &Path) -> std::io::Result<bool> {
-        Ok(file_system(path)? == libc::AUTOFS_SUPER_MAGIC)
-    }
-
-    fn is_mount_point(&self, path: &Path, dir: &Path) -> std::io::Result<bool> {
-        Ok(mount_id(path)? != mount_id(dir)?)
-    }
-}
-
-/// Open a folder only to ask about it. With `O_PATH` an automount point is not
-/// mounted, see open(2).
-fn open_to_ask(dir: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-        .open(dir)
-}
-
-/// The type of the file system `dir` is on, as in statfs(2).
-fn file_system(dir: &Path) -> std::io::Result<libc::c_long> {
-    let open = open_to_ask(dir)?;
-    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: the descriptor is open, and `info` is only read once filled in.
-    let info = unsafe {
-        if libc::fstatfs(open.as_raw_fd(), info.as_mut_ptr()) != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        info.assume_init()
-    };
-    Ok(info.f_type as libc::c_long)
-}
-
-fn mount_id(dir: &Path) -> std::io::Result<u64> {
-    let open = open_to_ask(dir)?;
-    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", open.as_raw_fd()))?;
-    info.lines()
-        .find_map(|line| line.strip_prefix("mnt_id:")?.trim().parse().ok())
-        .ok_or_else(|| std::io::Error::other("no mount id"))
-}
-
-fn mtime_of(meta: &Metadata) -> i64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(unix)]
@@ -354,15 +257,14 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         let from = root.join(victim);
         let inode = std::fs::metadata(&from).unwrap().ino();
-        let swap = |rel: &str| {
+        let found = scan(root, &cfg(root), |rel| {
             if rel == moment {
                 std::fs::rename(&from, elsewhere.path().join("moved")).unwrap();
                 if replace {
                     std::fs::create_dir(&from).unwrap();
                 }
             }
-        };
-        let found = scan(root, &cfg(root), swap, &Kernel);
+        });
         (found, inode)
     }
 
@@ -400,182 +302,20 @@ mod tests {
         }
     }
 
-    /// Plays what happens to the folder `at`. `devices` are the ones the scan
-    /// sees there: when it is noted, after each listing. `act` runs before each.
-    struct Stage<F: Fn(usize)> {
-        at: std::path::PathBuf,
-        untriggered: bool,
-        mounted: bool,
-        devices: [u64; 3],
-        looks: std::cell::Cell<usize>,
-        act: F,
-    }
-
-    impl<F: Fn(usize)> Mounts for Stage<F> {
-        fn look(&self, path: &Path, follow: bool) -> std::io::Result<(Metadata, u64)> {
-            if path != self.at {
-                return Kernel.look(path, follow);
-            }
-            let look = self.looks.get();
-            self.looks.set(look + 1);
-            (self.act)(look);
-            let (meta, _) = Kernel.look(path, follow)?;
-            Ok((meta, self.devices[look.min(2)]))
-        }
-
-        fn is_untriggered_automount(&self, _: &Path) -> std::io::Result<bool> {
-            Ok(self.untriggered)
-        }
-
-        fn is_mount_point(&self, _: &Path, _: &Path) -> std::io::Result<bool> {
-            Ok(self.mounted)
-        }
-    }
-
-    const AUTOFS: u64 = 1;
-    const DISK: u64 = 2;
-    const OTHER: u64 = 3;
-
-    /// A scan of `a/auto`, empty when it is listed first, and `a/z`.
-    fn scan_staged(
-        root: &Path,
-        (untriggered, mounted): (bool, bool),
-        devices: [u64; 3],
-        act: impl Fn(usize),
-    ) -> Result<Vec<LocalEntry>> {
-        let at = root.join("a/auto");
-        std::fs::create_dir_all(&at).unwrap();
-        touch(&root.join("a/z"), "x");
-        let stage = Stage {
-            at,
-            untriggered,
-            mounted,
-            devices,
-            looks: Default::default(),
-            act,
-        };
-        scan(root, &cfg(root), |_| {}, &stage)
-    }
-
-    /// Issue #484.
-    #[test]
-    fn an_automount_point_is_listed_once_it_is_mounted() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let auto = root.join("a/auto");
-        let found = scan_staged(root, (true, true), [AUTOFS, DISK, DISK], |look| {
-            if look == 1 {
-                std::fs::rename(&auto, root.join(".under")).unwrap();
-                touch(&auto.join("inside"), "x");
-                filetime::set_file_mtime(&auto, filetime::FileTime::from_unix_time(5, 0)).unwrap();
-            }
-        })
-        .unwrap();
-        let names: Vec<_> = found.iter().map(|e| e.rel.as_str()).collect();
-        assert_eq!(names, ["a", "a/auto", "a/auto/inside", "a/z"]);
-        let now = std::fs::metadata(&auto).unwrap();
-        assert_eq!((found[1].inode, found[1].mtime), (now.ino(), 5));
-    }
-
-    /// Anything else that changes the device of a folder may hide or uncover
-    /// files, so the run fails and deletes nothing.
-    #[test]
-    fn a_mount_that_may_hide_files_fails_the_scan() {
-        let automount = (true, true);
-        for (what, asked, devices, content, move_parent) in [
-            (
-                "mounted on a folder",
-                (false, true),
-                [OTHER, DISK, DISK],
-                true,
-                false,
-            ),
-            (
-                "unmounted",
-                (false, false),
-                [DISK, OTHER, OTHER],
-                true,
-                false,
-            ),
-            (
-                "the automount was removed",
-                (true, false),
-                [AUTOFS, OTHER, OTHER],
-                true,
-                false,
-            ),
-            (
-                "nothing in what was mounted",
-                automount,
-                [AUTOFS, DISK, DISK],
-                false,
-                false,
-            ),
-            (
-                "mounted twice",
-                automount,
-                [AUTOFS, DISK, OTHER],
-                true,
-                false,
-            ),
-            (
-                "another parent",
-                automount,
-                [AUTOFS, DISK, DISK],
-                true,
-                true,
-            ),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path();
-            let found = scan_staged(root, asked, devices, |look| {
-                if look == 1 && content {
-                    touch(&root.join("a/auto/inside"), "x");
-                }
-                if look == 2 && move_parent {
-                    std::fs::rename(root.join("a"), root.join(".a")).unwrap();
-                    std::fs::create_dir(root.join("a")).unwrap();
-                    std::fs::rename(root.join(".a/auto"), root.join("a/auto")).unwrap();
-                }
-            });
-            let error = found.expect_err(what).to_string();
-            assert!(
-                error.contains("a/auto was replaced during the scan"),
-                "{what}: {error}"
-            );
-        }
-    }
-
-    /// The root is never listed twice, not even an automounted one: the engine
-    /// has already written in it.
     #[test]
     fn a_root_that_changes_fails_the_scan() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        touch(&root.join("f"), "x");
-        let stage = Stage {
-            at: root.to_path_buf(),
-            untriggered: true,
-            mounted: true,
-            devices: [AUTOFS, DISK, DISK],
-            looks: Default::default(),
-            act: |_| {},
-        };
-        let error = scan(root, &cfg(root), |_| {}, &stage).unwrap_err();
-        assert!(error.to_string().contains("was replaced"), "{error}");
-    }
-
-    #[test]
-    fn the_kernel_tells_mounts_from_folders() {
-        let dir = tempfile::tempdir().unwrap();
-        let sub = dir.path().join("sub");
-        std::fs::create_dir(&sub).unwrap();
-        let (proc, top) = (Path::new("/proc"), Path::new("/"));
-        assert!(!Kernel.is_mount_point(&sub, dir.path()).unwrap());
-        assert!(Kernel.is_mount_point(proc, top).unwrap());
-        assert!(!Kernel.is_untriggered_automount(&sub).unwrap());
-        assert!(!Kernel.is_untriggered_automount(proc).unwrap());
-        assert_eq!(file_system(proc).unwrap(), libc::PROC_SUPER_MAGIC);
+        for replace in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("root");
+            touch(&root.join("f"), "x");
+            let found = scan(&root, &cfg(&root), |_| {
+                std::fs::rename(&root, dir.path().join("moved")).unwrap();
+                if replace {
+                    std::fs::create_dir(&root).unwrap();
+                }
+            });
+            assert!(matches!(found, Err(Error::Io(_))), "{replace}: {found:?}");
+        }
     }
 
     #[test]
