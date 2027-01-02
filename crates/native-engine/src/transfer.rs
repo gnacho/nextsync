@@ -732,7 +732,7 @@ fn sha1_hex(path: &Path) -> Result<String> {
 /// The quoted ETag for an `If-Match` precondition, `None` when it is empty or
 /// unknown. The official clients never send the header for an empty ETag
 /// (nextcloud-desktop `propagateupload.cpp`, `empty_etag`) (#414).
-fn quoted_etag(etag: Option<&str>) -> Option<String> {
+pub(crate) fn quoted_etag(etag: Option<&str>) -> Option<String> {
     etag.filter(|etag| !etag.is_empty())
         .map(|etag| format!("\"{etag}\""))
 }
