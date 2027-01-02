@@ -2113,6 +2113,18 @@ msgstr "Z koše serveru bylo obnoveno {count} z {total} položek."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Položky, které se nepodařilo obnovit, zůstávají v koši serveru."
 
+msgid "Restore from the server trash?"
+msgstr "Obnovit z koše na serveru?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "Počet položek z koše na serveru k obnovení: {count}."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "Položky z koše na serveru budou obnoveny (počet: {count})."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Patří sem i položky, které seznam nezobrazuje."
+
 msgid "The server did not allow the restore."
 msgstr "Server obnovení nepovolil."
 

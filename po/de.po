@@ -2339,6 +2339,18 @@ msgstr ""
 "Elemente, die nicht wiederhergestellt werden konnten, verbleiben im "
 "Papierkorb des Servers."
 
+msgid "Restore from the server trash?"
+msgstr "Aus dem Papierkorb des Servers wiederherstellen?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "{count} Element im Papierkorb des Servers wird wiederhergestellt."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "{count} Elemente im Papierkorb des Servers werden wiederhergestellt."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Dazu gehören auch Elemente, die nicht in der Liste angezeigt werden."
+
 msgid "The server did not allow the restore."
 msgstr "Der Server hat die Wiederherstellung nicht erlaubt."
 

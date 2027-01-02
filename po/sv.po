@@ -2113,6 +2113,18 @@ msgstr "{count} av {total} objekt återställdes från serverns papperskorg."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Objekt som inte kunde återställas ligger kvar i serverns papperskorg."
 
+msgid "Restore from the server trash?"
+msgstr "Återställ från serverns papperskorg?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "{count} objekt i serverns papperskorg återställs."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "{count} objekt i serverns papperskorg kommer att återställas."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Detta omfattar även objekt som inte visas i listan."
+
 msgid "The server did not allow the restore."
 msgstr "Servern tillät inte återställningen."
 

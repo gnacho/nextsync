@@ -2113,6 +2113,18 @@ msgstr "Przywrócono {count} z {total} elementów z kosza serwera."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Elementy, których nie udało się przywrócić, pozostają w koszu serwera."
 
+msgid "Restore from the server trash?"
+msgstr "Przywrócić z kosza na serwerze?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "Liczba elementów z kosza na serwerze do przywrócenia: {count}."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "Elementy z kosza na serwerze zostaną przywrócone (liczba: {count})."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Obejmuje to także elementy niewidoczne na liście."
+
 msgid "The server did not allow the restore."
 msgstr "Serwer nie zezwolił na przywrócenie."
 

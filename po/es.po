@@ -2276,6 +2276,18 @@ msgstr "Se restauraron {count} de {total} elementos de la papelera del servidor.
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Los elementos que no se pudieron restaurar permanecen en la papelera del servidor."
 
+msgid "Restore from the server trash?"
+msgstr "¿Restaurar desde la papelera del servidor?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "Se restaurará {count} elemento de la papelera del servidor."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "Se restaurarán {count} elementos de la papelera del servidor."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Incluye elementos que no se ven en la lista."
+
 msgid "The server did not allow the restore."
 msgstr "El servidor no ha permitido la restauración."
 

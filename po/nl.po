@@ -2113,6 +2113,18 @@ msgstr "{count} van {total} items zijn hersteld uit de prullenbak van de server.
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Items die niet konden worden hersteld, blijven in de prullenbak van de server."
 
+msgid "Restore from the server trash?"
+msgstr "Herstellen uit de prullenbak op de server?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "{count} item in de prullenbak op de server wordt hersteld."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "{count} items in de prullenbak op de server worden hersteld."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Dit omvat ook items die niet in de lijst staan."
+
 msgid "The server did not allow the restore."
 msgstr "De server heeft het herstellen niet toegestaan."
 

@@ -2265,6 +2265,18 @@ msgstr "サーバーのゴミ箱から {total} 件中 {count} 件を復元しま
 msgid "Items that could not be restored stay in the server trash."
 msgstr "復元できなかった項目はサーバーのゴミ箱に残ります。"
 
+msgid "Restore from the server trash?"
+msgstr "サーバーのゴミ箱から復元しますか？"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "サーバーのゴミ箱にある {count} 件の項目を復元します。"
+
+msgid "{count} items in the server trash will be restored."
+msgstr "サーバーのゴミ箱にある項目 {count} 件をすべて復元します。"
+
+msgid "This includes items that are not shown in the list."
+msgstr "一覧に表示されていない項目も含まれます。"
+
 msgid "The server did not allow the restore."
 msgstr "サーバーが復元を許可しませんでした。"
 

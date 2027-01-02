@@ -2370,6 +2370,18 @@ msgstr "Из корзины сервера восстановлено элеме
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Элементы, которые не удалось восстановить, остаются в корзине сервера."
 
+msgid "Restore from the server trash?"
+msgstr "Восстановить из корзины сервера?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "Элементов в корзине сервера к восстановлению: {count}."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "Элементов в корзине сервера будет восстановлено: {count}."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Сюда входят элементы, не показанные в списке."
+
 msgid "The server did not allow the restore."
 msgstr "Сервер не разрешил восстановление."
 

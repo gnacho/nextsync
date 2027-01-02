@@ -2406,6 +2406,18 @@ msgstr ""
 "Les éléments qui n'ont pas pu être restaurés restent dans la corbeille du "
 "serveur."
 
+msgid "Restore from the server trash?"
+msgstr "Restaurer depuis la corbeille du serveur ?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "{count} élément de la corbeille du serveur sera restauré."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "{count} éléments de la corbeille du serveur seront restaurés."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Cela inclut des éléments qui ne sont pas affichés dans la liste."
+
 msgid "The server did not allow the restore."
 msgstr "Le serveur n'a pas autorisé la restauration."
 

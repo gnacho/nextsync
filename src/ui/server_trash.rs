@@ -11,7 +11,7 @@ use libadwaita::prelude::*;
 use crate::nextcloud::api::{ApiError, NextcloudApi, TrashItem};
 use crate::nextcloud::credentials::CredentialsStore;
 use crate::storage::config::AccountConfig;
-use crate::util::i18n::t;
+use crate::util::i18n::{plural, t};
 
 /// Cap of trash rows rendered in the dialog; bigger trashbins show a
 /// trailing "and N more" line (bounded like the pending-changes view).
@@ -97,12 +97,20 @@ pub fn present_server_trash(account: &AccountConfig, parent: &gtk4::Widget) {
             }
             Err(_) => return,
         };
-        present_trash_list(&items, &account_for_list, &parent);
+        let widget = parent.clone();
+        present_trash_list(&items, &parent, move |items| {
+            restore_all(items, &account_for_list, &widget)
+        });
     });
 }
 
 /// Show the (already fetched) trash items with the Restore All action.
-fn present_trash_list(items: &[TrashItem], account: &AccountConfig, parent: &gtk4::Widget) {
+/// `on_restore` gets every item, once the user has confirmed.
+fn present_trash_list(
+    items: &[TrashItem],
+    parent: &gtk4::Widget,
+    on_restore: impl Fn(Vec<TrashItem>) + 'static,
+) -> libadwaita::AlertDialog {
     let shown: Vec<TrashItem> = items.iter().take(TRASH_LIST_CAP).cloned().collect();
     let list = gtk4::ListBox::builder()
         .css_classes(["boxed-list"])
@@ -155,14 +163,59 @@ fn present_trash_list(items: &[TrashItem], account: &AccountConfig, parent: &gtk
     dialog.set_default_response(Some("close"));
 
     let restorable: Vec<TrashItem> = items.to_vec();
-    let account = account.clone();
+    let hidden = items.len() > shown.len();
     let parent_for_response = parent.clone();
+    let on_restore = std::rc::Rc::new(on_restore);
     dialog.connect_response(None, move |dialog, response| {
         if response != "restore" {
             return;
         }
         dialog.force_close();
-        restore_all(restorable.clone(), &account, &parent_for_response);
+        let items = restorable.clone();
+        let on_restore = on_restore.clone();
+        present_restore_confirmation(items.len(), hidden, &parent_for_response, move || {
+            on_restore(items.clone())
+        });
+    });
+    dialog.present(Some(parent));
+    dialog
+}
+
+/// What the confirmation says: how many items Restore All brings back.
+fn confirmation_body(total: usize, hidden: bool) -> String {
+    let mut body = plural(
+        total as u64,
+        t("{count} item in the server trash will be restored."),
+        t("{count} items in the server trash will be restored."),
+    )
+    .replacen("{count}", &total.to_string(), 1);
+    if hidden {
+        body.push(' ');
+        body.push_str(t("This includes items that are not shown in the list."));
+    }
+    body
+}
+
+/// Ask before restoring the whole trash; cancelling is the default.
+fn present_restore_confirmation(
+    total: usize,
+    hidden: bool,
+    parent: &gtk4::Widget,
+    on_confirm: impl Fn() + 'static,
+) {
+    let dialog = libadwaita::AlertDialog::new(
+        Some(t("Restore from the server trash?")),
+        Some(&confirmation_body(total, hidden)),
+    );
+    dialog.add_response("cancel", t("Cancel"));
+    dialog.add_response("restore", t("Restore All"));
+    dialog.set_response_appearance("restore", libadwaita::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| {
+        if response == "restore" {
+            on_confirm();
+        }
     });
     dialog.present(Some(parent));
 }
@@ -223,17 +276,29 @@ fn restore_report(total: usize, failures: &[ApiError]) -> (String, String) {
     (title, lines.join("\n"))
 }
 
-/// The closing dialog. `on_close` runs once the user dismisses it.
-fn present_restore_report(
-    title: &str,
-    detail: &str,
+/// The closing dialog for a finished restore (`None`: there was no saved
+/// password). After a failure, dismissing it runs `refresh`.
+fn present_restore_outcome(
+    outcome: Option<(usize, Vec<ApiError>)>,
     parent: &gtk4::Widget,
-    on_close: impl Fn() + 'static,
+    refresh: impl Fn() + 'static,
 ) -> libadwaita::AlertDialog {
-    let dialog = libadwaita::AlertDialog::new(Some(title), Some(detail));
+    let failed = matches!(&outcome, Some((_, failures)) if !failures.is_empty());
+    let (title, detail) = match outcome {
+        Some((total, failures)) => restore_report(total, &failures),
+        None => (
+            t("Server Trash").to_string(),
+            t("No saved credentials").to_string(),
+        ),
+    };
+    let dialog = libadwaita::AlertDialog::new(Some(&title), Some(&detail));
     dialog.add_response("close", t("Close"));
     dialog.set_close_response("close");
-    dialog.connect_response(None, move |_, _| on_close());
+    dialog.connect_response(None, move |_, _| {
+        if failed {
+            refresh();
+        }
+    });
     dialog.present(Some(parent));
     dialog
 }
@@ -268,22 +333,9 @@ fn restore_all(items: Vec<TrashItem>, account: &AccountConfig, parent: &gtk4::Wi
         let Ok(outcome) = restore.await else {
             return;
         };
-        let (title, detail, failed) = match outcome {
-            Some((total, failures)) => {
-                let (title, detail) = restore_report(total, &failures);
-                (title, detail, !failures.is_empty())
-            }
-            None => (
-                t("Server Trash").to_string(),
-                t("No saved credentials").to_string(),
-                false,
-            ),
-        };
         let widget = parent.clone();
-        present_restore_report(&title, &detail, &parent, move || {
-            if failed {
-                present_server_trash(&account, &widget);
-            }
+        present_restore_outcome(outcome, &parent, move || {
+            present_server_trash(&account, &widget)
         });
     });
 }
@@ -437,37 +489,105 @@ mod tests {
 
     #[test]
     fn restore_items_goes_on_after_a_failure() {
-        let api = NextcloudApi::with_http(Box::new(Statuses(vec![201, 404, 507].into())));
+        let api = NextcloudApi::with_http(Box::new(Statuses(vec![201, 404, 201, 409, 507].into())));
         let items = [
             item("a.d1", None, None),
             item("b.d1", None, None),
             item("c.d1", None, None),
+            item("d.d1", None, None),
+            item("e.d1", None, None),
         ];
         assert_eq!(
             restore_items(&api, "https://many.example.com", "alice", "pw", &items),
             vec![
                 ApiError::Http { status: 404 },
+                ApiError::Http { status: 409 },
                 ApiError::Http { status: 507 }
             ]
         );
     }
 
     #[test]
-    fn restore_report_dialog_runs_the_refresh_when_closed() {
+    fn only_a_failed_restore_lists_the_trash_again() {
         crate::ui::test_helpers::gtk_smoke(|| {
             let window = gtk4::Window::new();
-            let closed = std::rc::Rc::new(std::cell::Cell::new(0));
-            let seen = closed.clone();
-            let dialog = present_restore_report(
-                "title",
-                "detail",
-                window.upcast_ref::<gtk4::Widget>(),
-                move || seen.set(seen.get() + 1),
-            );
-            assert_eq!(closed.get(), 0);
-            dialog.emit_by_name::<()>("response", &[&"close"]);
-            assert_eq!(closed.get(), 1);
+            let parent = window.upcast_ref::<gtk4::Widget>();
+            for (outcome, refreshes) in [
+                (Some((2, vec![])), 0),
+                (Some((2, vec![ApiError::Http { status: 409 }])), 1),
+                (None, 0),
+            ] {
+                let count = std::rc::Rc::new(std::cell::Cell::new(0));
+                let seen = count.clone();
+                let dialog =
+                    present_restore_outcome(outcome, parent, move || seen.set(seen.get() + 1));
+                assert_eq!(count.get(), 0);
+                dialog.emit_by_name::<()>("response", &[&"close"]);
+                assert_eq!(count.get(), refreshes);
+            }
         });
+    }
+
+    #[test]
+    fn restore_all_asks_with_the_total_before_moving_anything() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+            let window = libadwaita::Window::new();
+            window.present();
+            let total = TRASH_LIST_CAP + 7;
+            let items: Vec<TrashItem> = (0..total)
+                .map(|n| item(&format!("f{n}.d1"), None, None))
+                .collect();
+            let moves = std::rc::Rc::new(std::cell::Cell::new(0));
+            let ask = || {
+                let seen = moves.clone();
+                let list = present_trash_list(&items, window.upcast_ref(), move |items| {
+                    let api =
+                        NextcloudApi::with_http(Box::new(Statuses(vec![201; items.len()].into())));
+                    let failures =
+                        restore_items(&api, "https://ask.example.com", "alice", "pw", &items);
+                    seen.set(seen.get() + items.len() - failures.len());
+                });
+                list.emit_by_name::<()>("response", &[&"restore"]);
+                window
+                    .visible_dialog()
+                    .and_downcast::<libadwaita::AlertDialog>()
+                    .expect("the confirmation is on screen")
+            };
+
+            let confirm = ask();
+            assert_eq!(
+                confirm.body(),
+                "57 items in the server trash will be restored. \
+                 This includes items that are not shown in the list."
+            );
+            assert_eq!(confirm.default_response().as_deref(), Some("cancel"));
+            assert_eq!(confirm.close_response(), "cancel");
+            assert_eq!(moves.get(), 0);
+            confirm.emit_by_name::<()>("response", &[&"cancel"]);
+            confirm.force_close();
+            assert_eq!(moves.get(), 0);
+
+            let confirm = ask();
+            confirm.emit_by_name::<()>("response", &[&"restore"]);
+            assert_eq!(moves.get(), total);
+            confirm.force_close();
+            crate::util::i18n::reset_locale();
+        });
+    }
+
+    #[test]
+    fn confirmation_counts_without_mentioning_hidden_items_when_all_show() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        assert_eq!(
+            confirmation_body(1, false),
+            "1 item in the server trash will be restored."
+        );
+        assert_eq!(
+            confirmation_body(2, false),
+            "2 items in the server trash will be restored."
+        );
+        crate::util::i18n::reset_locale();
     }
 
     #[test]
@@ -479,8 +599,7 @@ mod tests {
                 item("a.txt.d1678", Some("Documents/a.txt"), Some(1_700_000_000)),
                 item("b.txt.d1678", None, None),
             ];
-            let account = AccountConfig::default();
-            present_trash_list(&items, &account, window.upcast_ref::<gtk4::Widget>());
+            present_trash_list(&items, window.upcast_ref::<gtk4::Widget>(), |_| {});
             crate::util::i18n::reset_locale();
         });
     }
