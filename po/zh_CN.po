@@ -2842,6 +2842,18 @@ msgstr "无法加载配置"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "当前没有进行任何同步。该文件未被更改：请修复或移走它，然后重新打开 NextSync。"
 
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "项未同步，此系统无法使用该名称"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "只要这些名称存在，部分删除就不会应用："
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "无法列出："
+
 #: src/core/scheduler.rs
 msgid "Password keyring is locked. Unlock it to synchronize."
 msgstr "密码密钥环已锁定。解锁后才能同步。"

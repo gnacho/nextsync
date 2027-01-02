@@ -10,6 +10,7 @@ use crate::nextcloud::sync_progress::SyncProgress;
 use crate::storage::config::{
     AccountConfig, ConfigStore, DeleteGuardConfig, FolderConfig, NetworkConfig,
 };
+use crate::util::i18n::t;
 use native_engine::{
     CancelToken, Engine, EngineConfig, ExitState, Progress, ProgressSink, Provider,
 };
@@ -296,10 +297,15 @@ impl SyncRunner for NativeEngineRunner {
                         ExitState::AuthFailed => SyncOutcome::AuthFailed,
                         ExitState::Failed => SyncOutcome::Failed,
                     };
-                    (
-                        outcome,
-                        summary.journal_rebuilt.map(|note| format!("({note})")),
-                    )
+                    let journal = summary
+                        .journal_rebuilt
+                        .as_ref()
+                        .map(|note| format!("({note})"));
+                    let notes: Vec<String> = journal
+                        .into_iter()
+                        .chain(not_synced_note(&summary))
+                        .collect();
+                    (outcome, (!notes.is_empty()).then(|| notes.join(" ")))
                 }
                 Ok(Err(e)) => {
                     let (outcome, error) = classify_error(&e);
@@ -348,6 +354,49 @@ impl SyncRunner for NativeEngineRunner {
     }
 }
 
+/// The first entries of a list, for one line of the activity log.
+fn listed(items: &[String], shown: usize) -> String {
+    let mut text = items[..items.len().min(shown)].join(", ");
+    if items.len() > shown {
+        text.push_str(", …");
+    }
+    text
+}
+
+/// The activity-log text naming the folders that could not be listed and what
+/// the server has that could not be synchronized (#388, #389).
+fn not_synced_note(summary: &native_engine::SyncSummary) -> Option<String> {
+    let mut notes = Vec::new();
+    if !summary.unlisted.is_empty() {
+        let folders: Vec<String> = summary
+            .unlisted
+            .iter()
+            .map(|(folder, why)| format!("/{folder} [{why}]"))
+            .collect();
+        notes.push(format!(
+            "({} {})",
+            t("could not be listed:"),
+            listed(&folders, 3)
+        ));
+    }
+    if !summary.not_synced.is_empty() {
+        notes.push(format!(
+            "({} {}: {})",
+            summary.not_synced.len(),
+            t("not synchronized, the name cannot be used on this system"),
+            listed(&summary.not_synced, 10)
+        ));
+    }
+    if !summary.deletions_held_by.is_empty() {
+        notes.push(format!(
+            "({} {})",
+            t("Some deletions are not applied while these names exist:"),
+            listed(&summary.deletions_held_by, 10)
+        ));
+    }
+    (!notes.is_empty()).then(|| notes.join(" "))
+}
+
 /// Classify an engine error into an outcome plus, for a real failure, the
 /// error text to surface (issue #373).
 ///
@@ -380,6 +429,68 @@ mod tests {
     use crate::core::triggers::Trigger;
     use crate::storage::config::{AccountConfig, FolderConfig, NetworkConfig};
     use native_engine::Engine;
+
+    #[test]
+    fn a_listing_over_ten_mebibytes_gives_the_folder_size() {
+        let server = webdav::Server::start();
+        let body = format!(
+            "<d:multistatus xmlns:d=\"DAV:\"><!--{}--><d:response><d:href>/a</d:href><d:propstat><d:prop><d:getcontentlength>7</d:getcontentlength></d:prop></d:propstat></d:response></d:multistatus>",
+            "x".repeat(11 << 20)
+        );
+        server.answer("PROPFIND", "", 207, body);
+
+        let size =
+            crate::nextcloud::api::NextcloudApi::new().remote_size(&server.url, "user", "x", "");
+        assert_eq!(size, Ok(Some(7)));
+    }
+
+    /// What the run could not do reaches the activity line, not only stderr.
+    #[test]
+    fn a_folder_that_cannot_be_listed_and_a_held_deletion_reach_the_log() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let server = super::webdav::Server::start();
+        server.mkdir("Docs/sub");
+        server.write("Docs/sub/a.txt", "a");
+        server.write("Docs/gone.txt", "g");
+        let root = tempfile::tempdir().unwrap();
+        activity_line_of_a_run(&server.url, root.path());
+
+        server.mkdir("Docs/x\\y");
+        server.remove("Docs/gone.txt");
+        let line = activity_line_of_a_run(&server.url, root.path());
+        assert_eq!(
+            line.matches("while these names exist: x\\y)").count(),
+            1,
+            "{line}"
+        );
+
+        server.write("Docs/sub/new.txt", "n");
+        server.answer(
+            "PROPFIND",
+            "Docs/sub",
+            207,
+            "<d:multistatus xmlns:d=\"DAV:\"/>",
+        );
+        let line = activity_line_of_a_run(&server.url, root.path());
+        assert!(line.contains("/sub [bad server response"), "{line}");
+        assert!(line.contains("the listing is empty"), "{line}");
+    }
+
+    #[test]
+    fn names_that_cannot_be_used_are_named_in_the_log() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let mut summary = native_engine::SyncSummary::default();
+        assert_eq!(not_synced_note(&summary), None);
+        summary.not_synced = (0..12).map(|i| format!("a\\{i}")).collect();
+        summary.deletions_held_by = vec!["docs/a\\b".into()];
+        let note = not_synced_note(&summary).unwrap();
+        assert!(note.starts_with("(12 not synchronized"), "{note}");
+        assert!(note.contains("a\\9, \u{2026}"), "{note}");
+        assert!(
+            note.contains("while these names exist: docs/a\\b"),
+            "{note}"
+        );
+    }
 
     fn account(provider: crate::nextcloud::provider::Provider, url: &str) -> AccountConfig {
         let sync = crate::storage::config::SyncConfig {
@@ -870,6 +981,38 @@ mod tests {
             .unwrap()
     }
 
+    /// One run through the app's runner, as the line it leaves in the log.
+    fn activity_line_of_a_run(url: &str, root: &std::path::Path) -> String {
+        let mut account = account(crate::nextcloud::provider::Provider::Nextcloud, url);
+        account.custom_proxy = None;
+        let folder = folder(root.to_str().unwrap());
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let (tx, _rx) = async_channel::bounded(4);
+                let mut runner = NativeEngineRunner::new(
+                    account.clone(),
+                    folder.clone(),
+                    NetworkConfig::default(),
+                    tx,
+                )
+                .with_credentials(Arc::new(Password));
+                runner.config_store = None;
+                let done = Rc::new(std::cell::RefCell::new(None));
+                let slot = Rc::clone(&done);
+                runner.start(
+                    &[],
+                    Box::new(move |result| *slot.borrow_mut() = Some(result)),
+                );
+                while done.borrow().is_none() {
+                    context.iteration(true);
+                }
+                let result = done.borrow_mut().take().unwrap();
+                crate::core::account_runtime::activity_line("me", url, "/f", &result)
+            })
+            .unwrap()
+    }
+
     /// Issue #467: the run that rebuilt the journal says so in the activity log.
     #[test]
     fn a_rebuilt_journal_reaches_the_activity_log() {
@@ -877,36 +1020,7 @@ mod tests {
         server.mkdir("Docs");
         server.write("Docs/a.txt", "a");
         let root = tempfile::tempdir().unwrap();
-        let mut account = account(crate::nextcloud::provider::Provider::Nextcloud, &server.url);
-        account.custom_proxy = None;
-        let folder = folder(root.path().to_str().unwrap());
-        let run = || {
-            let context = glib::MainContext::new();
-            context
-                .with_thread_default(|| {
-                    let (tx, _rx) = async_channel::bounded(4);
-                    let mut runner = NativeEngineRunner::new(
-                        account.clone(),
-                        folder.clone(),
-                        NetworkConfig::default(),
-                        tx,
-                    )
-                    .with_credentials(Arc::new(Password));
-                    runner.config_store = None;
-                    let done = Rc::new(std::cell::RefCell::new(None));
-                    let slot = Rc::clone(&done);
-                    runner.start(
-                        &[],
-                        Box::new(move |result| *slot.borrow_mut() = Some(result)),
-                    );
-                    while done.borrow().is_none() {
-                        context.iteration(true);
-                    }
-                    let result = done.borrow_mut().take().unwrap();
-                    crate::core::account_runtime::activity_line("me", &server.url, "/f", &result)
-                })
-                .unwrap()
-        };
+        let run = || activity_line_of_a_run(&server.url, root.path());
         assert!(!run().contains("history"));
 
         // The index of the entries, emptied behind the back of the table.
