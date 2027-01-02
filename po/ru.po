@@ -3134,3 +3134,6 @@ msgstr "Чтобы использовать другое имя пользова
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Это имя пользователя теперь принадлежит другому человеку. Ничего не сохранено. Удалите учётную запись и добавьте её снова."
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "Удалённая папка по умолчанию пересеклась бы с уже синхронизируемой. Выберите удалённую папку."

@@ -504,6 +504,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The chosen folders will be mirrored in both directions using the Nextcloud synchronization engine.", "Vybrané složky budou zrcadleny oběma směry pomocí synchronizačního jádra Nextcloudu."),
     ("The config schema bumps from v4 to v5 and drops the safety fields automatically; leftover staging trees are removed and legacy safety manifests are archived on first run after upgrade.", "Schéma konfigurace se zvyšuje z v4 na v5 a automaticky zahazuje bezpečnostní pole; zbylé stromy vymístění se odstraní a starší bezpečnostní manifesty se po aktualizaci při prvním spuštění archivují."),
     ("The default GNOME password collection is now unlocked before searching for the Nextcloud credential after biometric login.", "Výchozí sbírka hesel GNOME se nyní po biometrickém přihlášení odemkne před hledáním údajů Nextcloudu."),
+    ("The default remote folder would overlap one you already synchronize. Choose a remote folder.", "Výchozí vzdálená složka by se překrývala se složkou, kterou již synchronizujete. Vyberte vzdálenou složku."),
     ("The deletion guard has not flagged any files in this folder.", "Ochrana proti mazání v této složce neoznačila žádné soubory."),
     ("The file is locked on the server. Try again later.", "Soubor je na serveru uzamčen. Zkuste to znovu později."),
     ("The folder could not be moved to the trash.", "Složku se nepodařilo přesunout do koše."),

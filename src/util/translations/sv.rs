@@ -469,6 +469,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The address of your Nextcloud or OpenCloud server", "Adressen till din Nextcloud- eller OpenCloud-server"),
     ("The chosen folders will be mirrored in both directions using the Nextcloud synchronization engine.", "De valda mapparna speglas i båda riktningarna med Nextclouds synkroniseringsmotor."),
     ("The default GNOME password collection is now unlocked before searching for the Nextcloud credential after biometric login.", "GNOME:s standardsamling för lösenord låses nu upp innan Nextcloud-inloggningsuppgifterna söks efter biometrisk inloggning."),
+    ("The default remote folder would overlap one you already synchronize. Choose a remote folder.", "Standardmappen på servern skulle överlappa en mapp som du redan synkroniserar. Välj en fjärrmapp."),
     ("The deletion guard has not flagged any files in this folder.", "Raderingsskyddet har inte flaggat några filer i den här mappen."),
     ("The file is locked on the server. Try again later.", "Filen är låst på servern. Försök igen senare."),
     ("The folder could not be moved to the trash.", "Det gick inte att flytta mappen till papperskorgen."),

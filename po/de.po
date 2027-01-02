@@ -3125,3 +3125,6 @@ msgstr "Um einen anderen Benutzernamen zu verwenden, fügen Sie ihn als neues Ko
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Dieser Benutzername gehört jetzt einer anderen Person. Es wurde nichts gespeichert. Entfernen Sie das Konto und fügen Sie es erneut hinzu."
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "Der vorgegebene entfernte Ordner würde sich mit einem bereits synchronisierten überschneiden. Wählen Sie einen entfernten Ordner."

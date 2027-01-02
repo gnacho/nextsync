@@ -469,6 +469,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The address of your Nextcloud or OpenCloud server", "您的 Nextcloud 或 OpenCloud 服务器地址"),
     ("The chosen folders will be mirrored in both directions using the Nextcloud synchronization engine.", "所选文件夹将使用 Nextcloud 同步引擎进行双向镜像。"),
     ("The default GNOME password collection is now unlocked before searching for the Nextcloud credential after biometric login.", "在生物识别登录后，现在会先解锁默认的 GNOME 密码集合，再查找 Nextcloud 凭据。"),
+    ("The default remote folder would overlap one you already synchronize. Choose a remote folder.", "默认的远程文件夹会与您已同步的某个文件夹重叠。请选择一个远程文件夹。"),
     ("The deletion guard has not flagged any files in this folder.", "删除防护未在此文件夹中标记任何文件。"),
     ("The file is locked on the server. Try again later.", "文件在服务器上已被锁定。请稍后重试。"),
     ("The folder could not be moved to the trash.", "无法将文件夹移到回收站。"),

@@ -2841,3 +2841,6 @@ msgstr "Voeg een andere gebruikersnaam toe als nieuw account."
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Deze gebruikersnaam is nu van iemand anders. Er is niets opgeslagen. Verwijder het account en voeg het opnieuw toe."
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "De standaard externe map zou overlappen met een map die u al synchroniseert. Kies een externe map."

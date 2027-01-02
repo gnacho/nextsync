@@ -469,6 +469,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The address of your Nextcloud or OpenCloud server", "L'indirizzo del tuo server Nextcloud o OpenCloud"),
     ("The chosen folders will be mirrored in both directions using the Nextcloud synchronization engine.", "Le cartelle scelte saranno rispecchiate in entrambe le direzioni usando ilmotore di sincronizzazione di Nextcloud."),
     ("The default GNOME password collection is now unlocked before searching for the Nextcloud credential after biometric login.", "La raccolta di password predefinita di GNOME ora viene sbloccata prima dicercare la credenziale Nextcloud dopo l'accesso biometrico."),
+    ("The default remote folder would overlap one you already synchronize. Choose a remote folder.", "La cartella remota predefinita si sovrapporrebbe a una già sincronizzata. Scegli una cartella remota."),
     ("The deletion guard has not flagged any files in this folder.", "La protezione eliminazioni non ha segnalato file in questa cartella."),
     ("The file is locked on the server. Try again later.", "Il file è bloccato sul server. Riprova più tardi."),
     ("The folder could not be moved to the trash.", "Impossibile spostare la cartella nel cestino."),

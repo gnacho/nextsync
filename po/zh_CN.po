@@ -2923,3 +2923,6 @@ msgstr "要使用其他用户名，请将其添加为新账户。"
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "此用户名现在属于另一个人。未保存任何内容。请删除该账户后重新添加。"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "默认的远程文件夹会与您已同步的某个文件夹重叠。请选择一个远程文件夹。"

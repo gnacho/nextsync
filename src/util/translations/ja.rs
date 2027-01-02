@@ -504,6 +504,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The chosen folders will be mirrored in both directions using the Nextcloud synchronization engine.", "選択したフォルダーは Nextcloud の同期エンジンを使用して双方向に同期されます。"),
     ("The config schema bumps from v4 to v5 and drops the safety fields automatically; leftover staging trees are removed and legacy safety manifests are archived on first run after upgrade.", "設定スキーマは v4 から v5 に上がり、安全関連フィールドが自動的に削除されます。残ったステージングツリーは削除され、レガシーの安全マニフェストはアップグレード後の初回実行時にアーカイブされます。"),
     ("The default GNOME password collection is now unlocked before searching for the Nextcloud credential after biometric login.", "生体認証ログイン後、Nextcloud の認証情報を検索する前に GNOME のデフォルトのパスワードコレクションがロック解除されるようになりました。"),
+    ("The default remote folder would overlap one you already synchronize. Choose a remote folder.", "既定のリモートフォルダーは、すでに同期しているフォルダーと重複します。リモートフォルダーを選択してください。"),
     ("The deletion guard has not flagged any files in this folder.", "削除ガードはこのフォルダーでファイルを検出していません。"),
     ("The file is locked on the server. Try again later.", "ファイルはサーバー上でロックされています。後でもう一度お試しください。"),
     ("The folder could not be moved to the trash.", "フォルダーをゴミ箱へ移動できませんでした。"),

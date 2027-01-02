@@ -65,6 +65,25 @@ fn suggestion(candidates: &[String], synced: &[String]) -> Option<usize> {
     })
 }
 
+/// Refuse a remote folder nobody named (`typed` empty) when the one the dialog
+/// would take instead overlaps a synchronized one. What the user writes or
+/// picks is accepted as it is.
+pub(crate) fn check_default_remote(
+    typed: &str,
+    default: &str,
+    configured: &[(String, Option<String>)],
+    space: Option<&str>,
+) -> Result<(), &'static str> {
+    if typed.trim().is_empty()
+        && sync_state(default, &synced_paths(configured, space)) != SyncState::Free
+    {
+        return Err(t(
+            "The default remote folder would overlap one you already synchronize. Choose a remote folder.",
+        ));
+    }
+    Ok(())
+}
+
 fn note(state: SyncState) -> Option<&'static str> {
     match state {
         SyncState::Free => None,

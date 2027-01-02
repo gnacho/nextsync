@@ -59,7 +59,7 @@ use crate::storage::config::{
     AccountConfig, Config, ConfigError, ConfigStore, FolderConfig, GeneralConfig, LoggingConfig,
     DEFAULT_PATTERNS,
 };
-use crate::ui::remote_picker::RemotePicker;
+use crate::ui::remote_picker::{check_default_remote, RemotePicker};
 use crate::util::i18n::t;
 use crate::util::paths::{self, state_dir};
 
@@ -1774,6 +1774,21 @@ pub fn present_add_folder_dialog(
             store_for_response
                 .check_local_root_free(&local_root)
                 .and_then(|()| remote_path_for(&local_root, &remote_text))
+                .and_then(|remote| {
+                    let account = store_for_response.account(&account_id_for_response)?;
+                    let folders = account.map(|account| account.folders).unwrap_or_default();
+                    // The space `review_then_add_folder` falls back to.
+                    let space = space_id
+                        .clone()
+                        .or_else(|| folders.iter().find_map(|f| f.space_id.clone()));
+                    let configured: Vec<_> = folders
+                        .into_iter()
+                        .map(|f| (f.remote_path, f.space_id))
+                        .collect();
+                    check_default_remote(&remote_text, &remote, &configured, space.as_deref())
+                        .map(|()| remote)
+                        .map_err(ConfigError::new)
+                })
         };
         match outcome {
             Ok(remote) => {
@@ -3097,6 +3112,101 @@ mod tests {
             assert!(said(), "{:?}", label_texts(&root));
             window.destroy();
             reset_locale();
+        });
+    }
+
+    /// Press "Add" with an empty remote folder for `alice`, next to folders
+    /// `alice` and `bob` (same server) already synchronize. Returns the errors
+    /// said at once and alice's remote paths once she gained a folder.
+    fn add_with_empty_remote(alice: &[&str], bob: &[&str]) -> (Vec<String>, Vec<String>) {
+        use crate::ui::test_helpers::{dav_server, descendants, entry_row, pump_until};
+        libadwaita::init().unwrap();
+        set_locale(Locale::English);
+        let server = dav_server(&["Docs"]);
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let add = |login: &str, remotes: &[&str]| {
+            let mut account = sample_account();
+            account.login_name = login.to_string();
+            account.server_url = server.clone();
+            account.id = crate::storage::config::account_id(&server, login);
+            account.folders = remotes
+                .iter()
+                .enumerate()
+                .map(|(index, remote)| FolderConfig {
+                    id: String::new(),
+                    local_root: dir
+                        .path()
+                        .join(format!("{login}{index}"))
+                        .display()
+                        .to_string(),
+                    remote_path: remote.to_string(),
+                    space_id: None,
+                    size_confirmed: false,
+                })
+                .collect();
+            let id = store.add_account(&account).unwrap();
+            crate::nextcloud::credentials::seed_cache_for_tests(&id, "secret");
+            id
+        };
+        add("bob", bob);
+        let id = add("alice", alice);
+        let window = libadwaita::Window::new();
+        let errors = Rc::new(RefCell::new(Vec::new()));
+        present_add_folder_dialog(
+            store.clone(),
+            id.clone(),
+            window.upcast_ref::<gtk4::Widget>(),
+            Rc::new(|| {}),
+            Rc::new({
+                let errors = errors.clone();
+                move |message| errors.borrow_mut().push(message)
+            }),
+            None,
+            None,
+        );
+        let root = window.clone().upcast::<gtk4::Widget>();
+        // Missing, it would not count as empty and "Add" would ask first.
+        let local = dir.path().join("NextCloud");
+        std::fs::create_dir(&local).unwrap();
+        entry_row(&root, "Local folder").set_text(&local.display().to_string());
+        entry_row(&root, "Remote folder").set_text("");
+        descendants(&root)
+            .into_iter()
+            .find_map(|widget| widget.downcast::<libadwaita::AlertDialog>().ok())
+            .expect("no dialog")
+            .emit_by_name::<()>("response", &[&"add"]);
+        let folders = || store.account(&id).unwrap().unwrap().folders;
+        let said = errors.borrow().clone();
+        if said.is_empty() {
+            pump_until(|| folders().len() > alice.len());
+        }
+        let remotes = folders().into_iter().map(|f| f.remote_path).collect();
+        window.destroy();
+        reset_locale();
+        (said, remotes)
+    }
+
+    #[test]
+    fn add_folder_refuses_an_empty_remote_that_would_overlap() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            // Empty means "/NextCloud", inside the synchronized root.
+            let (said, remotes) = add_with_empty_remote(&[""], &[]);
+            assert!(said.iter().any(|m| m.contains("would overlap")), "{said:?}");
+            assert_eq!(remotes, [""]);
+        });
+    }
+
+    #[test]
+    fn folders_of_another_account_do_not_block_an_empty_remote() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            let (said, remotes) = add_with_empty_remote(&[], &[""]);
+            assert!(said.is_empty(), "{said:?}");
+            assert_eq!(remotes, ["/NextCloud"]);
         });
     }
 

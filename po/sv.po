@@ -2841,3 +2841,6 @@ msgstr "Lägg till ett annat användarnamn som ett nytt konto."
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Det här användarnamnet tillhör nu någon annan. Inget sparades. Ta bort kontot och lägg till det igen."
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "Standardmappen på servern skulle överlappa en mapp som du redan synkroniserar. Välj en fjärrmapp."

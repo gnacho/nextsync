@@ -69,7 +69,7 @@ use crate::storage::config::{
     account_id, default_sync_root_for, expanduser, normalize_remote_path, normalize_server_url,
     require_separate, AccountConfig, Config, ConfigError, ConfigStore, FolderConfig,
 };
-use crate::ui::remote_picker::RemotePicker;
+use crate::ui::remote_picker::{check_default_remote, RemotePicker};
 use crate::util::i18n::t;
 
 const WINDOW_TITLE: &str = "Add Account";
@@ -1211,6 +1211,12 @@ fn present_add_folder_dialog(
             validate_add_folder(provider, &local_root, &remote_text, chosen_space.as_deref())
                 .and_then(|folder| {
                     let typed = &ctx.state.borrow().folders;
+                    let configured: Vec<_> = typed
+                        .iter()
+                        .map(|f| (f.remote_path.clone(), f.space_id.clone()))
+                        .collect();
+                    let space = folder.space_id.as_deref();
+                    check_default_remote(&remote_text, &folder.remote_path, &configured, space)?;
                     check_typed_folder(&ctx.config_store, typed, &folder.local_root)
                         .map(|()| folder)
                         .map_err(|error| error.localized())
@@ -2353,7 +2359,7 @@ mod tests {
         provider: Provider,
         added: &[(&str, Option<&str>)],
         previous: Option<(String, String)>,
-    ) -> (libadwaita::Window, libadwaita::EntryRow) {
+    ) -> (libadwaita::Window, SetupWindow, libadwaita::EntryRow) {
         use crate::ui::test_helpers::{dav_server, entry_row, label_texts, pump_until};
         libadwaita::init().unwrap();
         set_locale(Locale::English);
@@ -2395,7 +2401,7 @@ mod tests {
         let remote = entry_row(&root, "Remote folder");
         pump_until(|| label_texts(&root).contains(&"Photos".to_string()));
         reset_locale();
-        (parent, remote)
+        (parent, window, remote)
     }
 
     #[test]
@@ -2404,7 +2410,8 @@ mod tests {
             let context = glib::MainContext::default();
             let _guard = context.acquire().unwrap();
             let added = [("/Docs", None), ("/Photos", None)];
-            let (window, remote) = open_wizard_add_folder(Provider::Nextcloud, &added, None);
+            let (window, _wizard, remote) =
+                open_wizard_add_folder(Provider::Nextcloud, &added, None);
             assert_eq!(remote.text(), "");
             assert!(crate::ui::test_helpers::label_texts(window.upcast_ref())
                 .contains(&"No remote folder is left unsynced.".to_string()));
@@ -2418,7 +2425,8 @@ mod tests {
             let context = glib::MainContext::default();
             let _guard = context.acquire().unwrap();
             let previous = Some(("/tmp/nsync-reopen".to_string(), "mine".to_string()));
-            let (window, remote) = open_wizard_add_folder(Provider::Nextcloud, &[], previous);
+            let (window, _wizard, remote) =
+                open_wizard_add_folder(Provider::Nextcloud, &[], previous);
             assert_eq!(remote.text(), "mine");
             window.destroy();
         });
@@ -2430,7 +2438,8 @@ mod tests {
             let context = glib::MainContext::default();
             let _guard = context.acquire().unwrap();
             let added = [("/Docs", Some("two"))];
-            let (window, remote) = open_wizard_add_folder(Provider::OpenCloud, &added, None);
+            let (window, _wizard, remote) =
+                open_wizard_add_folder(Provider::OpenCloud, &added, None);
             assert_eq!(remote.text(), "Docs");
             window.destroy();
         });
@@ -2467,6 +2476,45 @@ mod tests {
             assert!(said(), "{:?}", label_texts(&root));
             parent.destroy();
             reset_locale();
+        });
+    }
+
+    /// Press "Add" in the wizard with an empty remote folder, after `added`,
+    /// and return the remote paths the wizard holds then.
+    fn wizard_add_with_empty_remote(added: &[(&str, Option<&str>)]) -> (Vec<String>, String) {
+        use crate::ui::test_helpers::{descendants, label_texts};
+        let (parent, wizard, remote) = open_wizard_add_folder(Provider::Nextcloud, added, None);
+        remote.set_text("");
+        set_locale(Locale::English);
+        descendants(parent.upcast_ref())
+            .into_iter()
+            .find_map(|widget| widget.downcast::<libadwaita::AlertDialog>().ok())
+            .expect("no dialog")
+            .emit_by_name::<()>("response", &[&"add"]);
+        let said = label_texts(parent.upcast_ref()).join("\n");
+        let folders = wizard.context.state.borrow().folders.clone();
+        parent.destroy();
+        reset_locale();
+        (folders.into_iter().map(|f| f.remote_path).collect(), said)
+    }
+
+    #[test]
+    fn wizard_refuses_an_empty_remote_that_would_overlap() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            let (remotes, said) = wizard_add_with_empty_remote(&[("/Docs", None)]);
+            assert_eq!(remotes, ["/Docs"]);
+            assert!(said.contains("would overlap"), "{said}");
+        });
+    }
+
+    #[test]
+    fn wizard_takes_an_empty_remote_as_the_root_when_nothing_overlaps() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            assert_eq!(wizard_add_with_empty_remote(&[]).0, [""]);
         });
     }
 

@@ -3088,3 +3088,6 @@ msgstr "Per usare un altro nome utente, aggiungilo come nuovo account."
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Questo nome utente ora appartiene a un'altra persona. Non è stato salvato nulla. Rimuovi l'account e aggiungilo di nuovo."
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "La cartella remota predefinita si sovrapporrebbe a una già sincronizzata. Scegli una cartella remota."
