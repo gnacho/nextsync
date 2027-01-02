@@ -43,6 +43,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -724,11 +725,19 @@ fn kept_message(side: Side, name: &str) -> String {
 }
 
 /// A file as it was when the person was asked.
-type Snapshot = (PathBuf, u64, Option<std::time::SystemTime>);
+/// Inode and change time tell apart a file swapped in with the same size and
+/// modification time.
+type Snapshot = (PathBuf, u64, u64, i64, i64);
 
 fn snapshot(path: PathBuf) -> Option<Snapshot> {
     let metadata = std::fs::symlink_metadata(&path).ok()?;
-    Some((path, metadata.len(), metadata.modified().ok()))
+    Some((
+        path,
+        metadata.len(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    ))
 }
 
 /// What keeping `side` would delete.
@@ -1353,6 +1362,41 @@ mod tests {
                 sorted(&["server", "middle", "oldest"])
             );
             window.close();
+            reset_locale();
+        });
+    }
+
+    /// Issue #424: same name, size and time, but not the file that was named.
+    #[test]
+    fn a_file_swapped_for_one_that_looks_the_same_is_not_deleted() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            for (label, swapped) in [
+                ("Keep Local", "notes.txt".to_string()),
+                ("Keep Remote", copy_name(0)),
+            ] {
+                let dir = conflicted(2);
+                let (window, target) = conflicts_window(dir.path(), no_trash());
+                press(&target, label);
+                let dialog = asked(&window).expect("a confirmation");
+                let path = dir.path().join(&swapped);
+                let old = std::fs::metadata(&path).unwrap();
+                let other = dir.path().join("other");
+                std::fs::write(&other, "x".repeat(old.len() as usize)).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&other)
+                    .unwrap()
+                    .set_modified(old.modified().unwrap())
+                    .unwrap();
+                std::fs::rename(&other, &path).unwrap();
+                let before = contents(dir.path());
+
+                answer(&dialog, "delete");
+
+                assert_eq!(contents(dir.path()), before, "{label}");
+                window.close();
+            }
             reset_locale();
         });
     }
