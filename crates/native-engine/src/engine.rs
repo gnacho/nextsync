@@ -520,7 +520,8 @@ pub struct SyncSummary {
     pub server_failure: Option<ServerFailure>,
     /// Server entries whose name cannot be used on this system.
     pub not_synced: Vec<String>,
-    /// Those of them that kept a deletion from being applied, on either side.
+    /// Those of them that kept a deletion from being applied, on either side,
+    /// and the local names that do, unless an earlier run reported it (#451).
     pub deletions_held_by: Vec<String>,
     /// Folders the server listing failed for, and why.
     pub unlisted: Vec<(String, String)>,
@@ -722,7 +723,13 @@ impl Engine {
         }
         let plan = replace_failed_moves(plan, &rem, &db)?;
         // What is here under a name that cannot travel was not deleted (#451).
-        let (plan, held_by_name) = crate::unsynced_local::hold_deletions(plan, &unsynced, &journal);
+        let held_before = db.held_by_local_name()?;
+        let holds = held_before.update(
+            unsynced.iter().flat_map(|entry| &entry.traces),
+            &journal,
+            |path| !loc.contains_key(path),
+        );
+        let (plan, held_by_name) = crate::unsynced_local::hold_deletions(plan, &holds);
         let wanted = uploads_of(&plan);
         // Paths created again on the server although the journal still has them.
         let recreated: BTreeSet<String> = plan
@@ -782,7 +789,17 @@ impl Engine {
             .collect();
 
         let total_actions = plan.iter().filter(|a| a.is_write()).count();
-        self.guard_deletes(&plan, &local, held_by_name, &remote, &db_entries, &db)?;
+        let allowed_to_delete =
+            self.guard_deletes(&plan, &local, held_by_name.len(), &remote, &db_entries, &db);
+        // Before anything is done, however the run ends.
+        if !self.cfg.dry_run {
+            if allowed_to_delete.is_ok() {
+                db.hold_by_local_name(&holds)?;
+            } else {
+                db.hold_by_local_name(&holds.clone().keeping(&held_before))?;
+            }
+        }
+        allowed_to_delete?;
 
         let mut summary = SyncSummary {
             actions: plan.len(),
@@ -1311,14 +1328,28 @@ impl Engine {
             ExitState::Success
         };
         let told = db.get_meta(TOLD_UNSYNCED)?.unwrap_or_default();
-        let (names, now_told) = crate::unsynced_local::news(&unsynced, &told);
-        for name in &names {
+        let news = crate::unsynced_local::news(&unsynced, &holds, &held_by_name, &told);
+        for name in &news.names {
             eprintln!("{name}: not synchronized, its name cannot be used on the server");
         }
-        if now_told != told {
-            db.set_meta(TOLD_UNSYNCED, &now_told)?;
+        for name in &news.holding {
+            eprintln!("{name}: a deletion waits on the server until it is renamed or gone");
         }
-        summary.not_synced_local = names;
+        // Without a complete listing no deletion is planned, so none is held, and
+        // what was told about them still stands.
+        let fresh = !news.names.is_empty() || !news.holding.is_empty();
+        if complete || fresh {
+            let now_told = if complete {
+                news.told
+            } else {
+                format!("{told} {}", news.told)
+            };
+            if now_told != told {
+                db.set_meta(TOLD_UNSYNCED, &now_told)?;
+            }
+        }
+        summary.not_synced_local = news.names;
+        summary.deletions_held_by.extend(news.holding);
         db.set_meta("last_sync", &crate::http::now_epoch().to_string())?;
         let reconciled = complete && summary.errors == 0 && !summary.another_sync_needed;
         summary.journal_rebuilt = db.take_rebuilt(reconciled)?;

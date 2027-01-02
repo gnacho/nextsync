@@ -1,6 +1,6 @@
 //! Local filesystem scan.
 
-use crate::unsynced_local::{can_travel, shown, Trace, Unsynced};
+use crate::unsynced_local::{can_travel, key, shown, Trace, Unsynced};
 use crate::{EngineConfig, Error, Result};
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
@@ -99,6 +99,7 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
         }
         match unsynced.last_mut() {
             Some(top) if left_out => top.traces.push(Trace {
+                key: key(below_root),
                 is_dir,
                 inode,
                 size,

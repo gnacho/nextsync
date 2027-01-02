@@ -345,3 +345,311 @@ fn a_deletion_next_to_only_bad_names_is_applied() {
     assert_eq!(work(&server), ["DELETE gone.txt"]);
     assert_idle(&server, root);
 }
+
+/// What most editors do: a new file, which then takes the name.
+fn save(path: &Path, content: &str) {
+    let new = path.parent().unwrap().join("save.tmp");
+    std::fs::write(&new, content).unwrap();
+    std::fs::rename(new, path).unwrap();
+}
+
+/// `old.txt` is here as the first bad name, and was saved since.
+fn saved_under_a_bad_name(files: &[&str]) -> (Server, tempfile::TempDir, PathBuf) {
+    let (server, root) = synced(files);
+    let bad = at(root.path(), BAD[0]);
+    std::fs::rename(root.path().join("old.txt"), &bad).unwrap();
+    assert_idle(&server, root.path());
+    save(&bad, "saved with another length");
+    (server, root, bad)
+}
+
+fn journal(root: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(root.join(".nextsync/state.db")).unwrap()
+}
+
+fn remembered(root: &Path) -> String {
+    let query = "SELECT value FROM meta WHERE key = 'held_by_local_name'";
+    journal(root)
+        .query_row(query, [], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_file_saved_by_an_editor_under_a_bad_name_stays_on_the_server() {
+    for bad in BAD {
+        for saves in [1, 10] {
+            let (server, root) = synced(&["old.txt", "keep.txt"]);
+            let root = root.path();
+            let bad = at(root, bad);
+            std::fs::rename(root.join("old.txt"), &bad).unwrap();
+            assert_idle(&server, root);
+            for i in 0..saves {
+                save(&bad, &"x".repeat(20 + i));
+                assert_idle(&server, root);
+            }
+            assert_eq!(server.read("old.txt").as_deref(), Some("old.txt"));
+
+            // With a name that can be used it is a new file.
+            std::fs::rename(&bad, root.join("new.txt")).unwrap();
+            sync(&server, root);
+            assert_eq!(work(&server), ["PUT new.txt", "DELETE old.txt"]);
+            assert_idle(&server, root);
+        }
+    }
+}
+
+#[test]
+fn deleting_the_saved_file_with_the_bad_name_deletes_the_old_one() {
+    let (server, root, bad) = saved_under_a_bad_name(&["old.txt", "keep.txt"]);
+    assert_idle(&server, root.path());
+    assert!(remembered(root.path()).contains("old.txt"));
+    std::fs::remove_file(bad).unwrap();
+    sync(&server, root.path());
+    assert_eq!(work(&server), ["DELETE old.txt"]);
+    assert_idle(&server, root.path());
+    // What is remembered goes with it.
+    assert!(!remembered(root.path()).contains("old.txt"));
+}
+
+#[test]
+fn a_saved_file_that_changes_to_another_bad_name_stays_on_the_server() {
+    // Renamed, copied at once, and copied some runs before the first one goes.
+    for way in 0..3 {
+        let (server, root, first) = saved_under_a_bad_name(&["old.txt", "keep.txt"]);
+        let root = root.path();
+        assert_idle(&server, root);
+        let second = at(root, b"second\xff");
+        if way == 0 {
+            std::fs::rename(&first, &second).unwrap();
+        } else {
+            std::fs::copy(&first, &second).unwrap();
+            if way == 2 {
+                assert_idle(&server, root);
+            }
+            std::fs::remove_file(&first).unwrap();
+        }
+        assert_idle(&server, root);
+        save(&second, "and saved again");
+        assert_idle(&server, root);
+        assert!(server.exists("old.txt"), "{way}");
+        std::fs::remove_file(second).unwrap();
+        sync(&server, root);
+        assert_eq!(work(&server), ["DELETE old.txt"], "{way}");
+    }
+}
+
+#[test]
+fn only_the_bad_name_that_holds_a_file_keeps_it() {
+    for other_goes_first in [true, false] {
+        let (server, root) = synced(&["old.txt", "keep.txt"]);
+        let root = root.path();
+        let other = at(root, b"other\xff");
+        std::fs::write(&other, "another matter").unwrap();
+        let bad = at(root, BAD[0]);
+        std::fs::rename(root.join("old.txt"), &bad).unwrap();
+        assert_idle(&server, root);
+        save(&bad, "saved");
+        assert_idle(&server, root);
+        if other_goes_first {
+            std::fs::remove_file(other).unwrap();
+            assert_idle(&server, root);
+        }
+        std::fs::remove_file(bad).unwrap();
+        sync(&server, root);
+        assert_eq!(work(&server), ["DELETE old.txt"]);
+    }
+}
+
+/// The folder is known by its inode, which a copy does not keep.
+#[test]
+fn a_copied_folder_with_a_bad_name_stays_whole_on_the_server() {
+    let files = ["docs/a.txt", "docs/sub/b.txt", "keep.txt"];
+    let (server, root) = synced(&files);
+    let root = root.path();
+    let bad = at(root, BAD[0]);
+    std::fs::rename(root.join("docs"), &bad).unwrap();
+    assert_idle(&server, root);
+    let copy = at(root, b"copy\xff");
+    std::fs::create_dir_all(copy.join("sub")).unwrap();
+    std::fs::write(copy.join("a.txt"), "edited").unwrap();
+    std::fs::remove_dir_all(bad).unwrap();
+    assert_idle(&server, root);
+    for file in files {
+        assert!(server.exists(file), "{file}");
+    }
+    // A folder made again by the user has nothing to do with the old one.
+    write(root, "docs/new.txt", "x");
+    sync(&server, root);
+    assert_eq!(work(&server), ["PUT docs/new.txt"]);
+    std::fs::remove_file(root.join("docs/new.txt")).unwrap();
+    sync(&server, root);
+    assert_eq!(work(&server), ["DELETE docs/new.txt"]);
+    assert!(server.exists("docs/a.txt") && server.exists("docs/sub/b.txt"));
+}
+
+#[test]
+fn a_bad_name_that_was_there_holds_no_other_deletion() {
+    for earlier_version in [false, true] {
+        let (server, root) = synced(&["a.txt", "b.txt", "c.txt", "keep.txt"]);
+        let root = root.path();
+        std::fs::write(at(root, BAD[0]), "another matter").unwrap();
+        assert_idle(&server, root);
+        if earlier_version {
+            // It stored nothing about this.
+            let forget = "DELETE FROM meta WHERE key = 'held_by_local_name'";
+            assert_eq!(journal(root).execute(forget, []).unwrap(), 1);
+        }
+        for file in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::remove_file(root.join(file)).unwrap();
+        }
+        sync(&server, root);
+        let mut log = work(&server);
+        log.sort();
+        assert_eq!(log, ["DELETE a.txt", "DELETE b.txt", "DELETE c.txt"]);
+    }
+}
+
+/// The name was there before, so only the inode says whose file it is now.
+#[test]
+fn a_saved_file_moved_over_another_bad_name_stays_on_the_server() {
+    let (server, root) = synced(&["old.txt", "keep.txt"]);
+    let root = root.path();
+    let (bad, other) = (at(root, BAD[0]), at(root, b"other\xff"));
+    std::fs::write(&other, "another matter").unwrap();
+    assert_idle(&server, root);
+    std::fs::rename(root.join("old.txt"), &bad).unwrap();
+    assert_idle(&server, root);
+    save(&bad, "saved");
+    assert_idle(&server, root);
+    std::fs::rename(bad, &other).unwrap();
+    assert_idle(&server, root);
+    assert!(server.exists("old.txt"));
+    std::fs::remove_file(other).unwrap();
+    sync(&server, root);
+    assert_eq!(work(&server), ["DELETE old.txt"]);
+}
+
+/// A rebuilt journal keeps what was remembered. If that is what was lost, no
+/// deletion can be told from a bad name until those are gone.
+#[test]
+fn a_rebuilt_journal_deletes_nothing_it_cannot_explain() {
+    for lost in [false, true] {
+        let files = ["old.txt", "gone.txt", "keep.txt"];
+        let (server, root, bad) = saved_under_a_bad_name(&files);
+        let root = root.path();
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        let db = journal(root);
+        db.execute("INSERT INTO meta VALUES('rebuilt', '')", [])
+            .unwrap();
+        if lost {
+            db.execute("DELETE FROM meta WHERE key = 'held_by_local_name'", [])
+                .unwrap();
+        }
+        drop(db);
+        sync(&server, root);
+        let log = work(&server);
+        assert_eq!(log.contains(&"DELETE gone.txt".to_string()), !lost);
+        assert_idle(&server, root);
+        assert!(server.exists("old.txt"));
+        assert_eq!(server.exists("gone.txt"), lost);
+        std::fs::remove_file(bad).unwrap();
+        sync(&server, root);
+        assert!(!server.exists("old.txt") && !server.exists("gone.txt"));
+    }
+}
+
+#[test]
+fn without_a_journal_the_old_file_comes_back() {
+    let (server, root, bad) = saved_under_a_bad_name(&["old.txt", "keep.txt"]);
+    let root = root.path();
+    std::fs::remove_dir_all(root.join(".nextsync")).unwrap();
+    sync(&server, root);
+    assert!(server.exists("old.txt") && root.join("old.txt").exists());
+    assert!(bad.exists());
+    assert_idle_after_fetch(&server, root);
+}
+
+/// A disk that is not mounted looks empty. The run is refused, and what was
+/// remembered is still there when the disk is back.
+#[test]
+fn a_refused_run_forgets_nothing() {
+    let (server, root, bad) = saved_under_a_bad_name(&["old.txt", "a.txt", "b.txt"]);
+    let root = root.path();
+    let away = tempfile::tempdir_in(root.parent().unwrap()).unwrap();
+    let mine = [root.join("a.txt"), root.join("b.txt"), bad];
+    for path in &mine {
+        std::fs::rename(path, away.path().join(path.file_name().unwrap())).unwrap();
+    }
+    assert!(matches!(try_sync(&server, root), Err(Error::Safety(_))));
+    for path in &mine {
+        std::fs::rename(away.path().join(path.file_name().unwrap()), path).unwrap();
+    }
+    assert_idle(&server, root);
+    assert!(server.exists("old.txt"));
+}
+
+/// Same size and date, but another file: nothing tells them apart.
+#[test]
+fn a_deletion_that_waits_is_reported_once() {
+    let (server, root) = synced(&["old.txt", "second.txt", "keep.txt"]);
+    let root = root.path();
+    let held_by = || sync(&server, root).deletions_held_by;
+    let twin = |of: &str, name: &[u8]| {
+        let date = std::fs::metadata(root.join(of)).unwrap().modified();
+        std::fs::write(at(root, name), of.to_uppercase()).unwrap();
+        let file = std::fs::File::options().write(true).open(at(root, name));
+        file.unwrap().set_modified(date.unwrap()).unwrap();
+    };
+    twin("old.txt", b"twin\xff");
+    assert_eq!(sync(&server, root).not_synced_local, ["twin\\xFF"]);
+    assert_eq!(held_by(), [""; 0]);
+    std::fs::remove_file(root.join("old.txt")).unwrap();
+    assert_eq!(held_by(), ["twin\\xFF"]);
+    assert_eq!(held_by(), [""; 0]);
+    assert!(server.exists("old.txt"));
+    std::fs::remove_file(at(root, b"twin\xff")).unwrap();
+    assert_eq!(held_by(), [""; 0]);
+    assert!(!server.exists("old.txt"));
+
+    // One more deletion, one more notice.
+    twin("second.txt", b"twin\xff");
+    std::fs::remove_file(root.join("second.txt")).unwrap();
+    assert_eq!(held_by(), ["twin\\xFF"]);
+}
+
+#[test]
+fn a_partial_listing_does_not_repeat_what_was_reported() {
+    let (server, root) = synced(&["docs/a.txt", "old.txt", "keep.txt"]);
+    let root = root.path();
+    std::fs::rename(root.join("old.txt"), at(root, BAD[0])).unwrap();
+    assert_eq!(sync(&server, root).deletions_held_by, ["a\\xF1o"]);
+    server.fail("PROPFIND", "docs", 403, 1);
+    server.write("docs/b.txt", "b");
+    let partial = sync(&server, root);
+    assert_eq!(partial.unlisted.len(), 1);
+    assert!(partial.deletions_held_by.is_empty());
+    let summary = sync(&server, root);
+    assert!(summary.unlisted.is_empty() && summary.deletions_held_by.is_empty());
+    assert!(server.exists("old.txt"));
+}
+
+/// All empty files look the same, so they say nothing about each other.
+#[test]
+fn an_empty_file_with_a_bad_name_holds_no_other_empty_file() {
+    let (server, root) = synced(&["keep.txt"]);
+    let root = root.path();
+    server.write("empty.txt", "");
+    sync(&server, root);
+    let date = std::fs::metadata(root.join("empty.txt")).unwrap();
+    let bad = std::fs::File::create(at(root, BAD[0])).unwrap();
+    bad.set_modified(date.modified().unwrap()).unwrap();
+    assert_idle_after_fetch(&server, root);
+    std::fs::remove_file(root.join("empty.txt")).unwrap();
+    sync(&server, root);
+    assert_eq!(work(&server), ["DELETE empty.txt"]);
+}
+
+fn assert_idle_after_fetch(server: &Server, root: &Path) {
+    server.take_log();
+    assert_idle(server, root);
+}
