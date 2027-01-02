@@ -3934,6 +3934,30 @@ mod tests {
         });
     }
 
+    /// The next attempt may be minutes away, longer than a connection needs to
+    /// count as working.
+    #[test]
+    fn a_closed_connection_does_not_count_as_working_later() {
+        with_client(Provider::Nextcloud, |client, _, lines| {
+            let wait = Duration::from_millis(100);
+            {
+                let mut inner = client.inner.borrow_mut();
+                inner.enabled = true;
+                inner.backoff_scale = 10_000.0;
+                inner.stable_connection = wait;
+            }
+            for _ in 0..UNAVAILABLE_AFTER {
+                close_after(client, vec![PushEventKind::Authenticated]);
+            }
+            let closed = Instant::now();
+            assert!(pump_until(|| closed.elapsed() > wait * 3));
+            assert_eq!(client.inner.borrow().failures, UNAVAILABLE_AFTER);
+            let lines = lines.borrow();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].starts_with("push channel unavailable, retrying: "));
+        });
+    }
+
     #[test]
     fn closed_connections_do_not_count_as_rejected_logins() {
         with_client(Provider::Nextcloud, |client, states, _| {
