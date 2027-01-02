@@ -65,6 +65,7 @@ use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
+use crate::nextcloud::provider::Provider;
 use data_encoding::BASE64;
 use roxmltree::{Document, Node};
 
@@ -332,6 +333,42 @@ impl NextcloudApi {
             .and_then(|name| name.as_str())
             .map(str::to_owned);
         Ok(display_name)
+    }
+
+    /// Check the password typed in "Sign in again", the way each provider's
+    /// setup does. `Ok(false)` means the server now gives this user name to
+    /// another user than the one it did before, so nothing must be saved.
+    pub fn check_sign_in(
+        &self,
+        provider: Provider,
+        server: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<bool, ApiError> {
+        if provider == Provider::OpenCloud {
+            self.validate_opencloud_credentials(server, username, password)?;
+            return Ok(true);
+        }
+        let url = format!(
+            "{}{}",
+            server.trim_end_matches('/'),
+            native_engine::user_id::ENDPOINT
+        );
+        let authorization = basic_authorization(username, password);
+        let headers = [
+            ("Accept", "application/json"),
+            ("OCS-APIREQUEST", "true"),
+            ("Authorization", authorization.as_str()),
+        ];
+        let response = self.http.request("GET", &url, &headers, None)?;
+        map_status(response.status)?;
+        serde_json::from_slice::<serde_json::Value>(&response.body)
+            .map_err(|_| ApiError::InvalidResponse)?;
+        Ok(native_engine::user_id::confirm(
+            server,
+            username,
+            &response.body,
+        ))
     }
 
     /// Server health probe (issue #179): a short GET to the server root.
@@ -3399,5 +3436,62 @@ mod tests {
             .unwrap_err(),
             ApiError::Http { status: 500 }
         );
+    }
+
+    /// A server that answers as OpenCloud: LibreGraph is there, the OCS user
+    /// endpoint is not.
+    struct OpenCloudHttp(u16);
+
+    impl HttpClient for OpenCloudHttp {
+        fn request(
+            &self,
+            _method: &str,
+            url: &str,
+            _headers: &[(&str, &str)],
+            _body: Option<&[u8]>,
+        ) -> Result<HttpResponse, ApiError> {
+            let graph = url.ends_with("/graph/v1.0/me");
+            Ok(HttpResponse {
+                status: if graph { self.0 } else { 404 },
+                body: if graph {
+                    OPENCLOUD_ME_JSON.to_vec()
+                } else {
+                    Vec::new()
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn sign_in_again_works_against_opencloud() {
+        let check = |status| {
+            NextcloudApi::with_http(Box::new(OpenCloudHttp(status))).check_sign_in(
+                Provider::OpenCloud,
+                "https://cloud.example.com",
+                "alice",
+                "token",
+            )
+        };
+        assert_eq!(check(200), Ok(true));
+        assert_eq!(check(401), Err(ApiError::AuthRejected));
+    }
+
+    /// Issue #396: the same user name, now answered for another user.
+    #[test]
+    fn sign_in_again_refuses_another_user() {
+        // The ids already seen last for the process: a server of its own.
+        let check = |id: &str| {
+            let body = format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#);
+            NextcloudApi::with_http(Box::new(FakeHttp::new(200, body.as_bytes()))).check_sign_in(
+                Provider::Nextcloud,
+                "https://sign-in-identity.example.com",
+                "ana@example.com",
+                "secret",
+            )
+        };
+        assert_eq!(check("ana"), Ok(true));
+        assert_eq!(check("eve"), Ok(false));
+        // The refused user is not remembered in place of the first.
+        assert_eq!(check("ana"), Ok(true));
     }
 }
