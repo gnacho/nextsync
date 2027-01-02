@@ -454,6 +454,14 @@ fn not_synced_note(summary: &native_engine::SyncSummary, told: &[String]) -> Opt
     if !left_alone.is_empty() {
         notes.push(format!("({})", left_alone_message(&left_alone)));
     }
+    if !summary.leftovers.is_empty() {
+        notes.push(format!(
+            "({} {}: {})",
+            summary.leftovers.len(),
+            t("partial downloads of files no longer on the server, delete them if you do not need them"),
+            listed(&summary.leftovers, 10)
+        ));
+    }
     if summary.over_quota > 0 {
         notes.push(format!(
             "({} {})",

@@ -465,6 +465,29 @@ impl StateDb {
         Ok(())
     }
 
+    /// Note that a download of `path` is about to start (#452): `versions`
+    /// are the ETags its part file may have been started from, one per line.
+    pub(crate) fn note_part(&self, path: &str, versions: &str) -> Result<()> {
+        self.set_meta(&format!("part:{path}"), versions)
+    }
+
+    /// The downloads noted with [`Self::note_part`].
+    pub(crate) fn parts(&self) -> Result<BTreeMap<String, String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT substr(key, 6), value FROM meta WHERE key LIKE 'part:%'")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn forget_part(&self, path: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            params![format!("part:{path}")],
+        )?;
+        Ok(())
+    }
+
     /// How many runs in a row this version of `path` failed, and when it last
     /// did. `None` when it has no failures, or only those of another version.
     pub fn failure(&self, path: &str, signature: &str) -> Result<Option<(u32, i64)>> {

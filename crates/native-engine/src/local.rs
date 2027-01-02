@@ -23,6 +23,8 @@ pub(crate) struct Scan {
     pub unsynced: Vec<Unsynced>,
     /// The folders in `entries` that are mount points (#506).
     pub mounts: BTreeSet<String>,
+    /// The version markers of partial downloads, which `entries` leaves out.
+    pub markers: Vec<String>,
 }
 
 pub fn scan_local(root: &Path, cfg: &EngineConfig) -> Result<Vec<LocalEntry>> {
@@ -49,6 +51,7 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
     let mut out = Vec::new();
     let mut unsynced: Vec<Unsynced> = Vec::new();
     let mut mounts = BTreeSet::new();
+    let mut markers = Vec::new();
     let top = match std::fs::metadata(root) {
         Ok(meta) => identity(&meta),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -56,6 +59,7 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
                 entries: out,
                 unsynced,
                 mounts,
+                markers,
             })
         }
         Err(e) => return Err(Error::Io(e)),
@@ -89,6 +93,9 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
             continue;
         }
         let is_dir = meta.is_dir();
+        if travels && meta.is_file() && name.ends_with(".part.etag") {
+            markers.push(rel.clone());
+        }
         if excluded(&rel, &name, is_dir, cfg) {
             continue;
         }
@@ -146,6 +153,7 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
         entries: out,
         unsynced,
         mounts,
+        markers,
     })
 }
 
