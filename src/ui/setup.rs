@@ -55,7 +55,7 @@ use std::rc::Rc;
 use glib::ControlFlow;
 use libadwaita::prelude::*;
 
-use crate::core::sync_safety::local_folder_is_empty;
+use crate::core::sync_safety::{combine_remote_checks, local_folder_is_empty, RemoteCheck};
 use crate::nextcloud::api::{
     default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace, CERTIFICATE_MESSAGE,
 };
@@ -190,6 +190,7 @@ struct SetupWidgets {
     folder_list: gtk4::ListBox,
     space_label: gtk4::Label,
     folder_error: gtk4::Label,
+    finish_button: gtk4::Button,
 }
 
 impl SetupWidgets {
@@ -275,6 +276,8 @@ impl SetupWidgets {
         let space_label = dim_label("");
         space_label.set_visible(false);
         let folder_error = error_label("");
+        let finish_button = gtk4::Button::with_label(t("Finish Setup"));
+        finish_button.add_css_class("suggested-action");
 
         Self {
             provider_row,
@@ -295,6 +298,7 @@ impl SetupWidgets {
             folder_list,
             space_label,
             folder_error,
+            finish_button,
         }
     }
 }
@@ -631,8 +635,7 @@ fn build_folders_page(ctx: &SetupContext) {
     // previous page, so the button finishes setup; with folders it opens the
     // first-sync review, without them it connects right away. The old
     // summary page in between only repeated what was just picked.
-    let review = gtk4::Button::with_label(t("Finish Setup"));
-    review.add_css_class("suggested-action");
+    let review = ctx.widgets.finish_button.clone();
     {
         let ctx = ctx.clone();
         review.connect_clicked(move |_| {
@@ -1289,110 +1292,92 @@ fn append_folder_row(ctx: &SetupContext, folder: &WizardFolder) {
     ctx.widgets.folder_list.append(&row);
 }
 
+/// Ask the server whether the remote side of `folder` has files, and how big
+/// it is (issue #36).
+fn check_remote(
+    api: &NextcloudApi,
+    provider: Provider,
+    server: &str,
+    username: &str,
+    password: &str,
+    folder: &WizardFolder,
+) -> RemoteCheck {
+    let path = folder.remote_path.as_str();
+    if provider == Provider::OpenCloud {
+        // The Nextcloud files/ tree does not exist there.
+        let space = folder.space_id.as_deref().map(str::trim)?;
+        if space.is_empty() {
+            return None;
+        }
+        let has_children = api
+            .probe_opencloud_space(server, username, password, space, path)
+            .ok()?;
+        let size = api.opencloud_space_size(server, username, password, space, path);
+        return Some((has_children, size.ok().flatten()));
+    }
+    let has_children = api.probe_remote(server, username, password, path).ok()?;
+    let size = api.remote_size(server, username, password, path);
+    Some((has_children, size.ok().flatten()))
+}
+
 /// Start synchronization: without folders it finishes immediately; otherwise
-/// it probes the first remote folder and asks for the first-sync confirmation.
+/// it checks every remote folder and asks for the first-sync confirmation.
 fn start_syncing(ctx: &SetupContext) {
     if ctx.state.borrow().folders.is_empty() {
         finish_setup(ctx);
         return;
     }
-    let (server, username) = {
+    let (server, username, provider, folders) = {
         let state = ctx.state.borrow();
-        (state.server.clone(), state.username.clone())
+        (
+            state.server.clone(),
+            state.username.clone(),
+            state.provider,
+            state.folders.clone(),
+        )
     };
+    ctx.widgets.finish_button.set_sensitive(false);
     let account_id = account_id(&server, &username);
-    let remote_path = ctx.state.borrow().folders[0].remote_path.clone();
-    let provider = ctx.state.borrow().provider;
-    let space_id = ctx.state.borrow().folders[0].space_id.clone();
     let server_for_probe = server.clone();
     let username_for_probe = username.clone();
-    // Issue #36: the same probe estimates the remote size (unknown sizes
-    // degrade to `None`, exactly like an unavailable probe).
-    let probe = gio::spawn_blocking(move || -> Result<Option<(bool, Option<u64>)>, ApiError> {
-        let password = match CredentialsStore::get_for_account(
-            &account_id,
-            &server_for_probe,
-            &username_for_probe,
-        ) {
-            Ok(Some(password)) => password,
-            _ => return Ok(None),
+    let folders_for_probe = folders.clone();
+    let probe = gio::spawn_blocking(move || -> Vec<RemoteCheck> {
+        let (server, username) = (server_for_probe, username_for_probe);
+        let Ok(Some(password)) = CredentialsStore::get_for_account(&account_id, &server, &username)
+        else {
+            return vec![None; folders_for_probe.len()];
         };
-        if provider == Provider::OpenCloud {
-            // OpenCloud folders mirror a whole space; the Nextcloud files/
-            // tree does not exist there.
-            let Some(space_id) = space_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-            else {
-                return Ok(None);
-            };
-            let api = NextcloudApi::new();
-            let has_children = api
-                .probe_opencloud_space(&server_for_probe, &username_for_probe, &password, space_id)
-                .map(|has_children| {
-                    (
-                        has_children,
-                        api.opencloud_space_size(
-                            &server_for_probe,
-                            &username_for_probe,
-                            &password,
-                            space_id,
-                        )
-                        .ok()
-                        .flatten(),
-                    )
-                });
-            return has_children.map(Some);
-        }
         let api = NextcloudApi::new();
-        api.probe_remote(
-            &server_for_probe,
-            &username_for_probe,
-            &password,
-            &remote_path,
-        )
-        .map(|has_children| {
-            (
-                has_children,
-                api.remote_size(
-                    &server_for_probe,
-                    &username_for_probe,
-                    &password,
-                    &remote_path,
-                )
-                .ok()
-                .flatten(),
-            )
-        })
-        .map(Some)
+        folders_for_probe
+            .iter()
+            .map(|folder| check_remote(&api, provider, &server, &username, &password, folder))
+            .collect()
     });
     let ctx = ctx.clone();
     glib::spawn_future_local(async move {
-        let probe_result = match probe.await {
-            Ok(result) => result,
-            Err(_) => Err(ApiError::Transport),
-        };
-        match probe_result {
-            Ok(Some((has_children, remote_size))) => {
-                let remote_empty = !has_children;
-                let local_empty = ctx
-                    .state
-                    .borrow()
-                    .folders
-                    .iter()
-                    .all(|folder| local_folder_is_empty(&folder.local_root));
-                present_first_sync_dialog(
-                    &ctx,
-                    &server,
-                    &username,
-                    local_empty,
-                    remote_empty,
-                    remote_size,
-                );
-            }
-            Ok(None) | Err(_) => finish_setup(&ctx),
+        let checks = probe.await.unwrap_or_else(|_| vec![None]);
+        ctx.widgets.finish_button.set_sensitive(true);
+        // The user went back a page while the server answered.
+        if ctx.stack.visible_child_name().as_deref() != Some("folders") {
+            return;
         }
+        // The page stays usable: what was checked may no longer be the list.
+        if ctx.state.borrow().folders != folders {
+            start_syncing(&ctx);
+            return;
+        }
+        let local_empty = folders
+            .iter()
+            .all(|folder| local_folder_is_empty(&folder.local_root));
+        let (remote_empty, remote_size) = combine_remote_checks(&checks);
+        present_first_sync_dialog(
+            &ctx,
+            &server,
+            &username,
+            local_empty,
+            remote_empty,
+            remote_size,
+        );
     });
 }
 
@@ -1401,7 +1386,7 @@ fn present_first_sync_dialog(
     server: &str,
     username: &str,
     local_empty: bool,
-    remote_empty: bool,
+    remote_empty: Option<bool>,
     remote_size: Option<u64>,
 ) {
     let account = format!("{username}@{server}");
@@ -1427,7 +1412,7 @@ fn present_first_sync_dialog(
     };
     let facts = crate::core::sync_safety::FirstSyncFacts {
         local_empty,
-        remote_empty: Some(remote_empty),
+        remote_empty,
         remote_size,
         journal_names,
     };
@@ -1437,9 +1422,10 @@ fn present_first_sync_dialog(
         .state
         .borrow()
         .folders
-        .first()
-        .map(|folder| folder.local_root.clone())
-        .unwrap_or_default();
+        .iter()
+        .map(|folder| folder.local_root.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
     let oversized = crate::core::sync_safety::first_sync_warnings(&facts, threshold_bytes)
         .contains(&crate::core::sync_safety::FirstSyncWarning::Oversized);
     let body = first_sync_body(&account, count, &folder_label, local_empty, remote_empty);
@@ -1673,8 +1659,18 @@ fn first_sync_body(
     count: usize,
     folders: &str,
     local_empty: bool,
-    remote_empty: bool,
+    remote_empty: Option<bool>,
 ) -> String {
+    let Some(remote_empty) = remote_empty else {
+        let template = t("Connect {account} and start syncing {count} folder(s) ({folders}) now?");
+        let body = fill_first_sync_template(template, account, count, folders);
+        // With local files, the merge warning of the review says it.
+        return if local_empty {
+            format!("{body} {}", t("The remote folder could not be checked."))
+        } else {
+            body
+        };
+    };
     let template = if local_empty && remote_empty {
         t("Connect {account} and start syncing {count} folder(s) ({folders}) now? Both sides are empty; synchronization will keep them in sync as empty mirrors.")
     } else if local_empty {
@@ -2139,7 +2135,7 @@ mod tests {
             1,
             "NextCloud",
             true,
-            true,
+            Some(true),
         );
         assert_eq!(
             body,
@@ -2156,7 +2152,7 @@ mod tests {
             1,
             "NextCloud",
             true,
-            false,
+            Some(false),
         );
         assert_eq!(
             body,
@@ -2173,7 +2169,7 @@ mod tests {
             1,
             "NextCloud",
             false,
-            true,
+            Some(true),
         );
         assert_eq!(
             body,
@@ -2185,7 +2181,13 @@ mod tests {
     #[test]
     fn first_sync_body_both_populated_mentions_conflicts() {
         set_locale(Locale::English);
-        let body = first_sync_body("bob@https://cloud.example.com", 2, "A, B", false, false);
+        let body = first_sync_body(
+            "bob@https://cloud.example.com",
+            2,
+            "A, B",
+            false,
+            Some(false),
+        );
         assert_eq!(
             body,
             "Connect bob@https://cloud.example.com and start syncing 2 folder(s) (A, B) now? Files that changed on both sides will be preserved as {name} (Nextcloud conflicted copy <date>).<ext>."
@@ -2209,12 +2211,24 @@ mod tests {
     #[test]
     fn first_sync_body_translates_the_catalog_template() {
         set_locale(Locale::Spanish);
-        let body = first_sync_body("alice@https://cloud.example.com", 2, "A, B", true, false);
+        let body = first_sync_body(
+            "alice@https://cloud.example.com",
+            2,
+            "A, B",
+            true,
+            Some(false),
+        );
         assert_eq!(
             body,
             "¿Conectar alice@https://cloud.example.com y empezar a sincronizar 2 carpeta(s) (A, B)? Las carpetas remotas ya contienen archivos; se descargarán."
         );
-        let conflict = first_sync_body("bob@https://cloud.example.com", 1, "Docs", false, false);
+        let conflict = first_sync_body(
+            "bob@https://cloud.example.com",
+            1,
+            "Docs",
+            false,
+            Some(false),
+        );
         assert!(conflict.starts_with("¿Conectar bob@https://cloud.example.com"));
         assert!(conflict
             .contains("se conservarán como {name} (Nextcloud conflicted copy <date>).<ext>."));
@@ -3022,6 +3036,159 @@ mod tests {
         drop(state);
         window.context.stack.set_visible_child_name("folders");
         (parent, window, dir)
+    }
+
+    fn finish_button(window: &SetupWindow) -> gtk4::Button {
+        find_button(window.widget().upcast_ref(), "Finish Setup").unwrap()
+    }
+
+    /// Press Finish Setup and return the text of the review it must show.
+    fn review_body(parent: &libadwaita::Window, window: &SetupWindow) -> String {
+        use crate::ui::test_helpers::pump_until;
+        let accounts = || window.context.config_store.load().unwrap().accounts.len();
+        finish_button(window).emit_clicked();
+        pump_until(|| parent.visible_dialog().is_some() || accounts() > 0);
+        assert_eq!(accounts(), 0, "the account was created without asking");
+        let dialog = parent
+            .visible_dialog()
+            .and_downcast::<libadwaita::AlertDialog>()
+            .expect("the review is on screen");
+        let body = dialog.body().to_string();
+        dialog.force_close();
+        body
+    }
+
+    fn folder_with_a_file() -> tempfile::TempDir {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "x").unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_failed_remote_check_is_reviewed_as_unknown() {
+        use crate::ui::test_helpers::http_server;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, _requests) = http_server(|_| (503, String::new()));
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Docs")]);
+            let body = review_body(&parent, &window);
+            assert!(body.contains("could not be checked"), "{body}");
+            assert!(body.contains("they will be merged"), "{body}");
+            parent.destroy();
+
+            let empty = tempdir().unwrap();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(empty.path(), "/Docs")]);
+            let body = review_body(&parent, &window);
+            assert!(body.contains("could not be checked"), "{body}");
+            assert!(!body.contains("merged"), "{body}");
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn every_folder_is_checked_on_the_server() {
+        use crate::ui::test_helpers::{file_entry, http_server, multistatus};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, _requests) = http_server(|request| {
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                if !request.starts_with("PROPFIND") {
+                    (404, String::new())
+                } else if path.ends_with("/Full/") {
+                    let entry = file_entry(&format!("{path}film.mkv"), 700 << 20);
+                    (207, multistatus(&entry))
+                } else {
+                    (207, multistatus(""))
+                }
+            });
+            let first = tempdir().unwrap();
+            let second = folder_with_a_file();
+            let (parent, window, _dir) = wizard_with_folders(
+                Provider::Nextcloud,
+                &server,
+                &[(first.path(), "/Empty"), (second.path(), "/Full")],
+            );
+            let body = review_body(&parent, &window);
+            assert!(body.contains("want to merge"), "{body}");
+            assert!(body.contains("about 700.0 MiB"), "{body}");
+            assert!(body.contains(&*second.path().to_string_lossy()), "{body}");
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn an_opencloud_subfolder_is_checked_instead_of_its_space() {
+        use crate::ui::test_helpers::{file_entry, http_server, multistatus};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, requests) = http_server(|request| {
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                match path {
+                    "/remote.php/dav/spaces/one/Docs/" => (207, multistatus("")),
+                    "/remote.php/dav/spaces/one/" => {
+                        (207, multistatus(&file_entry(&format!("{path}a"), 1)))
+                    }
+                    _ => (200, r#"{"quota":{"used":900000000}}"#.to_string()),
+                }
+            });
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::OpenCloud, &server, &[(full.path(), "/Docs")]);
+            let body = review_body(&parent, &window);
+            assert!(body.contains("they will be uploaded"), "{body}");
+            assert!(!body.contains("want to merge"), "{body}");
+            assert!(!body.contains("holds about"), "{body}");
+            assert!(requests.try_iter().all(|line| line.contains("/one/Docs/")));
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    /// The engine creates it, so there is nothing to merge with.
+    #[test]
+    fn a_remote_folder_that_does_not_exist_yet_counts_as_empty() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, _requests) =
+                crate::ui::test_helpers::http_server(|_| (404, String::new()));
+            let full = folder_with_a_file();
+            for provider in [Provider::Nextcloud, Provider::OpenCloud] {
+                let (parent, window, _dir) =
+                    wizard_with_folders(provider, &server, &[(full.path(), "/New")]);
+                let body = review_body(&parent, &window);
+                assert!(body.contains("they will be uploaded"), "{body}");
+                parent.destroy();
+            }
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn finish_setup_is_disabled_while_the_remote_check_runs() {
+        use crate::ui::test_helpers::{http_server, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let (server, _requests) = http_server(move |_| {
+                let _ = held.recv();
+                (503, String::new())
+            });
+            let full = folder_with_a_file();
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, &server, &[(full.path(), "/Docs")]);
+            let button = finish_button(&window);
+            button.emit_clicked();
+            assert!(
+                !button.is_sensitive(),
+                "a second press starts another check"
+            );
+            drop(release);
+            pump_until(|| parent.visible_dialog().is_some());
+            assert!(button.is_sensitive(), "Back to setup must leave it usable");
+            parent.visible_dialog().unwrap().force_close();
+            parent.destroy();
+            reset_locale();
+        });
     }
 
     /// Sign in to `server` with a password or the browser, and return the

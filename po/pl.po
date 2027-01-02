@@ -2889,3 +2889,15 @@ msgstr "Serwer jest obecnie niedostępny (HTTP {status})"
 #: src/nextcloud/api.rs
 msgid "The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again."
 msgstr "Certyfikat serwera jest nieprawidłowy lub niezaufany. Jeśli jest samopodpisany, dodaj go do zaufanych certyfikatów tego komputera i spróbuj ponownie."
+
+#: src/ui/setup.rs
+msgid "The remote folder could not be checked."
+msgstr "Nie udało się sprawdzić folderu zdalnego."
+
+#: src/ui/safety_review.rs
+msgid "The remote folder could not be checked. If it contains files, they will be merged with the local ones."
+msgstr "Nie udało się sprawdzić folderu zdalnego. Jeśli zawiera pliki, zostaną one scalone z lokalnymi."
+
+#: src/ui/setup.rs
+msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
+msgstr "Połączyć {account} i rozpocząć synchronizację {count} folderów ({folders})?"

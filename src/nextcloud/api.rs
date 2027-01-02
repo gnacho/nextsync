@@ -81,6 +81,12 @@ const PROPFIND_BODY: &[u8] = b"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:
 /// and the comparison is just the folder's own ETag.
 const PROPFIND_ETAG_BODY: &[u8] = b"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:getetag/></d:prop></d:propfind>";
 
+/// PROPFIND body for the total size of one folder.
+const PROPFIND_SIZE_BODY: &[u8] = b"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"><d:prop><oc:size/></d:prop></d:propfind>";
+
+/// ownCloud namespace of the size property.
+const OC_NS: &str = "http://owncloud.org/ns";
+
 /// PROPFIND body for the trashbin listing (issue #38): the Nextcloud
 /// trash properties plus the resource type.
 const TRASH_PROPFIND_BODY: &[u8] = b"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\" xmlns:nc=\"http://nextcloud.org/ns\"><d:prop><d:resourcetype/><nc:trashbin-filename/><nc:trashbin-original-location/><nc:trashbin-deletion-time/></d:prop></d:propfind>";
@@ -620,7 +626,7 @@ impl NextcloudApi {
     ///
     /// `remote_path` uses the normalized config form (`""` for the account
     /// root, otherwise `/Documents`). A `true` result means the folder exists
-    /// and has at least one child.
+    /// and has at least one child; a folder that does not exist yet has none.
     pub fn probe_remote(
         &self,
         server: &str,
@@ -634,7 +640,10 @@ impl NextcloudApi {
             percent_encode_path(remote_path.trim_end_matches('/'))
         );
         let folder_path = href_path_of(&folder).to_owned();
-        let entries = self.propfind(&folder, username, password)?;
+        let entries = match self.propfind(&folder, username, password) {
+            Err(ApiError::Http { status: 404 }) if !remote_path.is_empty() => return Ok(false),
+            result => result?,
+        };
         let children = entries
             .iter()
             .filter(|entry| entry.href_path != folder_path)
@@ -786,21 +795,26 @@ impl NextcloudApi {
         Ok(Some(total))
     }
 
-    /// Estimate the size in bytes of an OpenCloud space (issue #36).
+    /// Estimate the size in bytes of an OpenCloud folder (issue #36).
     ///
-    /// OpenCloud folders mirror a whole space, so the drive's `quota.used`
-    /// from the LibreGraph API is the closest estimate. Spaces without a
-    /// quota report `Ok(None)`.
+    /// For a whole space it is the drive's `quota.used` from the LibreGraph
+    /// API; spaces without a quota report `Ok(None)`. A subfolder carries its
+    /// own total in `oc:size`.
     pub fn opencloud_space_size(
         &self,
         server: &str,
         username: &str,
         token: &str,
         space_id: &str,
+        remote_path: &str,
     ) -> Result<Option<u64>, ApiError> {
         let space = space_id.trim().trim_matches('/');
         if space.is_empty() {
             return Ok(None);
+        }
+        if !remote_path.trim_matches('/').is_empty() {
+            let url = join_dav_path(&opencloud_dav_root(server, space), remote_path, "");
+            return self.dav_folder_size(&url, username, token);
         }
         let url = format!("{}/graph/v1.0/drives/{space}", server.trim_end_matches('/'));
         let authorization = basic_authorization(username, token);
@@ -810,6 +824,32 @@ impl NextcloudApi {
         let payload: serde_json::Value =
             serde_json::from_slice(&response.body).map_err(|_| ApiError::InvalidResponse)?;
         Ok(quota_values(&payload).0)
+    }
+
+    /// The `oc:size` a server reports for one folder.
+    fn dav_folder_size(
+        &self,
+        url: &str,
+        username: &str,
+        secret: &str,
+    ) -> Result<Option<u64>, ApiError> {
+        let authorization = basic_authorization(username, secret);
+        let headers = [
+            ("Depth", "0"),
+            ("Content-Type", "application/xml; charset=utf-8"),
+            ("Authorization", authorization.as_str()),
+        ];
+        let response = self
+            .http
+            .request("PROPFIND", url, &headers, Some(PROPFIND_SIZE_BODY))?;
+        map_status(response.status)?;
+        let text = std::str::from_utf8(&response.body).map_err(|_| ApiError::InvalidResponse)?;
+        let doc = parse_xml(text).map_err(|_| ApiError::InvalidResponse)?;
+        Ok(doc
+            .descendants()
+            .find(|node| node.has_tag_name((OC_NS, "size")))
+            .and_then(|node| node.text())
+            .and_then(|text| text.trim().parse().ok()))
     }
 
     /// List the top-level folders that already exist for the account.
@@ -981,33 +1021,34 @@ impl NextcloudApi {
         Ok(spaces)
     }
 
-    /// Probe whether an OpenCloud space holds at least one entry.
+    /// Probe whether an OpenCloud space, or the folder `remote_path` in it,
+    /// holds at least one entry. A folder that does not exist yet has none.
     ///
     /// A Depth-1 PROPFIND on `/remote.php/dav/spaces/<id>/` (verified
     /// against a real OpenCloud deployment; only the root of the spaces
     /// tree rejects PROPFIND). Mirrors [`NextcloudApi::probe_remote`] for
-    /// OpenCloud folders, which map a whole space (`remote_path` is the
-    /// optional `--remote-folder` subpath handled by the engine).
+    /// OpenCloud folders.
     pub fn probe_opencloud_space(
         &self,
         server: &str,
         username: &str,
         token: &str,
         space_id: &str,
+        remote_path: &str,
     ) -> Result<bool, ApiError> {
         let space = space_id.trim_matches('/');
         if space.is_empty() {
             return Ok(false);
         }
-        let url = format!(
-            "{}/remote.php/dav/spaces/{space}/",
-            server.trim_end_matches('/')
-        );
-        let space_path = href_path_of(&url).to_owned();
-        let entries = self.spaces_propfind(&url, username, token)?;
+        let url = join_dav_path(&opencloud_dav_root(server, space), remote_path, "");
+        let folder_path = comparable_href(href_path_of(&url));
+        let entries = match self.spaces_propfind(&url, username, token) {
+            Err(ApiError::Http { status: 404 }) if !remote_path.is_empty() => return Ok(false),
+            result => result?,
+        };
         let children = entries
             .iter()
-            .filter(|entry| entry.href_path != space_path)
+            .filter(|entry| comparable_href(&entry.href_path) != folder_path)
             .count();
         Ok(children > 0)
     }
@@ -2110,7 +2151,7 @@ mod tests {
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
         let server = "https://spaces.example.com";
-        let _ = api.probe_opencloud_space(server, "a@b", "pw", "s1");
+        let _ = api.probe_opencloud_space(server, "a@b", "pw", "s1", "");
         let _ = api.opencloud_path_exists(server, "a@b", "pw", "s1", "", "f");
         let _ = api.ensure_opencloud_folder(server, "a@b", "pw", "s1", "/new");
         let provider = crate::nextcloud::provider::Provider::OpenCloud;
@@ -2567,8 +2608,14 @@ mod tests {
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
         assert_eq!(
-            api.opencloud_space_size("https://cloud.example.com", "alice", "token", "space$root")
-                .unwrap(),
+            api.opencloud_space_size(
+                "https://cloud.example.com",
+                "alice",
+                "token",
+                "space$root",
+                ""
+            )
+            .unwrap(),
             Some(123456789)
         );
         assert!(requests.borrow()[0]
@@ -2577,11 +2624,44 @@ mod tests {
     }
 
     #[test]
+    fn opencloud_subfolder_size_is_its_own() {
+        let body = br#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:response>
+<d:href>/remote.php/dav/spaces/space$root/My%20docs/</d:href>
+<d:propstat><d:prop><oc:size>4096</oc:size></d:prop></d:propstat>
+</d:response></d:multistatus>"#;
+        let http = FakeHttp::new(207, body);
+        let requests = http.requests.clone();
+        let api = NextcloudApi::with_http(Box::new(http));
+        let server = "https://cloud.example.com";
+        assert_eq!(
+            api.opencloud_space_size(server, "alice", "token", "space$root", "/My docs"),
+            Ok(Some(4096))
+        );
+        // The server echoes the folder itself: that is not a child.
+        assert_eq!(
+            api.probe_opencloud_space(server, "alice", "token", "space$root", "/My docs"),
+            Ok(false)
+        );
+        for request in requests.borrow().iter() {
+            assert!(request
+                .url
+                .ends_with("/remote.php/dav/spaces/space%24root/My%20docs/"));
+        }
+    }
+
+    #[test]
     fn opencloud_space_size_without_quota_is_unknown() {
         let http = FakeHttp::new(200, br#"{"id":"space$root"}"#);
         let api = NextcloudApi::with_http(Box::new(http));
         assert_eq!(
-            api.opencloud_space_size("https://cloud.example.com", "alice", "token", "space$root"),
+            api.opencloud_space_size(
+                "https://cloud.example.com",
+                "alice",
+                "token",
+                "space$root",
+                ""
+            ),
             Ok(None)
         );
     }
@@ -2911,7 +2991,7 @@ mod tests {
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
         assert_eq!(
-            api.opencloud_space_size("https://cloud.example.com", "alice", "token", "  "),
+            api.opencloud_space_size("https://cloud.example.com", "alice", "token", "  ", ""),
             Ok(None)
         );
         assert!(requests.borrow().is_empty());
@@ -3212,7 +3292,8 @@ mod tests {
                 "https://cloud.example.com",
                 "alice",
                 "token",
-                "1284d238-aa92-42ce-bdc4-426446b3c735"
+                "1284d238-aa92-42ce-bdc4-426446b3c735",
+                ""
             )
             .unwrap());
     }
@@ -3226,7 +3307,8 @@ mod tests {
                 "https://cloud.example.com",
                 "alice",
                 "token",
-                "1284d238-aa92-42ce-bdc4-426446b3c735"
+                "1284d238-aa92-42ce-bdc4-426446b3c735",
+                ""
             )
             .unwrap());
     }
@@ -3237,7 +3319,7 @@ mod tests {
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
         assert_eq!(
-            api.probe_opencloud_space("https://cloud.example.com", "alice", "token", ""),
+            api.probe_opencloud_space("https://cloud.example.com", "alice", "token", "", ""),
             Ok(false)
         );
         assert!(requests.borrow().is_empty());

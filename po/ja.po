@@ -3041,3 +3041,15 @@ msgstr "サーバーは現在利用できません (HTTP {status})"
 #: src/nextcloud/api.rs
 msgid "The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again."
 msgstr "サーバーの証明書が無効か、信頼されていません。自己署名証明書の場合は、このコンピューターの信頼された証明書に追加してから、もう一度お試しください。"
+
+#: src/ui/setup.rs
+msgid "The remote folder could not be checked."
+msgstr "リモートフォルダーを確認できませんでした。"
+
+#: src/ui/safety_review.rs
+msgid "The remote folder could not be checked. If it contains files, they will be merged with the local ones."
+msgstr "リモートフォルダーを確認できませんでした。ファイルが含まれている場合は、ローカルのファイルと統合されます。"
+
+#: src/ui/setup.rs
+msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
+msgstr "{account} に接続し、今すぐ {count} 個のフォルダー（{folders}）の同期を開始しますか？"

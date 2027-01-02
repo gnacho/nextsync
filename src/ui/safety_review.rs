@@ -41,6 +41,10 @@ pub fn review_sections(
                 t("Both the local folder and the remote folder contain files. Confirm that you want to merge their contents.")
                     .to_string(),
             ),
+            FirstSyncWarning::MaybeMerge => sections.push(
+                t("The remote folder could not be checked. If it contains files, they will be merged with the local ones.")
+                    .to_string(),
+            ),
             FirstSyncWarning::PreviouslySynced => {
                 // One line is enough (issue #74): the Keep/Start Fresh
                 // buttons below carry the decision and its consequences.

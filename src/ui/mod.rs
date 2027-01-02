@@ -111,6 +111,15 @@ pub(crate) mod test_helpers {
         format!("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">{entries}</d:multistatus>")
     }
 
+    /// The multistatus entry of a file of `size` bytes.
+    pub(crate) fn file_entry(path: &str, size: u64) -> String {
+        format!(
+            "<d:response><d:href>{path}</d:href><d:propstat><d:prop><d:resourcetype/>\
+             <d:getcontentlength>{size}</d:getcontentlength></d:prop>\
+             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        )
+    }
+
     /// A loopback server that answers each whole request with the status and
     /// body of `answer`, and then reports its request line.
     pub(crate) fn http_server(

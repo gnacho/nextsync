@@ -1844,8 +1844,8 @@ pub fn present_add_folder_dialog(
 /// The probe mirrors the wizard's: remote emptiness over a shallow WebDAV
 /// PROPFIND (or the OpenCloud space probe on the space the dialog selected,
 /// falling back to the space of the account's existing folders when the
-/// dialog carried none). Unknown remote state or missing credentials degrade
-/// to a direct add, exactly like the wizard falls through to `finish_setup`.
+/// dialog carried none). With an unknown remote state or missing credentials
+/// only an empty local folder is added without asking.
 fn review_then_add_folder(
     store: ConfigStore,
     account_id: String,
@@ -1886,10 +1886,10 @@ fn review_then_add_folder(
             Provider::OpenCloud => {
                 let space = space_id_for_probe?;
                 let size = api
-                    .opencloud_space_size(&server, &login, &password, &space)
+                    .opencloud_space_size(&server, &login, &password, &space, &remote_for_probe)
                     .ok()
                     .flatten();
-                api.probe_opencloud_space(&server, &login, &password, &space)
+                api.probe_opencloud_space(&server, &login, &password, &space, &remote_for_probe)
                     .ok()
                     .map(|has_children| (has_children, size))
             }
@@ -3132,6 +3132,68 @@ mod tests {
         let server = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
         add_folder_dialog_says(server, Provider::Nextcloud, "Could not reach the server.");
+    }
+
+    /// Issue #404: add a local folder with files to `/Docs` of an OpenCloud
+    /// space that has files elsewhere. Returns the review, if it was asked.
+    fn review_of_opencloud_docs(docs: (u16, String)) -> Option<String> {
+        use crate::ui::test_helpers::{file_entry, http_server, multistatus, pump_until};
+        let (server, _requests) =
+            http_server(
+                move |request| match request.split(' ').nth(1).unwrap_or_default() {
+                    "/remote.php/dav/spaces/one/Docs/" => docs.clone(),
+                    "/remote.php/dav/spaces/one/" => (207, multistatus(&file_entry("/other", 1))),
+                    _ => (200, r#"{"quota":{"used":900000000}}"#.to_string()),
+                },
+            );
+        let dir = tempdir().unwrap();
+        let local = dir.path().join("docs");
+        std::fs::create_dir(&local).unwrap();
+        std::fs::write(local.join("notes.txt"), "x").unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let mut account = sample_account();
+        account.provider = Provider::OpenCloud;
+        account.folders.clear();
+        account.server_url = server.clone();
+        account.id = crate::storage::config::account_id(&server, "alice");
+        let id = store.add_account(&account).unwrap();
+        crate::nextcloud::credentials::seed_cache_for_tests(&id, "secret");
+        let window = libadwaita::Window::new();
+        let added = Rc::new(std::cell::Cell::new(false));
+        let on_added = added.clone();
+        review_then_add_folder(
+            store,
+            id,
+            NewFolder {
+                local_root: local.to_string_lossy().into_owned(),
+                remote_path: "/Docs".to_string(),
+                space_id: Some("one".to_string()),
+            },
+            window.upcast_ref(),
+            Rc::new(move || on_added.set(true)),
+            Rc::new(|message| panic!("{message}")),
+        );
+        pump_until(|| added.get() || window.visible_dialog().is_some());
+        let body = window
+            .visible_dialog()
+            .and_downcast::<libadwaita::AlertDialog>()
+            .map(|dialog| dialog.body().to_string());
+        assert_ne!(added.get(), body.is_some());
+        window.destroy();
+        body
+    }
+
+    #[test]
+    fn add_folder_checks_the_chosen_opencloud_subfolder() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let empty = crate::ui::test_helpers::multistatus("");
+            assert_eq!(review_of_opencloud_docs((207, empty)), None);
+            let body = review_of_opencloud_docs((503, String::new())).unwrap();
+            assert!(body.contains("could not be checked"), "{body}");
+            reset_locale();
+        });
     }
 
     /// Open "Add Folder" for an account on `server` and wait for `expected`.

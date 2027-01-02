@@ -2889,3 +2889,15 @@ msgstr "De server is momenteel niet beschikbaar (HTTP {status})"
 #: src/nextcloud/api.rs
 msgid "The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again."
 msgstr "Het certificaat van de server is ongeldig of wordt niet vertrouwd. Als het zelfondertekend is, voeg het dan toe aan de vertrouwde certificaten van deze computer en probeer het opnieuw."
+
+#: src/ui/setup.rs
+msgid "The remote folder could not be checked."
+msgstr "De externe map kon niet worden gecontroleerd."
+
+#: src/ui/safety_review.rs
+msgid "The remote folder could not be checked. If it contains files, they will be merged with the local ones."
+msgstr "De externe map kon niet worden gecontroleerd. Als deze bestanden bevat, worden ze samengevoegd met de lokale bestanden."
+
+#: src/ui/setup.rs
+msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
+msgstr "Nu {account} verbinden en {count} map(pen) ({folders}) synchroniseren?"
