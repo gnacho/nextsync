@@ -738,12 +738,10 @@ impl ConfigStore {
         if !self.path.exists() {
             return validate_config(Value::Object(Map::new()));
         }
-        let text = fs::read_to_string(&self.path).map_err(|error| {
-            ConfigError::new(format!("Could not load {}: {}", self.path.display(), error))
-        })?;
-        let value: Value = serde_json::from_str(&text).map_err(|error| {
-            ConfigError::new(format!("Could not load {}: {}", self.path.display(), error))
-        })?;
+        let text = fs::read_to_string(&self.path)
+            .map_err(|error| file_error("Could not load {path}: {error}", &self.path, error))?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|error| file_error("Could not load {path}: {error}", &self.path, error))?;
         validate_config(value)
     }
 
@@ -770,11 +768,11 @@ impl ConfigStore {
         match fs::read(&self.path) {
             Ok(content) => write_private(&self.backup_path(), &content),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(ConfigError::new(format!(
-                "Could not load {}: {}",
-                self.path.display(),
-                error
-            ))),
+            Err(error) => Err(file_error(
+                "Could not load {path}: {error}",
+                &self.path,
+                error,
+            )),
         }
     }
 
@@ -1127,16 +1125,27 @@ fn set_aside_journal(local_root: &str) {
 }
 
 /// Write a file atomically (tmp file + rename), readable only by the user.
+/// A failure on the settings file, translatable.
+fn file_error(message: &str, path: &Path, error: impl fmt::Display) -> ConfigError {
+    ConfigError::with_values(
+        message,
+        vec![
+            ("{path}", path.display().to_string()),
+            ("{error}", error.to_string()),
+        ],
+    )
+}
+
 fn write_private(path: &Path, content: &[u8]) -> Result<(), ConfigError> {
     let parent = path
         .parent()
         .ok_or_else(|| ConfigError::new("Configuration path has no parent directory."))?;
     ensure_private_directory(parent).map_err(|error| {
-        ConfigError::new(format!(
-            "Could not create directory for {}: {}",
-            path.display(),
-            error
-        ))
+        file_error(
+            "Could not create directory for {path}: {error}",
+            path,
+            error,
+        )
     })?;
 
     let temporary = temporary_path(path);
@@ -1158,11 +1167,7 @@ fn write_private(path: &Path, content: &[u8]) -> Result<(), ConfigError> {
     })();
     if let Err(error) = write_result {
         let _ = fs::remove_file(&temporary);
-        return Err(ConfigError::new(format!(
-            "Could not save {}: {}",
-            path.display(),
-            error
-        )));
+        return Err(file_error("Could not save {path}: {error}", path, error));
     }
     Ok(())
 }

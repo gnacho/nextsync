@@ -1914,12 +1914,6 @@ msgstr "同步失败：凭据被拒绝"
 msgid "Synchronization failed — view the log"
 msgstr "同步失败，请查看日志"
 
-#~ msgid "The local synchronization folder is missing or unavailable."
-#~ msgstr "La carpeta de sincronización local no existe o no está disponible."
-
-#~ msgid "A previously populated synchronization folder is now empty."
-#~ msgstr "Una carpeta de sincronización antes con contenido está ahora vacía."
-
 #~ msgid "Checking the local folder…"
 #~ msgstr "Comprobando la carpeta local…"
 
@@ -2959,3 +2953,127 @@ msgstr "服务器当前不可用 (HTTP {status})"
 #: src/core/server_notifications.rs
 msgid "New notifications from the server: {count}"
 msgstr "来自服务器的新通知：{count}"
+
+#: src/storage/config.rs
+msgid "Account not found."
+msgstr "未找到账户。"
+
+#: src/storage/config.rs
+msgid "Enter a complete HTTP or HTTPS Nextcloud URL."
+msgstr "请输入完整的 HTTP 或 HTTPS Nextcloud 网址。"
+
+#: src/storage/config.rs
+msgid "Credentials must not be included in the server URL."
+msgstr "服务器网址中不得包含凭据。"
+
+#: src/storage/config.rs
+msgid "The remote folder may not contain backslashes or null bytes."
+msgstr "远程文件夹不能包含反斜杠或空字节。"
+
+#: src/storage/config.rs
+msgid "The remote folder must be a path, not a full URL."
+msgstr "远程文件夹必须是路径，而不是完整网址。"
+
+#: src/storage/config.rs
+msgid "The remote folder may not include query parameters or fragments."
+msgstr "远程文件夹不能包含查询参数或片段。"
+
+#: src/storage/config.rs
+msgid "The remote folder may not contain parent directory references."
+msgstr "远程文件夹不能包含上级目录引用。"
+
+#: src/storage/config.rs
+msgid "Pattern cannot be empty."
+msgstr "模式不能为空。"
+
+#: src/storage/config.rs
+msgid "Folder and path patterns are not supported."
+msgstr "不支持文件夹和路径模式。"
+
+#: src/storage/config.rs
+msgid "This pattern is too broad and could hide user files."
+msgstr "该模式范围过大，可能会隐藏用户文件。"
+
+#: src/storage/config.rs
+msgid "Pattern is invalid or too long."
+msgstr "模式无效或过长。"
+
+#: src/storage/config.rs
+msgid "Configuration root must be an object."
+msgstr "配置的根节点必须是对象。"
+
+#: src/storage/config.rs
+msgid "Configuration schema_version is not a valid integer."
+msgstr "配置中的 schema_version 不是有效的整数。"
+
+#: src/storage/config.rs
+msgid "Configuration path has no parent directory."
+msgstr "配置路径没有上级目录。"
+
+#: src/storage/config.rs
+msgid "Account configuration is invalid."
+msgstr "账户配置无效。"
+
+#: src/storage/config.rs
+msgid "Account username is missing."
+msgstr "账户缺少用户名。"
+
+#: src/storage/config.rs
+msgid "Folder configuration is invalid."
+msgstr "文件夹配置无效。"
+
+#: src/storage/config.rs
+msgid "The local synchronization folder must be absolute."
+msgstr "本地同步文件夹必须是绝对路径。"
+
+#: src/storage/config.rs
+msgid "The custom proxy must be an HTTP(S) URL without embedded credentials."
+msgstr "自定义代理必须是不含凭据的 HTTP(S) 网址。"
+
+#: src/storage/config.rs
+msgid "Could not load {path}: {error}"
+msgstr "无法加载 {path}：{error}"
+
+#: src/storage/config.rs
+msgid "Could not save {path}: {error}"
+msgstr "无法保存 {path}：{error}"
+
+#: src/storage/config.rs
+msgid "Could not create directory for {path}: {error}"
+msgstr "无法为 {path} 创建目录：{error}"
+
+#: src/nextcloud/api.rs
+msgid "The server rejected these credentials."
+msgstr "服务器拒绝了这些凭据。"
+
+#: src/nextcloud/api.rs
+msgid "Invalid server response."
+msgstr "服务器响应无效。"
+
+#: src/nextcloud/api.rs
+msgid "The server listing is larger than {size} MiB."
+msgstr "服务器列表大于 {size} MiB。"
+
+#: src/core/delete_guard.rs
+msgid "An unusual number of local files disappeared and could be deleted from Nextcloud."
+msgstr "大量本地文件消失，它们可能会从 Nextcloud 中删除。"
+
+#: src/ui/settings.rs
+msgid "Could not update the autostart entry: {error}"
+msgstr "无法更新自动启动项：{error}"
+
+#: src/ui/settings.rs
+msgid "Could not export the configuration: {error}"
+msgstr "无法导出配置：{error}"
+
+#: src/ui/settings.rs
+msgid "Could not remove the account"
+msgstr "无法移除账户"
+
+#: src/core/delete_guard.rs
+msgid "The local synchronization folder is missing or unavailable."
+msgstr "本地同步文件夹缺失或不可用。"
+
+#: src/core/delete_guard.rs
+msgid "A previously populated synchronization folder is now empty."
+msgstr "原本有内容的同步文件夹现在为空。"

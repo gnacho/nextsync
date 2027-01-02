@@ -94,7 +94,7 @@ pub fn present_server_trash(account: &AccountConfig, parent: &gtk4::Widget) {
                 &account_for_probe.login_name,
                 &password,
             )
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.message())
     });
     let parent = parent.clone();
     let account_for_list = account.clone();
@@ -282,7 +282,7 @@ fn restore_failure_cause(error: &ApiError) -> String {
             t("The server returned HTTP {status}.").replacen("{status}", &status.to_string(), 1)
         }
         ApiError::Transport => t("Network error.").to_string(),
-        _ => error.to_string(),
+        _ => error.message(),
     }
 }
 

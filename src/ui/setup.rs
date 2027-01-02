@@ -490,7 +490,7 @@ fn build_server_page(ctx: &SetupContext) {
             let server = match normalize_server_url(&ctx.widgets.server_entry.text()) {
                 Ok(server) => server,
                 Err(error) => {
-                    ctx.widgets.server_error.set_text(&error.to_string());
+                    ctx.widgets.server_error.set_text(&error.localized());
                     return;
                 }
             };
@@ -786,7 +786,7 @@ fn manual_login(ctx: &SetupContext) {
             }
             Err(error) => {
                 ctx.widgets.manual_button.set_sensitive(true);
-                ctx.widgets.auth_error.set_text(&error.to_string());
+                ctx.widgets.auth_error.set_text(&error.message());
             }
         }
     });
@@ -926,7 +926,7 @@ fn browser_flow_succeeded(ctx: &SetupContext, result: LoginFlowResult) {
     let server = match normalize_server_url(&result.server) {
         Ok(server) => server,
         Err(error) => {
-            ctx.widgets.auth_error.set_text(&error.to_string());
+            ctx.widgets.auth_error.set_text(&error.localized());
             return;
         }
     };
@@ -1610,7 +1610,7 @@ fn validate_add_folder(
     if !root.is_absolute() {
         return Err(t("Choose an absolute local folder.").to_string());
     }
-    let remote_path = normalize_remote_path(remote_text).map_err(|error| error.to_string())?;
+    let remote_path = normalize_remote_path(remote_text).map_err(|error| error.localized())?;
     let space_id = if provider == Provider::OpenCloud {
         let trimmed = space_id.unwrap_or("").trim();
         if trimmed.is_empty() {

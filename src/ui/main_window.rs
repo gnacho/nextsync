@@ -144,7 +144,7 @@ fn trash_removed_folder(
     match store.folder_overlapping(local_root) {
         Ok(None) => trash(local_root).map_err(TrashError::Failed),
         Ok(Some(other)) => Err(TrashError::Shared(other)),
-        Err(error) => Err(TrashError::Failed(error.to_string())),
+        Err(error) => Err(TrashError::Failed(error.localized())),
     }
 }
 
@@ -878,8 +878,7 @@ impl MainWindow {
             .build();
         clamp.set_child(Some(&content_stack));
         scroller.set_child(Some(&clamp));
-        toast_overlay.set_child(Some(&scroller));
-        let content_page = libadwaita::NavigationPage::new(&toast_overlay, window_title());
+        let content_page = libadwaita::NavigationPage::new(&scroller, window_title());
 
         split.set_sidebar(Some(&sidebar_page));
         split.set_content(Some(&content_page));
@@ -901,7 +900,9 @@ impl MainWindow {
             back_button_for_binding.set_visible(false);
         }
 
-        toolbar.set_content(Some(&root_stack));
+        // Over every view, or a toast raised in the settings would stay hidden.
+        toast_overlay.set_child(Some(&root_stack));
+        toolbar.set_content(Some(&toast_overlay));
         window.set_content(Some(&toolbar));
 
         // Close button minimizes to tray when a StatusNotifier tray is
@@ -1930,7 +1931,9 @@ impl MainWindow {
             .find(|account| account.id == account_id)
             .cloned()
         else {
-            let _ = self.config_store.remove_account(&account_id);
+            if !self.forget_account(&account_id) {
+                return;
+            }
             let _ = self.account_manager.remove(&account_id);
             // Best-effort: the account's cached avatar must not outlive it
             // (issue #135).
@@ -1938,7 +1941,10 @@ impl MainWindow {
             self.refresh_after_config_change();
             return;
         };
-        let _ = self.config_store.remove_account(&account_id);
+        // Nothing is revoked or forgotten while the account stays configured.
+        if !self.forget_account(&account_id) {
+            return;
+        }
         let _ = self.account_manager.remove(&account_id);
         let _ = crate::util::avatar_cache::delete_avatar(&account_id);
         self.refresh_after_config_change();
@@ -1986,6 +1992,21 @@ impl MainWindow {
                 }
             }
         });
+    }
+
+    /// Take the account out of the settings file, or say why it cannot be done.
+    fn forget_account(&self, account_id: &str) -> bool {
+        let Err(error) = self.config_store.remove_account(account_id) else {
+            return true;
+        };
+        self.logger.append(&format!("account removal: {error}"));
+        self.toast_overlay
+            .add_toast(crate::ui::plain_toast(&format!(
+                "{}: {}",
+                t("Could not remove the account"),
+                error.localized()
+            )));
+        false
     }
 
     /// Refresh the account sidebar from the current configuration.
@@ -4262,6 +4283,145 @@ mod tests {
             assert_shown(conflicts.window().upcast_ref(), &names);
             conflicts.window().destroy();
             window.window.destroy();
+            reset_locale();
+        });
+    }
+
+    /// Issue #406: the app password is not revoked for an account that stays.
+    #[test]
+    fn an_account_that_cannot_be_removed_stays_and_says_so() {
+        use crate::ui::test_helpers::label_texts;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
+            ConfigStore::with_path(path.clone())
+                .save(&Config {
+                    accounts: vec![window_account()],
+                    ..Config::default()
+                })
+                .unwrap();
+            // Readable, but the temporary name of a save is too long.
+            let long = dir.path().join(format!("{}.json", "s".repeat(245)));
+            std::fs::copy(&path, &long).unwrap();
+            let store = ConfigStore::with_path(long);
+            let config = store.load().unwrap();
+            let account_id = config.accounts[0].id.clone();
+            let app = libadwaita::Application::builder()
+                .application_id("io.github.gnacho.nextsync")
+                .build();
+            let mut manager = AccountManager::new(Rc::new(RefCell::new(
+                crate::core::debounce::FakeTimeoutSource::default(),
+            )));
+            manager.start(&config);
+            let mut window = MainWindow::new(
+                &app,
+                config,
+                store.clone(),
+                manager,
+                crate::core::log::LogBuffer::new(),
+                None,
+                Weak::new(),
+            );
+            window.present_account(Some(&account_id));
+            window.show_settings_page(settings_page::ACCOUNT);
+            // The settings sit below the overlay, or its toasts are not seen.
+            let view = window.settings_view.as_ref().unwrap().widget().clone();
+            assert!(view.is_ancestor(&window.toast_overlay));
+
+            window.remove_active_account();
+
+            assert!(window.account_manager.get(&account_id).is_some());
+            assert_eq!(store.load().unwrap().accounts.len(), 1);
+            let shown = label_texts(window.toast_overlay.upcast_ref());
+            assert!(
+                shown
+                    .iter()
+                    .any(|text| text.starts_with("Could not remove the account: Could not save ")),
+                "{shown:?}"
+            );
+            window.window.destroy();
+            reset_locale();
+        });
+    }
+
+    /// Issue #406: a folder that stays configured is not trashed.
+    #[test]
+    fn a_folder_that_cannot_be_removed_stays_on_disk_and_says_so() {
+        use crate::ui::test_helpers::label_texts;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempfile::tempdir().unwrap();
+            let synced = dir.path().join("sync");
+            std::fs::create_dir(&synced).unwrap();
+            let mut account = window_account();
+            account.folders = vec![crate::storage::config::FolderConfig {
+                id: String::new(),
+                local_root: synced.to_string_lossy().into_owned(),
+                remote_path: "/".to_string(),
+                space_id: None,
+                size_confirmed: false,
+            }];
+            let path = dir.path().join("settings.json");
+            ConfigStore::with_path(path.clone())
+                .save(&Config {
+                    accounts: vec![account],
+                    ..Config::default()
+                })
+                .unwrap();
+            // Readable, but the temporary name of a save is too long.
+            let long = dir.path().join(format!("{}.json", "s".repeat(245)));
+            std::fs::copy(&path, &long).unwrap();
+            let store = ConfigStore::with_path(long);
+            let config = store.load().unwrap();
+            let account_id = config.accounts[0].id.clone();
+            let app = libadwaita::Application::builder()
+                .application_id("io.github.gnacho.nextsync")
+                .build();
+            let mut manager = AccountManager::new(Rc::new(RefCell::new(
+                crate::core::debounce::FakeTimeoutSource::default(),
+            )));
+            manager.start(&config);
+            let window = Rc::new(RefCell::new(MainWindow::new(
+                &app,
+                config,
+                store.clone(),
+                manager,
+                crate::core::log::LogBuffer::new(),
+                None,
+                Weak::new(),
+            )));
+            window.borrow_mut().self_weak = Rc::downgrade(&window);
+            window.borrow_mut().present_account(Some(&account_id));
+
+            let (row, gtk_window, overlay) = {
+                let main = window.borrow();
+                (
+                    main.account_view.as_ref().unwrap()._folder_rows[0]
+                        .row
+                        .clone(),
+                    main.window.clone(),
+                    main.toast_overlay.clone(),
+                )
+            };
+            row.activate_action("folder.remove", None).unwrap();
+            let dialog = gtk_window
+                .visible_dialog()
+                .and_downcast::<libadwaita::AlertDialog>()
+                .unwrap();
+            dialog.emit_by_name::<()>("response", &[&"trash"]);
+
+            assert_eq!(store.load().unwrap().accounts[0].folders.len(), 1);
+            assert!(synced.is_dir());
+            let shown = label_texts(overlay.upcast_ref());
+            assert!(
+                shown
+                    .iter()
+                    .any(|text| text.starts_with("Could not remove the folder: Could not save ")),
+                "{shown:?}"
+            );
+            dialog.force_close();
+            gtk_window.destroy();
             reset_locale();
         });
     }

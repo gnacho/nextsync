@@ -66,6 +66,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::nextcloud::provider::Provider;
+use crate::util::i18n::t;
 use data_encoding::BASE64;
 use native_engine::http::{parse_xml, read_listing, MAX_LISTING_BYTES};
 use roxmltree::Node;
@@ -112,13 +113,33 @@ impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AuthRejected => f.write_str("The server rejected these credentials."),
-            Self::Http { status } => write!(f, "Nextcloud returned HTTP {status}."),
-            Self::InvalidResponse => f.write_str("Invalid Nextcloud response."),
+            Self::Http { status } => write!(f, "The server returned HTTP {status}."),
+            Self::InvalidResponse => f.write_str("Invalid server response."),
             Self::Transport => f.write_str("Network error."),
             Self::TooLarge => write!(
                 f,
                 "The server listing is larger than {} MiB.",
                 MAX_LISTING_BYTES >> 20
+            ),
+        }
+    }
+}
+
+impl ApiError {
+    /// The user-visible sentence, translated. `Display` stays in English for
+    /// the log.
+    pub fn message(&self) -> String {
+        match self {
+            Self::AuthRejected => t("The server rejected these credentials.").to_string(),
+            Self::Http { status } => {
+                t("The server returned HTTP {status}.").replacen("{status}", &status.to_string(), 1)
+            }
+            Self::InvalidResponse => t("Invalid server response.").to_string(),
+            Self::Transport => t("Network error.").to_string(),
+            Self::TooLarge => t("The server listing is larger than {size} MiB.").replacen(
+                "{size}",
+                &(MAX_LISTING_BYTES >> 20).to_string(),
+                1,
             ),
         }
     }
@@ -3839,5 +3860,33 @@ mod tests {
         assert_eq!(check("eve"), Ok(false));
         // The refused user is not remembered in place of the first.
         assert_eq!(check("ana"), Ok(true));
+    }
+
+    /// Issue #406: what reaches the window is translated and names no server.
+    #[test]
+    fn error_messages_are_translated() {
+        use crate::util::i18n::{reset_locale, set_locale, Locale};
+        set_locale(Locale::Spanish);
+        for (error, expected) in [
+            (
+                ApiError::AuthRejected,
+                "El servidor ha rechazado estas credenciales.",
+            ),
+            (
+                ApiError::InvalidResponse,
+                "Respuesta del servidor no válida.",
+            ),
+            (
+                ApiError::TooLarge,
+                "El listado del servidor supera los 256 MiB.",
+            ),
+        ] {
+            assert_eq!(error.message(), expected);
+        }
+        let http = ApiError::Http { status: 503 };
+        assert!(http.message().contains("503"));
+        assert_ne!(http.message(), http.to_string());
+        assert!(!http.to_string().contains("Nextcloud"));
+        reset_locale();
     }
 }

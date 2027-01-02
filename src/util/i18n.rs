@@ -478,4 +478,46 @@ mod tests {
             None => env::remove_var("LANG"),
         }
     }
+
+    /// Issue #406: messages that are translated where they are shown, not
+    /// where they are written, need their entries too.
+    #[test]
+    fn errors_translated_later_have_entries_in_every_catalog() {
+        let sources = [
+            include_str!("../storage/config.rs"),
+            include_str!("../core/delete_guard.rs"),
+            include_str!("../ui/settings.rs"),
+        ];
+        let mut messages = Vec::new();
+        for source in sources {
+            let source = source.split("#[cfg(test)]\nmod ").next().unwrap();
+            for (opening, end) in [
+                ("ConfigError::new(", "\""),
+                ("file_error(", "\""),
+                ("const MESSAGE_", "\";"),
+            ] {
+                for part in source.split(opening).skip(1) {
+                    let part = part.trim_start();
+                    let part = match opening {
+                        "const MESSAGE_" => part.split_once('"').map_or("", |(_, rest)| rest),
+                        _ => match part.strip_prefix('"') {
+                            Some(rest) => rest,
+                            None => continue,
+                        },
+                    };
+                    messages.push(part.split(end).next().unwrap().to_string());
+                }
+            }
+        }
+        assert!(messages.len() > 25, "{messages:?}");
+        for locale in TRANSLATED_LOCALES {
+            let catalog = catalog_for(locale).unwrap();
+            for message in &messages {
+                assert!(
+                    catalog.iter().any(|(key, _)| key == message),
+                    "{locale:?}: {message:?}"
+                );
+            }
+        }
+    }
 }

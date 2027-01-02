@@ -453,7 +453,7 @@ impl DeleteGuard {
         {
             return Some(DeleteAlert {
                 reason: "mass_local_deletion".to_string(),
-                message: MESSAGE_MASS_DELETION.to_string(),
+                message: t(MESSAGE_MASS_DELETION).to_string(),
                 missing_paths: truly_missing,
                 previous_count,
                 current_count,

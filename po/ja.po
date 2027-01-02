@@ -1984,12 +1984,6 @@ msgstr "同期に失敗しました: 認証情報が拒否されました"
 msgid "Synchronization failed — view the log"
 msgstr "同期に失敗しました。ログを確認してください"
 
-#~ msgid "The local synchronization folder is missing or unavailable."
-#~ msgstr "La carpeta de sincronización local no existe o no está disponible."
-
-#~ msgid "A previously populated synchronization folder is now empty."
-#~ msgstr "Una carpeta de sincronización antes con contenido está ahora vacía."
-
 #~ msgid "Checking the local folder…"
 #~ msgstr "Comprobando la carpeta local…"
 
@@ -3029,3 +3023,127 @@ msgstr "サーバーは現在利用できません (HTTP {status})"
 #: src/core/server_notifications.rs
 msgid "New notifications from the server: {count}"
 msgstr "サーバーからの新しい通知: {count}"
+
+#: src/storage/config.rs
+msgid "Account not found."
+msgstr "アカウントが見つかりません。"
+
+#: src/storage/config.rs
+msgid "Enter a complete HTTP or HTTPS Nextcloud URL."
+msgstr "HTTP または HTTPS の完全な Nextcloud URL を入力してください。"
+
+#: src/storage/config.rs
+msgid "Credentials must not be included in the server URL."
+msgstr "サーバーの URL に認証情報を含めないでください。"
+
+#: src/storage/config.rs
+msgid "The remote folder may not contain backslashes or null bytes."
+msgstr "リモートフォルダーにはバックスラッシュやヌルバイトを含められません。"
+
+#: src/storage/config.rs
+msgid "The remote folder must be a path, not a full URL."
+msgstr "リモートフォルダーには完全な URL ではなくパスを指定してください。"
+
+#: src/storage/config.rs
+msgid "The remote folder may not include query parameters or fragments."
+msgstr "リモートフォルダーにはクエリパラメーターやフラグメントを含められません。"
+
+#: src/storage/config.rs
+msgid "The remote folder may not contain parent directory references."
+msgstr "リモートフォルダーには親ディレクトリの参照を含められません。"
+
+#: src/storage/config.rs
+msgid "Pattern cannot be empty."
+msgstr "パターンは空にできません。"
+
+#: src/storage/config.rs
+msgid "Folder and path patterns are not supported."
+msgstr "フォルダーやパスのパターンには対応していません。"
+
+#: src/storage/config.rs
+msgid "This pattern is too broad and could hide user files."
+msgstr "このパターンは範囲が広すぎて、ユーザーのファイルが対象外になる可能性があります。"
+
+#: src/storage/config.rs
+msgid "Pattern is invalid or too long."
+msgstr "パターンが無効か、長すぎます。"
+
+#: src/storage/config.rs
+msgid "Configuration root must be an object."
+msgstr "設定のルートはオブジェクトである必要があります。"
+
+#: src/storage/config.rs
+msgid "Configuration schema_version is not a valid integer."
+msgstr "設定の schema_version が有効な整数ではありません。"
+
+#: src/storage/config.rs
+msgid "Configuration path has no parent directory."
+msgstr "設定のパスに親ディレクトリがありません。"
+
+#: src/storage/config.rs
+msgid "Account configuration is invalid."
+msgstr "アカウントの設定が無効です。"
+
+#: src/storage/config.rs
+msgid "Account username is missing."
+msgstr "アカウントのユーザー名がありません。"
+
+#: src/storage/config.rs
+msgid "Folder configuration is invalid."
+msgstr "フォルダーの設定が無効です。"
+
+#: src/storage/config.rs
+msgid "The local synchronization folder must be absolute."
+msgstr "ローカルの同期フォルダーは絶対パスで指定してください。"
+
+#: src/storage/config.rs
+msgid "The custom proxy must be an HTTP(S) URL without embedded credentials."
+msgstr "カスタムプロキシは認証情報を含まない HTTP(S) の URL にしてください。"
+
+#: src/storage/config.rs
+msgid "Could not load {path}: {error}"
+msgstr "{path} を読み込めませんでした: {error}"
+
+#: src/storage/config.rs
+msgid "Could not save {path}: {error}"
+msgstr "{path} を保存できませんでした: {error}"
+
+#: src/storage/config.rs
+msgid "Could not create directory for {path}: {error}"
+msgstr "{path} 用のディレクトリを作成できませんでした: {error}"
+
+#: src/nextcloud/api.rs
+msgid "The server rejected these credentials."
+msgstr "サーバーがこの認証情報を拒否しました。"
+
+#: src/nextcloud/api.rs
+msgid "Invalid server response."
+msgstr "サーバーの応答が無効です。"
+
+#: src/nextcloud/api.rs
+msgid "The server listing is larger than {size} MiB."
+msgstr "サーバーの一覧が {size} MiB を超えています。"
+
+#: src/core/delete_guard.rs
+msgid "An unusual number of local files disappeared and could be deleted from Nextcloud."
+msgstr "通常より多くのローカルファイルがなくなっており、Nextcloud から削除される可能性があります。"
+
+#: src/ui/settings.rs
+msgid "Could not update the autostart entry: {error}"
+msgstr "自動起動の登録を更新できませんでした: {error}"
+
+#: src/ui/settings.rs
+msgid "Could not export the configuration: {error}"
+msgstr "設定をエクスポートできませんでした: {error}"
+
+#: src/ui/settings.rs
+msgid "Could not remove the account"
+msgstr "アカウントを削除できませんでした"
+
+#: src/core/delete_guard.rs
+msgid "The local synchronization folder is missing or unavailable."
+msgstr "ローカルの同期フォルダーが存在しないか、利用できません。"
+
+#: src/core/delete_guard.rs
+msgid "A previously populated synchronization folder is now empty."
+msgstr "ファイルがあった同期フォルダーが空になっています。"

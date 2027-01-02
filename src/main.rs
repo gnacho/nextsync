@@ -158,7 +158,7 @@ fn main() {
                 let store = config_store.clone();
                 glib::spawn_future_local(async move {
                     if autostart::request_portal_autostart(true).await == Some(false) {
-                        autostart::store_autostart(&store, false);
+                        let _ = autostart::store_autostart(&store, false);
                     }
                 });
             }
