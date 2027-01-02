@@ -1213,6 +1213,7 @@ mod tests {
                 ("Keep Local", "notes.txt".to_string()),
                 ("Keep Local", copy_name(1)),
                 ("Keep Remote", copy_name(0)),
+                ("Keep Remote", "notes.txt".to_string()),
                 (
                     "Keep Remote",
                     "notes (Nextcloud conflicted copy 2026-08-20).txt".to_string(),
@@ -1351,6 +1352,38 @@ mod tests {
                 contents(dir.path()),
                 sorted(&["server", "middle", "oldest"])
             );
+            window.close();
+            reset_locale();
+        });
+    }
+
+    /// Issue #424: a file nobody was asked about is not written over.
+    #[test]
+    fn a_working_file_that_appears_while_deleting_is_left_alone() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = conflicted(2);
+            let working = dir.path().join("notes.txt");
+            std::fs::remove_file(&working).unwrap();
+            let confirmed = Rc::new(Cell::new(false));
+            let trash: Trash = {
+                let (confirmed, working) = (confirmed.clone(), working.clone());
+                Rc::new(move |_: &Path| {
+                    if confirmed.get() && !working.exists() {
+                        std::fs::write(&working, "arrived").unwrap();
+                    }
+                    Err(std::io::ErrorKind::Unsupported.into())
+                })
+            };
+            let (window, target) = conflicts_window(dir.path(), trash);
+            press(&target, "Keep Local");
+            let dialog = asked(&window).expect("a confirmation");
+            confirmed.set(true);
+
+            answer(&dialog, "delete");
+
+            assert_eq!(std::fs::read_to_string(&working).unwrap(), "arrived");
+            assert_eq!(contents(dir.path()), sorted(&["arrived", "newest"]));
             window.close();
             reset_locale();
         });
