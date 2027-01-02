@@ -621,6 +621,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "{count} synchronizovaný soubor"),
     ("{count} synchronized files", "{count} synchronizovaných souborů"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} a {other} jsou stejná místní složka, nebo jedna obsahuje druhou. Vyberte oddělené složky."),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} a {other} jsou stejná místní složka, nebo jedna obsahuje druhou. Upravte soubor tak, aby to byly oddělené složky, a importujte jej znovu."),
     ("{size} local", "{size} místně"),
     ("{used} used", "použito {used}"),
 ];

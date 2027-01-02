@@ -2720,6 +2720,10 @@ msgstr "Het volgen van wijzigingen is onderbroken voor {folder}: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} en {other} zijn dezelfde lokale map, of de ene bevat de andere. Kies afzonderlijke mappen."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} en {other} zijn dezelfde lokale map, of de ene bevat de andere. Bewerk het bestand zodat het afzonderlijke mappen zijn en importeer het opnieuw."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Deze map kan niet naar de prullenbak worden verplaatst, omdat deze overlapt met {folder}, die ook wordt gesynchroniseerd."

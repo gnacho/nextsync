@@ -3059,6 +3059,10 @@ msgstr "La surveillance des modifications a été interrompue pour {folder} : {r
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} et {other} sont le même dossier local, ou l'un contient l'autre. Choisissez des dossiers distincts."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} et {other} sont le même dossier local, ou l'un contient l'autre. Modifiez le fichier pour que ce soient des dossiers distincts, puis importez-le à nouveau."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Ce dossier ne peut pas être mis à la corbeille, car il chevauche {folder}, qui est également synchronisé."

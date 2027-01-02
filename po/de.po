@@ -3004,6 +3004,10 @@ msgstr "Die Änderungsüberwachung für {folder} wurde unterbrochen: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} und {other} sind derselbe lokale Ordner, oder einer enthält den anderen. Wählen Sie getrennte Ordner."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} und {other} sind derselbe lokale Ordner, oder einer enthält den anderen. Bearbeiten Sie die Datei so, dass es getrennte Ordner sind, und importieren Sie sie erneut."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Dieser Ordner kann nicht in den Papierkorb verschoben werden, weil er sich mit {folder} überschneidet, das ebenfalls synchronisiert wird."

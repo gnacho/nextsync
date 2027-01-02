@@ -574,6 +574,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "{count} archivo sincronizado"),
     ("{count} synchronized files", "{count} archivos sincronizados"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} y {other} son la misma carpeta local, o una contiene a la otra. Elige carpetas separadas."),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} y {other} son la misma carpeta local, o una contiene a la otra. Edita el archivo para que sean carpetas separadas y vuelve a importarlo."),
     ("{size} local", "{size} en local"),
     ("{used} used", "{used} usados"),
 ];

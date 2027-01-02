@@ -2872,6 +2872,10 @@ msgstr "{folder} の変更監視が中断されました: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} と {other} は同じローカルフォルダーか、一方がもう一方を含んでいます。別々のフォルダーを選択してください。"
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} と {other} は同じローカルフォルダーか、一方がもう一方を含んでいます。別々のフォルダーになるようにファイルを編集してから、もう一度インポートしてください。"
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "このフォルダーは、同じく同期中の {folder} と重なっているため、ゴミ箱に移動できません。"

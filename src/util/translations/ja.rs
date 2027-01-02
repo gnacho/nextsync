@@ -621,6 +621,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "同期済みファイル {count} 件"),
     ("{count} synchronized files", "同期済みファイル {count} 件"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} と {other} は同じローカルフォルダーか、一方がもう一方を含んでいます。別々のフォルダーを選択してください。"),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} と {other} は同じローカルフォルダーか、一方がもう一方を含んでいます。別々のフォルダーになるようにファイルを編集してから、もう一度インポートしてください。"),
     ("{size} local", "ローカル {size}"),
     ("{used} used", "{used} 使用"),
 ];

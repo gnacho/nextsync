@@ -2967,6 +2967,10 @@ msgstr ""
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} e {other} sono la stessa cartella locale, oppure una contiene l'altra. Scegli cartelle separate."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} e {other} sono la stessa cartella locale, oppure una contiene l'altra. Modifica il file in modo che siano cartelle separate, quindi importalo di nuovo."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Questa cartella non può essere spostata nel cestino perché si sovrappone a {folder}, che è anch'essa sincronizzata."

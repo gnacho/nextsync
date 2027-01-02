@@ -574,6 +574,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "{count} 个已同步文件"),
     ("{count} synchronized files", "{count} 个已同步文件"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} 和 {other} 是同一个本地文件夹，或者其中一个包含另一个。请选择互相独立的文件夹。"),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} 和 {other} 是同一个本地文件夹，或者其中一个包含另一个。请编辑该文件，使它们成为互相独立的文件夹，然后重新导入。"),
     ("{size} local", "本地 {size}"),
     ("{used} used", "已用 {used}"),
 ];

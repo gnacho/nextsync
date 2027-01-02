@@ -2720,6 +2720,10 @@ msgstr "Monitorowanie zmian zostało przerwane dla {folder}: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} i {other} to ten sam folder lokalny lub jeden zawiera drugi. Wybierz oddzielne foldery."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} i {other} to ten sam folder lokalny lub jeden zawiera drugi. Popraw plik tak, aby były to oddzielne foldery, i zaimportuj go ponownie."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Tego folderu nie można przenieść do kosza, ponieważ pokrywa się z {folder}, który też jest synchronizowany."

@@ -2720,6 +2720,10 @@ msgstr "Sledování změn ve složce {folder} bylo přerušeno: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} a {other} jsou stejná místní složka, nebo jedna obsahuje druhou. Vyberte oddělené složky."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} a {other} jsou stejná místní složka, nebo jedna obsahuje druhou. Upravte soubor tak, aby to byly oddělené složky, a importujte jej znovu."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Tuto složku nelze přesunout do koše, protože se překrývá se složkou {folder}, která se také synchronizuje."

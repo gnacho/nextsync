@@ -2883,6 +2883,10 @@ msgstr "Se interrumpió la supervisión de cambios en {folder}: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} y {other} son la misma carpeta local, o una contiene a la otra. Elige carpetas separadas."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} y {other} son la misma carpeta local, o una contiene a la otra. Edita el archivo para que sean carpetas separadas y vuelve a importarlo."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Esta carpeta no se puede mover a la papelera porque comparte archivos con {folder}, que también se sincroniza."

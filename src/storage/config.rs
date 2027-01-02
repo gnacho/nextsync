@@ -599,6 +599,13 @@ pub fn validate_config(value: Value) -> Result<Config, ConfigError> {
     })
 }
 
+const OVERLAP: &str =
+    "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.";
+/// The same, about a file being imported: there is no folder to choose there,
+/// and the copy an import keeps may have overlaps it was allowed to have.
+const OVERLAP_IN_FILE: &str =
+    "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.";
+
 /// Read an exported configuration, from this version or an older one.
 ///
 /// Unlike [`validate_config`], which fills in whatever is missing, this refuses
@@ -618,7 +625,7 @@ pub fn parse_export(content: &[u8]) -> Result<Config, ConfigError> {
     if !has_accounts {
         return Err(foreign());
     }
-    let config = validate_config(value)?;
+    let config = validate_config(value).map_err(in_file)?;
     let mut ids = HashSet::new();
     if !config
         .accounts
@@ -630,9 +637,16 @@ pub fn parse_export(content: &[u8]) -> Result<Config, ConfigError> {
         ));
     }
     match first_overlap(&config.accounts) {
-        Some(error) => Err(error),
+        Some(error) => Err(in_file(error)),
         None => Ok(config),
     }
+}
+
+fn in_file(mut error: ConfigError) -> ConfigError {
+    if error.message == OVERLAP {
+        error.message = OVERLAP_IN_FILE.to_string();
+    }
+    error
 }
 
 /// Default local sync root (`$HOME/NextCloud`), as in `util/paths.py`.
@@ -1008,7 +1022,7 @@ pub fn require_separate<'a>(
 
 fn overlap_error(local_root: &str, other: &str) -> ConfigError {
     ConfigError::with_values(
-        "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.",
+        OVERLAP,
         vec![
             ("{folder}", local_root.to_string()),
             ("{other}", other.to_string()),
@@ -2867,6 +2881,21 @@ mod tests {
     }
 
     #[test]
+    fn the_import_error_about_overlaps_is_translated() {
+        use crate::util::i18n::{reset_locale, set_locale, Locale};
+        let error = parse_export(&export(json!([exported_account(
+            "alice",
+            &["/data/nc", "/data/nc/work"]
+        )])))
+        .unwrap_err();
+        set_locale(Locale::Spanish);
+        let localized = error.localized();
+        reset_locale();
+        assert!(localized.contains("vuelve a importarlo"), "{localized}");
+        assert!(localized.contains("/data/nc/work"), "{localized}");
+    }
+
+    #[test]
     fn adding_a_folder_sets_aside_a_journal_without_identity() {
         let dir = tempdir().unwrap();
         let store = ConfigStore::with_path(dir.path().join("settings.json"));
@@ -3048,12 +3077,14 @@ mod tests {
         ] {
             let error = parse_export(&export(accounts)).unwrap_err().to_string();
             assert!(error.contains("/data/nc"), "{error}");
+            assert!(error.contains("Edit the file"), "{error}");
         }
         let mut same_pair = exported_account("alice", &["/data/nc"]);
         let folder = same_pair["folders"][0].clone();
         same_pair["folders"].as_array_mut().unwrap().push(folder);
         let error = parse_export(&export(json!([same_pair]))).unwrap_err();
         assert!(error.to_string().contains("/data/nc"));
+        assert!(error.to_string().contains("Edit the file"), "{error}");
     }
 
     #[test]
