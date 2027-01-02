@@ -188,6 +188,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Identifies the synchronized folder and its shortcuts in Files.", "Identificeert de gesynchroniseerde map en de snelkoppelingen ervan in Bestanden."),
     ("Import configuration", "Configuratie importeren"),
     ("Import configuration…", "Configuratie importeren…"),
+    ("Importing does not delete any file.", "Bij het importeren worden geen bestanden verwijderd."),
     ("Inside a synced folder", "In een gesynchroniseerde map"),
     ("Installed version", "Geïnstalleerde versie"),
     ("Interactive Debian upgrades now gracefully stop and restart a running application.", "Interactieve Debian-upgrades stoppen nu netjes en herstarten een draaiende applicatie."),
@@ -488,6 +489,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The update window now shows a short summary and an expandable full changelog.", "Het updatevenster toont nu een korte samenvatting en een uitklapbare volledige wijzigingsgeschiedenis."),
     ("The version information could not be obtained. Check your connection and try again later.", "De versie-informatie kon niet worden opgehaald. Controleer je verbinding en probeer het later opnieuw."),
     ("There are no remote folders.", "Er zijn geen externe mappen."),
+    ("These accounts will be removed: {accounts}", "Deze accounts worden verwijderd: {accounts}"),
     ("These deletions will be propagated to the server when it synchronizes.", "Deze verwijderingen worden naar de server doorgevoerd wanneer deze synchroniseert."),
     ("Third-party projects and licenses", "Projecten en licenties van derden"),
     ("This file is not a NextSync configuration.", "Dit bestand is geen NextSync-configuratie."),
@@ -601,6 +603,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "{count} gesynchroniseerd bestand"),
     ("{count} synchronized files", "{count} gesynchroniseerde bestanden"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} en {other} zijn dezelfde lokale map, of de ene bevat de andere. Kies afzonderlijke mappen."),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} en {other} zijn dezelfde lokale map, of de ene bevat de andere. Bewerk het bestand zodat het afzonderlijke mappen zijn en importeer het opnieuw."),
     ("{size} local", "{size} lokaal"),
     ("{used} used", "{used} gebruikt"),
 ];

@@ -3084,6 +3084,10 @@ msgstr "La surveillance des modifications a été interrompue pour {folder} : {r
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} et {other} sont le même dossier local, ou l'un contient l'autre. Choisissez des dossiers distincts."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} et {other} sont le même dossier local, ou l'un contient l'autre. Modifiez le fichier pour que ce soient des dossiers distincts, puis importez-le à nouveau."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Ce dossier ne peut pas être mis à la corbeille, car il chevauche {folder}, qui est également synchronisé."
@@ -3107,6 +3111,14 @@ msgstr "Remplacer la configuration actuelle ?"
 #: src/ui/settings.rs
 msgid "Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}."
 msgstr "Vos comptes, dossiers et préférences seront remplacés par ceux du fichier. La configuration actuelle sera enregistrée dans {file}."
+
+#: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Ces comptes seront supprimés : {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "L'importation ne supprime aucun fichier."
 
 #: src/ui/settings.rs
 msgid "Replace"

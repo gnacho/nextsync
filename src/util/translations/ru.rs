@@ -207,6 +207,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Identifies the synchronized folder and its shortcuts in Files.", "Выделяет синхронизируемую папку и её ярлыки в «Файлах»."),
     ("Import configuration", "Импортировать настройки"),
     ("Import configuration…", "Импорт настроек…"),
+    ("Importing does not delete any file.", "При импорте файлы не удаляются."),
     ("Initial development release with browser login, nextcloudcmd synchronization, inotify, timers, notify_push, exclusions, logs, and GNOME integration.", "Первый разрабатываемый выпуск: вход через браузер, синхронизация nextcloudcmd, inotify, таймеры, notify_push, исключения, журналы и интеграция с GNOME."),
     ("Inside a synced folder", "Внутри синхронизируемой папки"),
     ("Installed version", "Установленная версия"),
@@ -526,6 +527,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The update window now shows a short summary and an expandable full changelog.", "В окне обновления теперь отображаются краткое описание и раскрываемый полный список изменений."),
     ("The version information could not be obtained. Check your connection and try again later.", "Не удалось получить сведения о версии. Проверьте подключение и повторите попытку позже."),
     ("There are no remote folders.", "Удалённых папок нет."),
+    ("These accounts will be removed: {accounts}", "Эти учётные записи будут удалены: {accounts}"),
     ("These deletions will be propagated to the server when it synchronizes.", "Эти удаления будут переданы на сервер при синхронизации."),
     ("Thin-wrapper redesign: the bootstrap staging, safety baseline, run markers, and deletion guard are removed. nextcloudcmd now owns synchronization, conflict resolution, and safety.", "Переработка в тонкую обёртку: начальная подготовка, базовый уровень безопасности, маркеры запуска и защита от удаления удалены. Теперь синхронизацией, разрешением конфликтов и безопасностью занимается nextcloudcmd."),
     ("Third-party projects and licenses", "Сторонние проекты и лицензии"),
@@ -648,6 +650,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "{count} синхронизированный файл"),
     ("{count} synchronized files", "{count} синхронизированных файлов"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} и {other}: это одна и та же локальная папка, или одна содержит другую. Выберите отдельные папки."),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} и {other}: это одна и та же локальная папка, или одна содержит другую. Исправьте файл так, чтобы это были отдельные папки, и импортируйте его снова."),
     ("{size} local", "локально: {size}"),
     ("{used} used", "использовано {used}"),
 ];

@@ -188,6 +188,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Identifies the synchronized folder and its shortcuts in Files.", "用于在“文件”中标识同步文件夹及其快捷方式。"),
     ("Import configuration", "导入配置"),
     ("Import configuration…", "导入配置…"),
+    ("Importing does not delete any file.", "导入不会删除任何文件。"),
     ("Inside a synced folder", "位于已同步的文件夹内"),
     ("Installed version", "已安装版本"),
     ("Interactive Debian upgrades now gracefully stop and restart a running application.", "交互式 Debian 升级现在会安全地停止并重启正在运行的应用。"),
@@ -488,6 +489,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The update window now shows a short summary and an expandable full changelog.", "更新窗口现在会显示简短摘要和可展开的完整变更日志。"),
     ("The version information could not be obtained. Check your connection and try again later.", "无法获取版本信息。请检查网络连接，稍后重试。"),
     ("There are no remote folders.", "没有远程文件夹。"),
+    ("These accounts will be removed: {accounts}", "将移除以下账户：{accounts}"),
     ("These deletions will be propagated to the server when it synchronizes.", "这些删除操作将在同步时传播到服务器。"),
     ("Third-party projects and licenses", "第三方项目与许可证"),
     ("This file is not a NextSync configuration.", "此文件不是 NextSync 配置。"),
@@ -601,6 +603,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "{count} 个已同步文件"),
     ("{count} synchronized files", "{count} 个已同步文件"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} 和 {other} 是同一个本地文件夹，或者其中一个包含另一个。请选择互相独立的文件夹。"),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} 和 {other} 是同一个本地文件夹，或者其中一个包含另一个。请编辑该文件，使它们成为互相独立的文件夹，然后重新导入。"),
     ("{size} local", "本地 {size}"),
     ("{used} used", "已用 {used}"),
 ];

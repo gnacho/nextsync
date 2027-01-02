@@ -188,6 +188,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Identifies the synchronized folder and its shortcuts in Files.", "Identifierar den synkroniserade mappen och dess genvägar i Filer."),
     ("Import configuration", "Importera konfiguration"),
     ("Import configuration…", "Importera konfiguration…"),
+    ("Importing does not delete any file.", "Importen tar inte bort några filer."),
     ("Inside a synced folder", "Inuti en synkroniserad mapp"),
     ("Installed version", "Installerad version"),
     ("Interactive Debian upgrades now gracefully stop and restart a running application.", "Interaktiva Debian-uppgraderingar stoppar och startar nu om ett körande program på ett smidigt sätt."),
@@ -488,6 +489,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The update window now shows a short summary and an expandable full changelog.", "Uppdateringsfönstret visar nu en kort sammanfattning och en utökbar komplett ändringslogg."),
     ("The version information could not be obtained. Check your connection and try again later.", "Det gick inte att hämta versionsinformationen. Kontrollera anslutningen och försök igen senare."),
     ("There are no remote folders.", "Det finns inga fjärrmappar."),
+    ("These accounts will be removed: {accounts}", "Dessa konton tas bort: {accounts}"),
     ("These deletions will be propagated to the server when it synchronizes.", "Dessa raderingar sprids till servern när den synkroniseras."),
     ("Third-party projects and licenses", "Tredjepartsprojekt och licenser"),
     ("This file is not a NextSync configuration.", "Den här filen är inte en NextSync-konfiguration."),
@@ -601,6 +603,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "{count} synkroniserad fil"),
     ("{count} synchronized files", "{count} synkroniserade filer"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} och {other} är samma lokala mapp, eller så innehåller den ena den andra. Välj separata mappar."),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} och {other} är samma lokala mapp, eller så innehåller den ena den andra. Redigera filen så att de blir separata mappar och importera den sedan igen."),
     ("{size} local", "{size} lokalt"),
     ("{used} used", "{used} använda"),
 ];

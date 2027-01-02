@@ -188,6 +188,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Identifies the synchronized folder and its shortcuts in Files.", "Identifica la cartella sincronizzata e i suoi collegamenti in File."),
     ("Import configuration", "Importa configurazione"),
     ("Import configuration…", "Importa configurazione…"),
+    ("Importing does not delete any file.", "L'importazione non elimina alcun file."),
     ("Inside a synced folder", "Dentro una cartella sincronizzata"),
     ("Installed version", "Versione installata"),
     ("Interactive Debian upgrades now gracefully stop and restart a running application.", "Gli aggiornamenti Debian interattivi ora arrestano e riavvianocorrettamente un'applicazione in esecuzione."),
@@ -488,6 +489,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The update window now shows a short summary and an expandable full changelog.", "La finestra di aggiornamento ora mostra un breve riepilogo e un changelogcompleto espandibile."),
     ("The version information could not be obtained. Check your connection and try again later.", "Non è stato possibile ottenere le informazioni sulla versione. Controllala connessione e riprova più tardi."),
     ("There are no remote folders.", "Non ci sono cartelle remote."),
+    ("These accounts will be removed: {accounts}", "Questi account verranno rimossi: {accounts}"),
     ("These deletions will be propagated to the server when it synchronizes.", "Queste eliminazioni verranno propagate al server al momento dellasincronizzazione."),
     ("Third-party projects and licenses", "Progetti di terze parti e licenze"),
     ("This file is not a NextSync configuration.", "Questo file non è una configurazione di NextSync."),
@@ -601,6 +603,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("{count} synchronized file", "{count} file sincronizzato"),
     ("{count} synchronized files", "{count} file sincronizzati"),
     ("{folder} and {other} are the same local folder, or one contains the other. Choose separate folders.", "{folder} e {other} sono la stessa cartella locale, oppure una contiene l'altra. Scegli cartelle separate."),
+    ("{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again.", "{folder} e {other} sono la stessa cartella locale, oppure una contiene l'altra. Modifica il file in modo che siano cartelle separate, quindi importalo di nuovo."),
     ("{size} local", "{size} locale"),
     ("{used} used", "{used} utilizzati"),
 ];

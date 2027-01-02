@@ -2056,6 +2056,24 @@ mod tests {
         assert_eq!(requests, expected_user_paths("no%20body%2Fx"));
     }
 
+    /// Nextcloud refuses an OCS request without the header.
+    #[test]
+    fn the_user_id_lookup_is_an_ocs_request() {
+        let http = FakeHttp::new(200, USER_JSON);
+        let requests = http.requests.clone();
+        let api = NextcloudApi::with_http(Box::new(http));
+
+        api.user_segment(
+            "https://cloud.example.com/ocs-header",
+            "a@example.com",
+            "pw",
+        );
+
+        let requests = requests.borrow();
+        assert!(requests[0].url.ends_with(native_engine::user_id::ENDPOINT));
+        assert_eq!(header_value(&requests[0], "OCS-APIREQUEST"), Some("true"));
+    }
+
     #[test]
     fn opencloud_requests_never_ask_for_the_user_id() {
         let http = FakeHttp::new(207, SPACE_ROOT_PROPFIND);

@@ -2745,6 +2745,10 @@ msgstr "Ändringsövervakningen avbröts för {folder}: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} och {other} är samma lokala mapp, eller så innehåller den ena den andra. Välj separata mappar."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} och {other} är samma lokala mapp, eller så innehåller den ena den andra. Redigera filen så att de blir separata mappar och importera den sedan igen."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Den här mappen kan inte flyttas till papperskorgen eftersom den överlappar {folder}, som också synkroniseras."
@@ -2768,6 +2772,14 @@ msgstr "Ersätta den nuvarande konfigurationen?"
 #: src/ui/settings.rs
 msgid "Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}."
 msgstr "Dina konton, mappar och inställningar ersätts med dem i filen. Den nuvarande konfigurationen sparas som {file}."
+
+#: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Dessa konton tas bort: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "Importen tar inte bort några filer."
 
 #: src/ui/settings.rs
 msgid "Replace"
