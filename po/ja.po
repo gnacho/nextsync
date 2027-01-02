@@ -2900,6 +2900,18 @@ msgstr "設定を読み込めませんでした"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "同期は行われていません。ファイルは変更されていません。修正するか別の場所に移動してから、NextSync を開き直してください。"
 
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "件は同期されていません。このシステムでは使用できない名前です"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "これらの名前がある間、一部の削除は反映されません:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "一覧を取得できませんでした:"
+
 #: src/core/scheduler.rs
 msgid "Password keyring is locked. Unlock it to synchronize."
 msgstr "パスワードキーリングがロックされています。同期するにはロックを解除してください。"

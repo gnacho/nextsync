@@ -2748,6 +2748,18 @@ msgstr "Det gick inte att läsa in konfigurationen"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Ingenting synkroniseras. Filen har inte ändrats: rätta eller flytta den och öppna sedan NextSync igen."
 
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "inte synkroniserade, namnet kan inte användas på det här systemet"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Vissa borttagningar tillämpas inte så länge de här namnen finns:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "kunde inte listas:"
+
 #: src/core/scheduler.rs
 msgid "Password keyring is locked. Unlock it to synchronize."
 msgstr "Lösenordsnyckelringen är låst. Lås upp den för att synkronisera."

@@ -2995,6 +2995,18 @@ msgstr "Impossibile caricare la configurazione"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Non è in corso alcuna sincronizzazione. Il file non è stato modificato: correggilo o spostalo, poi riapri NextSync."
 
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "non sincronizzati, il nome non può essere usato su questo sistema"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Alcune eliminazioni non vengono applicate finché esistono questi nomi:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "impossibile elencare:"
+
 #: src/core/scheduler.rs
 msgid "Password keyring is locked. Unlock it to synchronize."
 msgstr "Il portachiavi delle password è bloccato. Sbloccalo per sincronizzare."

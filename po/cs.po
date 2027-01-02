@@ -2748,6 +2748,18 @@ msgstr "Konfiguraci se nepodařilo načíst"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nic se nesynchronizuje. Soubor nebyl změněn: opravte ho nebo přesuňte a znovu otevřete NextSync."
 
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, the name cannot be used on this system"
+msgstr "nesynchronizováno, název nelze v tomto systému použít"
+
+#: src/nextcloud/native_runner.rs
+msgid "Some deletions are not applied while these names exist:"
+msgstr "Některá smazání se neprovedou, dokud existují tyto názvy:"
+
+#: src/nextcloud/native_runner.rs
+msgid "could not be listed:"
+msgstr "nepodařilo se vypsat:"
+
 #: src/core/scheduler.rs
 msgid "Password keyring is locked. Unlock it to synchronize."
 msgstr "Klíčenka hesel je uzamčená. Pro synchronizaci ji odemkněte."
