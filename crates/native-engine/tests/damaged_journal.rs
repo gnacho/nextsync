@@ -943,6 +943,22 @@ fn an_empty_journal_is_told_by_the_run_that_finishes() {
     assert!(synced.sync().journal_rebuilt.is_some());
 }
 
+/// A dry run plans what the recovery will do: it keeps both versions, where a
+/// first sync would follow the setting and replace the older one.
+#[test]
+fn a_dry_run_plans_the_recovery_of_an_empty_journal() {
+    let synced = Synced::new();
+    empty(&synced);
+    std::fs::write(synced.local(1), "edited here").unwrap();
+    filetime::set_file_mtime(synced.local(1), filetime::FileTime::from_unix_time(1, 0)).unwrap();
+    synced.server.write(&path_on_server(1), "edited there");
+
+    let summary = synced.run_newest(|cfg| cfg.dry_run = true).unwrap();
+
+    assert_eq!(summary.exit, native_engine::ExitState::Conflict);
+    assert!(synced.sync().journal_rebuilt.is_some(), "still to be told");
+}
+
 #[test]
 fn an_empty_journal_of_an_interrupted_first_sync_is_not_told() {
     let server = Server::start();
