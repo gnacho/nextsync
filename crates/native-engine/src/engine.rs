@@ -2364,6 +2364,7 @@ impl SyncSummary {
         match kind {
             "download" => self.downloaded += 1,
             "upload" => self.uploaded += 1,
+            "delete" if matches!(action, Action::DeleteRemote { .. }) => self.deleted_remote += 1,
             "delete" => self.deleted_local += 1,
             "conflict" => self.conflicts += 1,
             _ => {}

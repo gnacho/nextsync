@@ -4,6 +4,7 @@
 
 mod support;
 
+use native_engine::db::StateDb;
 use native_engine::{
     CancelToken, Engine, EngineConfig, NullSink, Progress, ProgressSink, Provider, SyncSummary,
 };
@@ -691,6 +692,57 @@ fn a_deleted_folder_does_not_speak_for_its_neighbour() {
         server.read("docs-old/theirs.tmp").as_deref(),
         Some("synced")
     );
+}
+
+/// A dry run reports each side's deletions as the run that follows does, and
+/// changes nothing on the server, on disk or in the journal (#425).
+#[test]
+fn a_dry_run_counts_deletions_on_the_side_they_happen() {
+    for (here, there, expected) in [
+        (true, false, (0, 0, 4, 0)),
+        (false, true, (0, 3, 0, 0)),
+        (true, true, (0, 3, 4, 0)),
+    ] {
+        let (server, root) = synced_tree(&["docs/a", "docs/sub/b", "theirs/c", "theirs/d"]);
+        let root = root.path();
+        if here {
+            std::fs::remove_dir_all(root.join("docs")).unwrap();
+        }
+        if there {
+            server.remove("theirs");
+        }
+        let mut cfg = config(&server, root);
+        let journal = StateDb::open(&cfg.db_path()).unwrap();
+        let rows = journal.load_all().unwrap();
+        cfg.dry_run = true;
+        server.take_log();
+
+        let dry = run(cfg);
+
+        assert_eq!(counts(&dry), expected);
+        let log = server.take_log();
+        assert!(log.iter().all(|l| l.starts_with("PROPFIND")), "{log:?}");
+        assert_eq!(root.join("docs").exists(), !here);
+        assert!(root.join("theirs/c").exists() && root.join("theirs/d").exists());
+        assert_eq!(journal.load_all().unwrap(), rows);
+        assert_eq!(counts(&sync(&server, root)), expected);
+    }
+}
+
+/// What a folder deleted here holds says nothing about one next to it.
+#[test]
+fn a_folder_whose_name_starts_like_a_deleted_one_stays() {
+    let (server, root) = synced_tree(&["docs/a", "docs-old/a"]);
+    let root = root.path();
+    std::fs::remove_dir_all(root.join("docs")).unwrap();
+    server.take_log();
+
+    assert_eq!(sync(&server, root).errors, 0);
+
+    let mut log = server.take_log();
+    log.retain(|line| !line.starts_with("PROPFIND"));
+    assert_eq!(log, ["DELETE docs"]);
+    assert!(server.exists("docs-old/a") && root.join("docs-old/a").exists());
 }
 
 /// A file someone added to a folder deleted here survives: the folder is not
