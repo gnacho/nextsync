@@ -2836,12 +2836,14 @@ fn confirmed_sign_in(result: Result<bool, ApiError>) -> Result<(), String> {
 }
 
 /// Save on a thread of its own, as a sync run reads the keyring: the call may
-/// wait on a prompt or never return (issue #517).
+/// wait on a prompt or never return (issue #517). A save that succeeds after
+/// `limit` still changed the keyring, so `late` runs then.
 async fn save_password(
     save: SavePassword,
     account_id: String,
     password: String,
     limit: Duration,
+    late: impl FnOnce() + 'static,
 ) -> Result<(), String> {
     let (sender, saved) = async_channel::bounded(1);
     std::thread::spawn(move || {
@@ -2852,7 +2854,14 @@ async fn save_password(
     match glib::future_with_timeout(limit, saved.recv()).await {
         Ok(Ok(result)) => result.map_err(|why| failed(&why)),
         Ok(Err(_)) => Err(failed("the keyring call panicked")),
-        Err(_) => Err(failed(t("The keyring did not answer in time."))),
+        Err(_) => {
+            glib::spawn_future_local(async move {
+                if let Ok(Ok(())) = saved.recv().await {
+                    late();
+                }
+            });
+            Err(failed(t("The keyring did not answer in time.")))
+        }
     }
 }
 
@@ -2963,22 +2972,29 @@ fn sign_in_again_dialog(
             if closed.get() {
                 return;
             }
-            let saved = match answer.map(confirmed_sign_in) {
-                Ok(Ok(())) => save_password(save, account_id, pass_save, limit).await,
-                Ok(Err(message)) => Err(message),
-                Err(_) => Err(t("Could not verify the credentials.").to_string()),
-            };
-            match saved {
-                Ok(()) => {
+            let signed_in = {
+                let (closed, dialog) = (closed.clone(), dialog_w.clone());
+                move || {
                     // Issue #72: the renewed credentials lift the
                     // credential-rejection gate and reconcile right away.
                     invoke(&on_credentials_renewed);
                     let toast = libadwaita::Toast::new(t("Signed in."));
                     parent_w2.add_toast(toast);
                     if !closed.get() {
-                        dialog_w.force_close();
+                        dialog.force_close();
                     }
                 }
+            };
+            let saved = match answer.map(confirmed_sign_in) {
+                Ok(Ok(())) => {
+                    let late = signed_in.clone();
+                    save_password(save, account_id, pass_save, limit, late).await
+                }
+                Ok(Err(message)) => Err(message),
+                Err(_) => Err(t("Could not verify the credentials.").to_string()),
+            };
+            match saved {
+                Ok(()) => signed_in(),
                 Err(message) if closed.get() => eprintln!("Settings: {message}"),
                 Err(message) => {
                     status_w2.set_text(&message);
@@ -4448,6 +4464,24 @@ mod tests {
             assert_eq!(renewed.get(), 0);
             assert!(window.visible_dialog().is_some());
             drop(release);
+            window.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn a_save_that_ends_after_the_limit_still_signs_in() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (save, release, _saves) = held_save();
+            let (window, dialog, _status, renewed) = signing_in(save, Duration::from_millis(100));
+            sign_in(&dialog);
+            crate::ui::test_helpers::pump_until(|| dialog.is_response_enabled("signin"));
+            assert_eq!(renewed.get(), 0);
+            release.send(true).unwrap();
+            crate::ui::test_helpers::pump_until(|| renewed.get() == 1);
+            assert_eq!(renewed.get(), 1);
+            pump_for(200);
+            assert!(window.visible_dialog().is_none());
             window.destroy();
             reset_locale();
         });
