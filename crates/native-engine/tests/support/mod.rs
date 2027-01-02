@@ -87,6 +87,10 @@ struct State {
     /// How every PROPFIND is answered once a file has been uploaded.
     listings_after_upload: Option<u16>,
     uploaded: bool,
+    /// Listings leave out the ETag of this file.
+    without_etag: Option<String>,
+    /// The next upload is stored, but its answer never arrives.
+    loses_upload_answer: bool,
     /// How the next chunked upload to be assembled is refused.
     assembly_failure: Option<u16>,
     /// The `Destination` of every file moved, as it was sent.
@@ -348,6 +352,16 @@ impl Server {
         });
     }
 
+    /// List this file, if any, without its ETag from now on.
+    pub fn hide_listed_etag(&self, path: Option<&str>) {
+        self.state.lock().unwrap().without_etag = path.map(str::to_string);
+    }
+
+    /// Store the next upload and hang up without an answer.
+    pub fn lose_the_next_upload_answer(&self) {
+        self.state.lock().unwrap().loses_upload_answer = true;
+    }
+
     /// Refuse to assemble the next chunked upload, with `status`.
     pub fn fail_next_assembly(&self, status: u16) {
         self.state.lock().unwrap().assembly_failure = Some(status);
@@ -517,6 +531,14 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
         return;
     }
     let (status, body) = respond(&mut shared.lock().unwrap(), &method, &path, &headers, body);
+    let sent = method == "PUT" && !path.contains("dav/uploads/")
+        || method == "MOVE" && path.ends_with("/.file");
+    if sent && status < 300 {
+        let mut state = shared.lock().unwrap();
+        if std::mem::take(&mut state.loses_upload_answer) {
+            return;
+        }
+    }
     let (etag, pace, answer_delay) = {
         let state = shared.lock().unwrap();
         let etag = state.nodes.get(&path).map(|node| node.etag);
@@ -661,6 +683,11 @@ fn respond(
                 } else {
                     ""
                 };
+                let etag = if state.without_etag.as_ref() == Some(name) {
+                    String::new()
+                } else {
+                    format!("<d:getetag>\"e{}\"</d:getetag>", node.etag)
+                };
                 let modified = http_date(node.mtime);
                 let status = if node.processing {
                     "425 TOO EARLY"
@@ -669,9 +696,9 @@ fn respond(
                 };
                 xml.push_str(&format!(
                     "<d:response><d:href>{root}/{name}{slash}</d:href><d:propstat><d:prop>\
-                     <d:getetag>\"e{}\"</d:getetag><d:getlastmodified>{modified}</d:getlastmodified>\
+                     {etag}<d:getlastmodified>{modified}</d:getlastmodified>\
                      <oc:fileid>{}</oc:fileid>{kind}</d:prop><d:status>HTTP/1.1 {status}</d:status></d:propstat></d:response>",
-                    node.etag, node.id
+                    node.id
                 ));
             }
             xml.push_str("</d:multistatus>");

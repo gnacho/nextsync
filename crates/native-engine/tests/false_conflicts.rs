@@ -220,12 +220,46 @@ fn an_upload_still_in_processing_is_not_a_remote_change() {
     f.clean_sync();
     assert_eq!(f.requests("GET"), 1, "the contents are compared");
 
-    // The user keeps editing while the next one is processed.
+    // The user keeps editing while the next one is processed. Without its
+    // ETag nobody can tell whose file it is, so the edit waits.
     f.edit("a.txt", "third", EDITED + 60);
     f.clean_sync();
     f.edit("a.txt", "fourth", EDITED + 120);
+    assert_eq!(f.clean_sync().uploaded, 0);
+    assert_eq!(f.read("a.txt").as_deref(), Some("fourth"));
+    f.server.set_processing("a.txt", false);
     assert_eq!(f.clean_sync().uploaded, 1);
     assert_eq!(f.on_server("a.txt").as_deref(), Some("fourth"));
+}
+
+#[test]
+fn an_edit_is_uploaded_while_the_one_before_is_in_processing() {
+    let f = Folder::on_opencloud();
+    f.server.process_uploads();
+    f.edit("a.txt", "second", EDITED);
+    f.clean_sync();
+    f.edit("a.txt", "third", EDITED + 60);
+    assert_eq!(f.clean_sync().uploaded, 1);
+    assert_eq!(f.on_server("a.txt").as_deref(), Some("third"));
+}
+
+/// A listing without the ETag says nothing about an upload to be confirmed.
+#[test]
+fn an_upload_listed_without_an_etag_is_not_taken_back() {
+    let f = Folder::on_opencloud();
+    f.server.process_uploads();
+    f.edit("a.txt", "second", EDITED);
+    f.clean_sync();
+    f.server.hide_listed_etag(Some("a.txt"));
+    f.clean_sync();
+    f.server.hide_listed_etag(None);
+    f.server.set_processing("a.txt", false);
+    f.server.take_log();
+
+    let summary = f.clean_sync();
+
+    assert_eq!((summary.uploaded, summary.downloaded), (0, 0));
+    assert_eq!(f.requests("GET"), 0, "its ETag was not forgotten");
 }
 
 #[test]
@@ -346,6 +380,135 @@ fn a_refused_file_that_is_gone_here_can_be_sent_again() {
     f.clean_sync();
     f.edit("new.txt", "mine", EDITED);
     assert_eq!(f.clean_sync().uploaded, 1);
+}
+
+/// An upload whose ETag never came, in every way it can go missing.
+fn without_an_etag() -> Vec<(String, Folder)> {
+    let mut cases = Vec::new();
+    for opencloud in [false, true] {
+        for chunked in [false, true] {
+            for lost in [false, true] {
+                if opencloud && chunked {
+                    continue; // TUS, in tests/opencloud_tus.rs.
+                }
+                let mut f = if opencloud {
+                    Folder::on_opencloud()
+                } else {
+                    Folder::new()
+                };
+                f.chunk_threshold = chunked.then_some(1);
+                if lost {
+                    f.server.lose_the_next_upload_answer();
+                } else {
+                    f.server.hide_upload_etags();
+                }
+                let case = format!("opencloud: {opencloud}, chunked: {chunked}, lost: {lost}");
+                cases.push((case, f));
+            }
+        }
+    }
+    cases
+}
+
+/// Somebody else saves a file of the same size and second before the listing.
+/// Nothing but its contents tells it from the one that was sent.
+#[test]
+fn an_upload_without_an_etag_does_not_claim_the_file_of_someone_else() {
+    for policy in [ConflictPolicy::KeepBoth, ConflictPolicy::KeepNewest] {
+        for name in ["a.txt", "new.txt"] {
+            for edited_again in [false, true] {
+                for (case, mut f) in without_an_etag() {
+                    let case = format!("{case}, {policy:?}, {name}, edited again: {edited_again}");
+                    f.policy = policy;
+                    f.edit(name, "mine!!", EDITED);
+                    let replace = |p: Progress| {
+                        if p.action == "upload" && f.on_server(name).as_deref() == Some("mine!!") {
+                            f.server.write(name, "theirs");
+                            f.server.set_date(name, EDITED);
+                        }
+                    };
+                    let _ = f.run(&Watch(&replace));
+                    if f.on_server(name).as_deref() != Some("theirs") {
+                        f.server.write(name, "theirs");
+                        f.server.set_date(name, EDITED);
+                    }
+                    let mine = if edited_again { "again!" } else { "mine!!" };
+                    if edited_again && policy == ConflictPolicy::KeepBoth {
+                        f.edit(name, mine, EDITED + 60);
+                    } else if edited_again {
+                        continue; // The date decides, as the user asked for.
+                    }
+                    f.sync();
+                    f.sync();
+                    let copies = f.copies();
+                    assert_eq!(copies.len(), 1, "{case}");
+                    let copy = std::fs::read_to_string(&copies[0]).unwrap();
+                    assert_eq!(copy, mine, "{case}");
+                    assert_eq!(f.read(name).as_deref(), Some("theirs"), "{case}");
+                    assert_eq!(f.on_server(name).as_deref(), Some("theirs"), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// The server took the file and nobody read its answer: a lost connection, or
+/// a run that was cancelled right then. The next run knows it by its contents.
+#[test]
+fn an_upload_without_an_etag_is_recognized_by_its_contents() {
+    for name in ["a.txt", "new.txt"] {
+        for edited_again in [false, true] {
+            for (case, f) in without_an_etag() {
+                let case = format!("{case}, {name}, edited again: {edited_again}");
+                f.edit(name, "second", EDITED);
+                let _ = f.run(&NullSink);
+                assert_eq!(f.on_server(name).as_deref(), Some("second"), "{case}");
+                f.server.take_log();
+                if edited_again {
+                    f.edit(name, "third, longer", EDITED + 60);
+                }
+                let summary = f.clean_sync();
+                assert_eq!(summary.uploaded, u32::from(edited_again), "{case}");
+                assert_eq!(summary.downloaded, 0, "{case}");
+                assert_eq!(f.requests("GET"), 1, "{case}");
+                assert_eq!(f.on_server(name), f.read(name), "{case}");
+                // It is settled, and nothing is compared twice.
+                f.clean_sync();
+                f.server.take_log();
+                f.clean_sync();
+                assert_eq!(f.requests("GET"), 0, "{case}");
+            }
+        }
+    }
+}
+
+/// An upload is noted before it is sent, and a cancelled run does not read the
+/// answer. Without an entry, the note is all the next run has.
+#[test]
+fn an_upload_cancelled_before_its_answer_is_recognized() {
+    for edited_again in [false, true] {
+        let f = Folder::new();
+        f.edit("new.txt", "second", EDITED);
+        f.server.lose_the_next_upload_answer();
+        let cancel = CancelToken::new();
+        let stop = cancel.clone();
+        f.server.on("PUT", "new.txt", move || stop.cancel());
+        let _ = Engine::new(f.config()).run(&NullSink, &cancel);
+        assert_eq!(f.on_server("new.txt").as_deref(), Some("second"));
+        let db = rusqlite::Connection::open(f.config().db_path()).unwrap();
+        let count = |table: &str| -> i64 {
+            let query = format!("SELECT COUNT(*) FROM {table} WHERE path = 'new.txt'");
+            db.query_row(&query, [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((count("entries"), count("uploads")), (0, 0));
+        if edited_again {
+            f.edit("new.txt", "third, longer", EDITED + 60);
+        }
+        let summary = f.clean_sync();
+        assert_eq!(summary.uploaded, u32::from(edited_again));
+        assert_eq!(f.on_server("new.txt"), f.read("new.txt"));
+        assert!(f.copies().is_empty());
+    }
 }
 
 /// Without the ETag of the answer, a file of the same size is not ours if its
@@ -580,6 +743,43 @@ fn an_upload_is_recorded_when_the_last_listing_fails() {
     }
 }
 
+/// The process died with the file on its way: the journal has the note that
+/// goes before each upload, and nothing else of it.
+#[test]
+fn an_edit_after_the_process_died_is_uploaded() {
+    for name in ["a.txt", "new.txt"] {
+        for theirs in [false, true] {
+            let f = Folder::new();
+            f.edit(name, "second", EDITED);
+            let journal = Journal {
+                db: f.config().db_path(),
+                kept: tempfile::tempdir().unwrap(),
+            };
+            let files = journal.files();
+            f.server.on("PUT", name, move || {
+                for (live, kept) in files {
+                    std::fs::copy(live, kept).unwrap();
+                }
+            });
+            f.sync();
+            journal.put_back();
+            f.edit(name, "third, longer", EDITED + 60);
+            if theirs {
+                f.server.write(name, "theirs");
+                f.server.set_date(name, EDITED);
+                assert_eq!(f.sync().conflicts, 1, "{name}");
+                assert_eq!(f.read(name).as_deref(), Some("theirs"), "{name}");
+                let copy = std::fs::read_to_string(&f.copies()[0]).unwrap();
+                assert_eq!(copy, "third, longer", "{name}");
+                continue;
+            }
+            assert_eq!(f.clean_sync().uploaded, 1, "{name}");
+            assert_eq!(f.on_server(name), f.read(name), "{name}");
+        }
+    }
+}
+
+/// The same with a journal that has no note, as versions before it left them.
 #[test]
 fn an_upload_is_recognized_after_the_process_died() {
     for (chunked, known, edited_again) in [

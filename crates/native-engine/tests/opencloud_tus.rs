@@ -50,6 +50,9 @@ struct State {
     post_status: Option<u16>,
     /// Answer every TUS PATCH with this status (failure injection).
     patch_status: Option<u16>,
+    /// Store the next finished upload and hang up without an answer.
+    lose_answer: bool,
+    hang_up: bool,
 }
 
 impl Default for State {
@@ -67,6 +70,8 @@ impl Default for State {
             truncate_on_post: None,
             post_status: None,
             patch_status: None,
+            lose_answer: false,
+            hang_up: false,
         }
     }
 }
@@ -352,6 +357,9 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
         &headers,
         body,
     );
+    if std::mem::take(&mut shared.lock().unwrap().hang_up) {
+        return;
+    }
     let mut out = format!(
         "HTTP/1.1 {} Test\r\nContent-Length: {}\r\nConnection: close\r\n",
         response.status,
@@ -480,6 +488,7 @@ fn respond(
                         },
                     );
                     state.touch(&upload.path);
+                    state.hang_up = std::mem::take(&mut state.lose_answer);
                 }
                 Response::empty(204)
                     .with_header("Tus-Resumable", "1.0.0")
@@ -657,6 +666,7 @@ fn direct_upload(
         &CancelToken::new(),
         &NullSink,
         rel,
+        &|_| Ok(()),
     )
 }
 
@@ -895,4 +905,52 @@ fn an_unauthorized_tus_patch_is_a_rejection() {
         matches!(result, Err(native_engine::Error::Auth(_))),
         "{result:?}"
     );
+}
+
+/// The server stored the file, and neither an ETag nor, with a cut, any answer
+/// came back. Only the contents tell it from a file of someone else (#382).
+#[test]
+fn a_tus_upload_without_an_etag_is_known_by_its_contents() {
+    for lost in [false, true] {
+        for edited_again in [false, true] {
+            for theirs in [false, true] {
+                let case = format!("lost: {lost}, edited: {edited_again}, theirs: {theirs}");
+                let root = tempfile::tempdir().unwrap();
+                let server = OpenCloudServer::start();
+                let file = root.path().join("a.txt");
+                std::fs::write(&file, "mine!!").unwrap();
+                set_mtime(&file, MODIFIED_EPOCH);
+                server.state.lock().unwrap().lose_answer = lost;
+                let _ =
+                    Engine::new(config(&server, root.path())).run(&NullSink, &CancelToken::new());
+                assert_eq!(server.read("a.txt").as_deref(), Some("mine!!"), "{case}");
+                if theirs {
+                    server.seed("a.txt", "theirs", MODIFIED_EPOCH);
+                }
+                let mine = if edited_again {
+                    "again, longer"
+                } else {
+                    "mine!!"
+                };
+                if edited_again {
+                    std::fs::write(&file, mine).unwrap();
+                    set_mtime(&file, MODIFIED_EPOCH + 60);
+                }
+                sync(&server, root.path());
+                sync(&server, root.path());
+                let copies: Vec<_> = std::fs::read_dir(root.path())
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .filter(|path| path.to_string_lossy().contains("conflicted"))
+                    .collect();
+                let winner = if theirs { "theirs" } else { mine };
+                assert_eq!(server.read("a.txt").as_deref(), Some(winner), "{case}");
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), winner, "{case}");
+                assert_eq!(copies.len(), usize::from(theirs), "{case}");
+                for copy in copies {
+                    assert_eq!(std::fs::read_to_string(copy).unwrap(), mine, "{case}");
+                }
+            }
+        }
+    }
 }

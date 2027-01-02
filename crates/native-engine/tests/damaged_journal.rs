@@ -421,6 +421,23 @@ fn an_upload_to_confirm_survives_a_rebuild() {
     assert!(synced.holds("only here") && synced.holds("edited here"));
 }
 
+/// Neither is what was sent without reading the answer (#382).
+#[test]
+fn an_upload_without_an_answer_survives_a_rebuild() {
+    let synced = Synced::new();
+    std::fs::write(synced.local(1), "edited here").unwrap();
+    synced.server.lose_the_next_upload_answer();
+    synced.sync();
+    repeat(&synced.journal(), 0..1);
+    std::fs::write(synced.local(1), "edited here again").unwrap();
+
+    let summary = synced.sync();
+
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!((summary.uploaded, summary.conflicts), (1, 0));
+    assert!(synced.holds("edited here again"));
+}
+
 /// The user is told by the first run that ends, even if it has to go on.
 #[test]
 fn an_unfinished_recovery_is_told_once() {

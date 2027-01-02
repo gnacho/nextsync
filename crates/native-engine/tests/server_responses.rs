@@ -330,6 +330,7 @@ fn an_upload_offset_past_the_end_of_the_file_is_not_a_finished_upload() {
         &Default::default(),
         &NullSink,
         "a.txt",
+        &|_| Ok(()),
     );
     let error = result.unwrap_err().to_string();
     assert!(error.contains("past the 3 bytes"), "{error}");
