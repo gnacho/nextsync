@@ -1139,7 +1139,6 @@ fn set_aside_journal(local_root: &str) {
     }
 }
 
-/// Write a file atomically (tmp file + rename), readable only by the user.
 /// A failure on the settings file, translatable.
 fn file_error(message: &str, path: &Path, error: impl fmt::Display) -> ConfigError {
     ConfigError::with_values(
@@ -1151,6 +1150,7 @@ fn file_error(message: &str, path: &Path, error: impl fmt::Display) -> ConfigErr
     )
 }
 
+/// Write a file atomically (tmp file + rename), readable only by the user.
 fn write_private(path: &Path, content: &[u8]) -> Result<(), ConfigError> {
     let parent = path
         .parent()
@@ -2321,6 +2321,25 @@ mod tests {
     }
 
     // ---- file IO --------------------------------------------------------------
+
+    /// The new settings take the old file's place: writing over it would
+    /// leave half a file if interrupted.
+    #[test]
+    fn a_save_replaces_the_file_instead_of_writing_over_it() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let store = ConfigStore::with_path(path.clone());
+        let mut config = Config::default();
+        store.save(&config).unwrap();
+        let old = dir.path().join("old.json");
+        fs::hard_link(&path, &old).unwrap();
+        let before = fs::read(&old).unwrap();
+        config.general.show_notifications = !config.general.show_notifications;
+        store.save(&config).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), before);
+        assert_ne!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
 
     #[test]
     fn save_load_roundtrip_with_0600_permissions() {

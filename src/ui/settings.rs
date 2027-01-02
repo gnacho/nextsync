@@ -4413,6 +4413,25 @@ mod tests {
     }
 
     #[test]
+    fn exclusion_patterns_are_shown_literally() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            let dir = tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let names = crate::ui::test_helpers::hostile_names();
+            let mut account = sample_account();
+            account.sync.exclude_patterns = names.clone();
+            let config = Config {
+                accounts: vec![account.clone()],
+                ..Config::default()
+            };
+            store.save(&config).unwrap();
+            let dialog = ExclusionsDialog::new(store, account.id, SettingsCallbacks::default());
+            crate::ui::test_helpers::assert_shown(dialog.listbox.upcast_ref(), &names);
+        });
+    }
+
+    #[test]
     fn a_failed_export_has_a_message() {
         set_locale(Locale::Spanish);
         let dir = tempdir().unwrap();
