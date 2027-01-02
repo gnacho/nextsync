@@ -1083,13 +1083,22 @@ mod tests {
         assert_eq!(result.outcome, SyncOutcome::Success);
         assert_eq!(result.server_failure, None);
 
-        server.fail("PROPFIND", "Docs", 503, 1);
-        let result = run_folder(&account, &folder);
-        assert_eq!(result.outcome, SyncOutcome::NetworkError);
-        assert_eq!(result.server_failure.map(|f| f.status), Some(503));
-
         server.fail("PROPFIND", "Docs", 500, usize::MAX);
         assert_failure(false);
+    }
+
+    /// Issue #478: a server under maintenance keeps its code too.
+    #[test]
+    fn an_unavailable_server_reaches_the_result_with_its_code() {
+        let server = super::webdav::Server::start();
+        server.mkdir("Docs");
+        server.fail("PROPFIND", "Docs", 503, usize::MAX);
+        let root = tempfile::tempdir().unwrap();
+        let mut account = account(crate::nextcloud::provider::Provider::Nextcloud, &server.url);
+        account.custom_proxy = None;
+        let result = run_folder(&account, &folder(root.path().to_str().unwrap()));
+        assert_eq!(result.outcome, SyncOutcome::NetworkError);
+        assert_eq!(result.server_failure.map(|f| f.status), Some(503));
     }
 
     /// Issue #467: the run that rebuilt the journal says so in the activity log.

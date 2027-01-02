@@ -2437,40 +2437,43 @@ mod tests {
         let mut config = Config::default();
         config.network.allowed_ssids = Some("HomeNet".to_string());
         config.general.quiet_hours = Some(("22:00".to_string(), "07:00".to_string()));
-        let mut manager = running_manager();
-        manager.start(&config);
-
-        manager.ensure_runtime(sample_account(true));
-
-        let targets = manager.runtimes["acc-1"].targets.borrow();
-        assert!(targets.skip_metered);
-        assert_eq!(targets.allowed_ssids, ["HomeNet"]);
-        assert_eq!(targets.quiet_hours, config.general.quiet_hours);
-    }
-
-    #[test]
-    fn an_account_added_later_shows_its_server_notifications() {
-        let context = glib::MainContext::new();
-        context
+        // Its watcher must not end up in the context the GTK tests run.
+        glib::MainContext::new()
             .with_thread_default(|| {
-                let dir = tempfile::tempdir().unwrap();
                 let mut manager = running_manager();
-                manager.connect_logger(ActivitySink {
-                    logger: offline_logger(),
-                    notifier: Some(Rc::new(CountingNotifier::default())),
-                    notifications_enabled: Rc::new(Cell::new(true)),
-                });
-                manager.connect_server_notifications(ConfigStore::with_path(
-                    dir.path().join("settings.json"),
-                ));
+                manager.start(&config);
 
-                manager.ensure_runtime(sample_account(false));
+                manager.ensure_runtime(sample_account(true));
 
-                let runtime = manager.runtimes.get_mut("acc-1").unwrap();
-                assert!(runtime.server_notifications.is_some());
-                runtime.stop_server_notifications();
+                let targets = manager.runtimes["acc-1"].targets.borrow();
+                assert!(targets.skip_metered);
+                assert_eq!(targets.allowed_ssids, ["HomeNet"]);
+                assert_eq!(targets.quiet_hours, config.general.quiet_hours);
             })
             .unwrap();
+    }
+
+    /// On the GTK thread, because the poller uses a timer of its context.
+    #[test]
+    fn an_account_added_later_shows_its_server_notifications() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut manager = running_manager();
+            manager.connect_logger(ActivitySink {
+                logger: offline_logger(),
+                notifier: Some(Rc::new(CountingNotifier::default())),
+                notifications_enabled: Rc::new(Cell::new(true)),
+            });
+            manager.connect_server_notifications(ConfigStore::with_path(
+                dir.path().join("settings.json"),
+            ));
+
+            manager.ensure_runtime(sample_account(false));
+
+            let runtime = manager.runtimes.get_mut("acc-1").unwrap();
+            assert!(runtime.server_notifications.is_some());
+            runtime.stop_server_notifications();
+        });
     }
 
     /// The proxy and the certificate switch apply after a restart. Until then
