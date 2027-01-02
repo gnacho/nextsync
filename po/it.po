@@ -3046,3 +3046,7 @@ msgstr "Il server non è riuscito a salvare le modifiche (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server reported an internal error (HTTP {status})"
 msgstr "Il server ha segnalato un errore interno (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "Il server non è disponibile al momento (HTTP {status})"

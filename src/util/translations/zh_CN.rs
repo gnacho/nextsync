@@ -471,6 +471,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "无法暂存此文件夹先前的同步历史。请稍后重试。"),
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "远程文件夹大约占用 {size}。其中的文件将被下载到 {target}。"),
     ("The server could not save the changes (HTTP {status})", "服务器无法保存更改（HTTP {status}）"),
+    ("The server is not available right now (HTTP {status})", "服务器当前不可用 (HTTP {status})"),
     ("The server rejected the account credentials.", "服务器拒绝了账户凭据。"),
     ("The server reported an internal error (HTTP {status})", "服务器报告了内部错误（HTTP {status}）"),
     ("The system did not apply this change", "系统未应用此更改"),

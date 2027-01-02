@@ -2799,3 +2799,7 @@ msgstr "De server kon de wijzigingen niet opslaan (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server reported an internal error (HTTP {status})"
 msgstr "De server meldde een interne fout (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "De server is momenteel niet beschikbaar (HTTP {status})"

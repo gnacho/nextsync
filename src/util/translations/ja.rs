@@ -507,6 +507,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "このフォルダーの以前の同期履歴を退避できませんでした。しばらくしてからもう一度お試しください。"),
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "リモートフォルダーには約 {size} のデータがあります。ファイルは {target} にダウンロードされます。"),
     ("The server could not save the changes (HTTP {status})", "サーバーが変更を保存できませんでした (HTTP {status})"),
+    ("The server is not available right now (HTTP {status})", "サーバーは現在利用できません (HTTP {status})"),
     ("The server rejected the account credentials.", "サーバーがアカウントの認証情報を拒否しました。"),
     ("The server reported an internal error (HTTP {status})", "サーバーが内部エラーを報告しました (HTTP {status})"),
     ("The setup wizard lets you finish the login without choosing any folder, and folders can be added or removed later from Settings.", "セットアップウィザードではフォルダーを選択せずにログインを完了でき、フォルダーは後で設定から追加または削除できます。"),

@@ -2799,3 +2799,7 @@ msgstr "Server nemohl uložit změny (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server reported an internal error (HTTP {status})"
 msgstr "Server ohlásil vnitřní chybu (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "Server teď není k dispozici (HTTP {status})"

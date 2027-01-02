@@ -507,6 +507,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "Не удалось отложить прежнюю историю синхронизации этой папки. Повторите попытку позже."),
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "Удалённая папка занимает около {size}. Её файлы будут скачаны в {target}."),
     ("The server could not save the changes (HTTP {status})", "Серверу не удалось сохранить изменения (HTTP {status})"),
+    ("The server is not available right now (HTTP {status})", "Сервер сейчас недоступен (HTTP {status})"),
     ("The server rejected the account credentials.", "Сервер отклонил учётные данные учётной записи."),
     ("The server reported an internal error (HTTP {status})", "Сервер сообщил о внутренней ошибке (HTTP {status})"),
     ("The setup wizard lets you finish the login without choosing any folder, and folders can be added or removed later from Settings.", "Мастер настройки позволяет завершить вход, не выбирая папку, а папки можно добавить или удалить позже в настройках."),

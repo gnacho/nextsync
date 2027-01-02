@@ -2881,3 +2881,7 @@ msgstr "服务器无法保存更改（HTTP {status}）"
 #: src/core/scheduler.rs
 msgid "The server reported an internal error (HTTP {status})"
 msgstr "服务器报告了内部错误（HTTP {status}）"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "服务器当前不可用 (HTTP {status})"

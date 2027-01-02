@@ -471,6 +471,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "Det gick inte att lägga åt sidan den tidigare synkroniseringshistoriken för den här mappen. Försök igen om en stund."),
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "Fjärrmappen är cirka {size} stor. Dess filer laddas ner till {target}."),
     ("The server could not save the changes (HTTP {status})", "Servern kunde inte spara ändringarna (HTTP {status})"),
+    ("The server is not available right now (HTTP {status})", "Servern är inte tillgänglig just nu (HTTP {status})"),
     ("The server rejected the account credentials.", "Servern avvisade kontots inloggningsuppgifter."),
     ("The server reported an internal error (HTTP {status})", "Servern rapporterade ett internt fel (HTTP {status})"),
     ("The system did not apply this change", "Systemet verkställde inte ändringen"),

@@ -507,6 +507,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "L'historique de synchronisation précédent de ce dossier n'a pas pu être mis de côté. Réessayez dans un instant."),
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "Le dossier distant occupe environ {size}. Ses fichiers seront téléchargés dans {target}."),
     ("The server could not save the changes (HTTP {status})", "Le serveur n'a pas pu enregistrer les modifications (HTTP {status})"),
+    ("The server is not available right now (HTTP {status})", "Le serveur n'est pas disponible pour le moment (HTTP {status})"),
     ("The server rejected the account credentials.", "Le serveur a refusé les identifiants du compte."),
     ("The server reported an internal error (HTTP {status})", "Le serveur a signalé une erreur interne (HTTP {status})"),
     ("The setup wizard lets you finish the login without choosing any folder, and folders can be added or removed later from Settings.", "L'assistant de configuration permet de terminer la connexion sans choisir de dossier, et les dossiers peuvent être ajoutés ou supprimés ultérieurement dans les Paramètres."),

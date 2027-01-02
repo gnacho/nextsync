@@ -161,6 +161,16 @@ pub fn server_failure_message(failure: ServerFailure) -> String {
     text.replace("{status}", &failure.status.to_string())
 }
 
+/// Why the server cannot be used now. One that answers with an error is there:
+/// it may be under maintenance, and the connection is not to blame (#478).
+pub fn unavailable_message(cause: Option<ServerFailure>) -> String {
+    match cause {
+        Some(failure) => t("The server is not available right now (HTTP {status})")
+            .replace("{status}", &failure.status.to_string()),
+        None => t("Synchronization blocked: the server is unreachable").to_string(),
+    }
+}
+
 /// A one-time deletion approval handed to the runner for the next run
 /// (issue #418). The runner translates it into the engine guard's exemption.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -350,6 +360,8 @@ struct SchedulerInner {
     /// syncing); a recovery probe periodically re-checks the server and
     /// clears the gate on the first success.
     server_unreachable: bool,
+    /// What it answered, if it answered at all.
+    unavailable_cause: Option<ServerFailure>,
     /// The last run was refused because the local folder is configured twice.
     configured_twice: bool,
     /// Shared flag: true while a run is in flight, false the moment it
@@ -415,6 +427,7 @@ impl Scheduler {
             quiet_source: None,
             auth_required: false,
             server_unreachable: false,
+            unavailable_cause: None,
             configured_twice: false,
             run_active: None,
             consecutive_failing_syncs: 0,
@@ -820,7 +833,7 @@ impl SchedulerInner {
             self.queue.add(trigger);
             self.state.set(
                 AppState::Offline,
-                t("Synchronization blocked: the server is unreachable"),
+                unavailable_message(self.unavailable_cause),
             );
             // The probe is one-shot: it is gone if it fired while something
             // else held the run.
@@ -1333,10 +1346,11 @@ impl SchedulerInner {
                 // account/folder, never to other accounts.
                 self.keyring_locked = false;
                 self.server_unreachable = true;
+                self.unavailable_cause = result.server_failure;
                 self.consecutive_failing_syncs += 1;
                 self.state.set(
                     AppState::Offline,
-                    t("Synchronization blocked: the server is unreachable"),
+                    unavailable_message(self.unavailable_cause),
                 );
                 (false, false)
             }
@@ -3213,6 +3227,45 @@ mod tests {
         run_idle(&source); // cooldown
         assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
         assert_eq!(source.borrow().pending(), 0);
+    }
+
+    /// Issue #478: a server under maintenance is not a broken connection, and
+    /// one that answers a run with an error can be reached again.
+    #[test]
+    fn a_server_that_answers_with_an_error_is_not_called_unreachable() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+        let end = |server_failure| {
+            let callback = runner.0.borrow_mut().pending.take().unwrap();
+            callback(SyncResult {
+                outcome: SyncOutcome::NetworkError,
+                server_failure,
+                ..SyncResult::default()
+            });
+        };
+        let assert_offline = |message| {
+            let snapshot = scheduler.state().snapshot();
+            assert_eq!(snapshot.state, AppState::Offline);
+            assert_eq!(snapshot.message, message);
+        };
+        end(Some(ServerFailure {
+            status: 503,
+            saving: false,
+        }));
+        assert_offline("The server is not available right now (HTTP 503)");
+        scheduler.request(Trigger::RemoteInterval);
+        assert_offline("The server is not available right now (HTTP 503)");
+
+        run_idle(&source); // probe
+        end(None);
+        assert_offline("Synchronization blocked: the server is unreachable");
+
+        run_idle(&source); // probe
+        finish_with_server_failure(&runner, 500, true);
+        assert!(!scheduler.server_unreachable());
+        scheduler.request(Trigger::LocalInotify);
+        assert_ne!(scheduler.state().snapshot().state, AppState::Offline);
     }
 
     #[test]

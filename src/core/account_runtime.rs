@@ -982,6 +982,9 @@ pub fn activity_line(
         match result.server_failure {
             Some(failure) if result.outcome == crate::core::scheduler::SyncOutcome::Failed =>
                 crate::core::scheduler::server_failure_message(failure),
+            cause @ Some(_)
+                if result.outcome == crate::core::scheduler::SyncOutcome::NetworkError =>
+                crate::core::scheduler::unavailable_message(cause),
             _ => outcome_log_line(&result.outcome).to_string(),
         }
     );
@@ -1203,7 +1206,9 @@ impl AccountRuntime {
                     result,
                 ));
                 let enabled = activity.notifications_enabled.get();
+                // An unavailable server is not notified, so it does not count.
                 let repeated = enabled
+                    && result.outcome == SyncOutcome::Failed
                     && result.server_failure.is_some()
                     && server_failure_notified.replace(true);
                 if let Some(notifier) = activity.notifier.as_ref().filter(|_| !repeated) {
@@ -3576,6 +3581,48 @@ mod tests {
         end(SyncResult::default());
         end(failure());
         assert_eq!(notifier.0.get(), 2);
+        crate::util::i18n::reset_locale();
+    }
+
+    /// An unavailable server (502 to 504) is logged with its code but not
+    /// notified, so the error that follows still is.
+    #[test]
+    fn a_server_error_after_an_unavailable_server_notifies() {
+        use crate::core::scheduler::{ServerFailure, SyncOutcome, SyncResult};
+        let (mut manager, source, engines) = syncing_manager(&[("acc", &["a"])]);
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let logger = offline_logger();
+        let notifier = Rc::new(CountingNotifier::default());
+        manager.connect_logger(ActivitySink {
+            logger: logger.clone(),
+            notifier: Some(notifier.clone()),
+            notifications_enabled: Rc::new(Cell::new(true)),
+        });
+        let unavailable = "The server is not available right now (HTTP 503)";
+        let refused = "The server could not save the changes (HTTP 500)";
+        for (outcome, status, notified, text) in [
+            (SyncOutcome::NetworkError, 503, 0, unavailable),
+            (SyncOutcome::Failed, 500, 1, refused),
+            (SyncOutcome::Failed, 500, 1, refused),
+        ] {
+            let server_failure = Some(ServerFailure {
+                status,
+                saving: true,
+            });
+            engines.end_with(
+                "a",
+                SyncResult {
+                    outcome,
+                    server_failure,
+                    ..SyncResult::default()
+                },
+            );
+            assert_eq!(notifier.0.get(), notified);
+            let line = logger.recent_lines(1).remove(0);
+            assert!(line.ends_with(text), "{line}");
+            manager.runtimes["acc"].folders["a"].sync_now();
+            run_pending(&source);
+        }
         crate::util::i18n::reset_locale();
     }
 

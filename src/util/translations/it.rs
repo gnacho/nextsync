@@ -471,6 +471,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "Non è stato possibile mettere da parte la precedente cronologia disincronizzazione di questa cartella. Riprova tra un momento."),
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "La cartella remota occupa circa {size}. I suoi file verranno scaricati in{target}."),
     ("The server could not save the changes (HTTP {status})", "Il server non è riuscito a salvare le modifiche (HTTP {status})"),
+    ("The server is not available right now (HTTP {status})", "Il server non è disponibile al momento (HTTP {status})"),
     ("The server rejected the account credentials.", "Il server ha rifiutato le credenziali dell'account."),
     ("The server reported an internal error (HTTP {status})", "Il server ha segnalato un errore interno (HTTP {status})"),
     ("The system did not apply this change", "Il sistema non ha applicato questa modifica"),

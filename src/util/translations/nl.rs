@@ -471,6 +471,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The previous synchronization history of this folder could not be set aside. Try again in a moment.", "De eerdere synchronisatiegeschiedenis van deze map kon niet opzij worden gezet. Probeer het over een moment opnieuw."),
     ("The remote folder holds about {size}. Its files will be downloaded into {target}.", "De externe map is ongeveer {size} groot. De bestanden worden gedownload naar {target}."),
     ("The server could not save the changes (HTTP {status})", "De server kon de wijzigingen niet opslaan (HTTP {status})"),
+    ("The server is not available right now (HTTP {status})", "De server is momenteel niet beschikbaar (HTTP {status})"),
     ("The server rejected the account credentials.", "De server heeft de inloggegevens van het account geweigerd."),
     ("The server reported an internal error (HTTP {status})", "De server meldde een interne fout (HTTP {status})"),
     ("The system did not apply this change", "Het systeem heeft deze wijziging niet toegepast"),

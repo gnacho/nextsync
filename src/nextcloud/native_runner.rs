@@ -1083,6 +1083,11 @@ mod tests {
         assert_eq!(result.outcome, SyncOutcome::Success);
         assert_eq!(result.server_failure, None);
 
+        server.fail("PROPFIND", "Docs", 503, 1);
+        let result = run_folder(&account, &folder);
+        assert_eq!(result.outcome, SyncOutcome::NetworkError);
+        assert_eq!(result.server_failure.map(|f| f.status), Some(503));
+
         server.fail("PROPFIND", "Docs", 500, usize::MAX);
         assert_failure(false);
     }
