@@ -798,6 +798,47 @@ fn a_change_that_finds_the_journal_damaged_repairs_it() {
     }
 }
 
+/// The rows below a folder that went away are removed later, after a folder
+/// next to it. Damage found there stops the run too, and the next one does not
+/// bring back or delete again what is already gone.
+#[test]
+fn damage_below_a_deleted_folder_stops_the_other_deletions() {
+    let synced = Synced::new();
+    for dir in ["sub-old", "zz"] {
+        synced.server.mkdir(&format!("docs/{dir}"));
+        synced.server.write(&format!("docs/{dir}/f"), "x");
+    }
+    synced.server.write("docs/stays", "x");
+    synced.sync();
+    for dir in ["sub", "sub-old", "zz"] {
+        std::fs::remove_dir_all(synced.root.path().join(dir)).unwrap();
+    }
+    synced.server.take_log();
+    let deletions = || {
+        let mut log = synced.server.take_log();
+        log.retain(|line| line.starts_with("DELETE"));
+        log
+    };
+    let journal = synced.journal();
+    synced.server.on("DELETE", "docs/sub", move || {
+        behind_the_index(&journal, "entries", |conn| {
+            conn.execute("UPDATE entries SET rowid = 9999 WHERE path = ?1", [name(0)])
+                .unwrap();
+        });
+    });
+
+    let run = || synced.run_newest(|cfg| cfg.delete_guard.max_delete_ratio = 1.0);
+    let error = run().unwrap_err();
+    assert!(error.is_damaged_journal(), "{error}");
+    assert_eq!(deletions(), ["DELETE docs/sub", "DELETE docs/sub-old"]);
+    synced.assert_sound();
+
+    assert_eq!(moved(&run().unwrap())[..3], [0; 3]);
+    // After a rebuild a folder is not deleted whole: it may hold more there.
+    assert_eq!(deletions(), ["DELETE docs/zz/f"]);
+    assert!(!synced.root.path().join("sub").exists() && !synced.server.exists("docs/sub"));
+}
+
 /// The same for what is deleted here, which another loop does.
 #[test]
 fn a_local_deletion_that_finds_the_journal_damaged_stops_the_run() {
