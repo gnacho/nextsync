@@ -2108,11 +2108,41 @@ msgstr "{count} objekt försöktes inte återställa."
 msgid "Restore from the server trash?"
 msgstr "Återställ från serverns papperskorg?"
 
-msgid "{count} item in the server trash will be restored."
-msgstr "{count} objekt i serverns papperskorg återställs."
+msgid "Not in a synced folder"
+msgstr "Inte i en synkroniserad mapp"
 
-msgid "{count} items in the server trash will be restored."
-msgstr "{count} objekt i serverns papperskorg kommer att återställas."
+msgid "Original location unknown"
+msgstr "Ursprunglig plats okänd"
+
+msgid "No folder of this account is synced on this computer. Items can be restored from the Nextcloud web page."
+msgstr "Ingen mapp för det här kontot synkroniseras på den här datorn. Objekt kan återställas från Nextclouds webbsida."
+
+msgid "None of these items comes from a folder synced on this computer. They can be restored from the Nextcloud web page."
+msgstr "Inget av dessa objekt kommer från en mapp som synkroniseras på den här datorn. De kan återställas från Nextclouds webbsida."
+
+msgid "Restore All covers only items from folders synced on this computer: {count} of {total}."
+msgstr "Återställ alla gäller bara objekt från mappar som synkroniseras på den här datorn: {count} av {total}."
+
+msgid "The other items can be restored from the Nextcloud web page."
+msgstr "Övriga objekt kan återställas från Nextclouds webbsida."
+
+msgid "{count} item from a synced folder will be restored."
+msgstr "{count} objekt från en synkroniserad mapp kommer att återställas."
+
+msgid "{count} items from synced folders will be restored."
+msgstr "{count} objekt från synkroniserade mappar kommer att återställas."
+
+msgid "{count} item outside the synced folders will stay in the server trash."
+msgstr "{count} objekt utanför de synkroniserade mapparna blir kvar i serverns papperskorg."
+
+msgid "{count} items outside the synced folders will stay in the server trash."
+msgstr "{count} objekt utanför de synkroniserade mapparna blir kvar i serverns papperskorg."
+
+msgid "{count} item with an unknown original location will stay in the server trash."
+msgstr "{count} objekt med okänd ursprunglig plats blir kvar i serverns papperskorg."
+
+msgid "{count} items with an unknown original location will stay in the server trash."
+msgstr "{count} objekt med okänd ursprunglig plats blir kvar i serverns papperskorg."
 
 msgid "This includes items that are not shown in the list."
 msgstr "Detta omfattar även objekt som inte visas i listan."

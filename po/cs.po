@@ -2108,11 +2108,41 @@ msgstr "O obnovení se nepokusilo u položek (počet: {count})."
 msgid "Restore from the server trash?"
 msgstr "Obnovit z koše na serveru?"
 
-msgid "{count} item in the server trash will be restored."
-msgstr "Počet položek z koše na serveru k obnovení: {count}."
+msgid "Not in a synced folder"
+msgstr "Není v synchronizované složce"
 
-msgid "{count} items in the server trash will be restored."
-msgstr "Položky z koše na serveru budou obnoveny (počet: {count})."
+msgid "Original location unknown"
+msgstr "Původní umístění neznámé"
+
+msgid "No folder of this account is synced on this computer. Items can be restored from the Nextcloud web page."
+msgstr "V tomto počítači se nesynchronizuje žádná složka tohoto účtu. Položky lze obnovit na webové stránce Nextcloudu."
+
+msgid "None of these items comes from a folder synced on this computer. They can be restored from the Nextcloud web page."
+msgstr "Žádná z těchto položek nepochází ze složky synchronizované v tomto počítači. Lze je obnovit na webové stránce Nextcloudu."
+
+msgid "Restore All covers only items from folders synced on this computer: {count} of {total}."
+msgstr "Obnovit vše zahrnuje jen položky ze složek synchronizovaných v tomto počítači: {count} z {total}."
+
+msgid "The other items can be restored from the Nextcloud web page."
+msgstr "Ostatní položky lze obnovit na webové stránce Nextcloudu."
+
+msgid "{count} item from a synced folder will be restored."
+msgstr "Počet položek ze synchronizovaných složek, které budou obnoveny: {count}."
+
+msgid "{count} items from synced folders will be restored."
+msgstr "Počet položek ze synchronizovaných složek, které budou obnoveny: {count}."
+
+msgid "{count} item outside the synced folders will stay in the server trash."
+msgstr "Počet položek mimo synchronizované složky, které zůstanou v koši na serveru: {count}."
+
+msgid "{count} items outside the synced folders will stay in the server trash."
+msgstr "Počet položek mimo synchronizované složky, které zůstanou v koši na serveru: {count}."
+
+msgid "{count} item with an unknown original location will stay in the server trash."
+msgstr "Počet položek s neznámým původním umístěním, které zůstanou v koši na serveru: {count}."
+
+msgid "{count} items with an unknown original location will stay in the server trash."
+msgstr "Počet položek s neznámým původním umístěním, které zůstanou v koši na serveru: {count}."
 
 msgid "This includes items that are not shown in the list."
 msgstr "Patří sem i položky, které seznam nezobrazuje."

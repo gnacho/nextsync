@@ -2260,11 +2260,41 @@ msgstr "復元を試みていない項目が {count} 件あります。"
 msgid "Restore from the server trash?"
 msgstr "サーバーのゴミ箱から復元しますか？"
 
-msgid "{count} item in the server trash will be restored."
-msgstr "サーバーのゴミ箱にある {count} 件の項目を復元します。"
+msgid "Not in a synced folder"
+msgstr "同期フォルダー外"
 
-msgid "{count} items in the server trash will be restored."
-msgstr "サーバーのゴミ箱にある項目 {count} 件をすべて復元します。"
+msgid "Original location unknown"
+msgstr "元の場所が不明"
+
+msgid "No folder of this account is synced on this computer. Items can be restored from the Nextcloud web page."
+msgstr "このコンピューターで同期しているこのアカウントのフォルダーはありません。項目は Nextcloud のウェブページから復元できます。"
+
+msgid "None of these items comes from a folder synced on this computer. They can be restored from the Nextcloud web page."
+msgstr "これらの項目に、このコンピューターで同期しているフォルダーのものはありません。Nextcloud のウェブページから復元できます。"
+
+msgid "Restore All covers only items from folders synced on this computer: {count} of {total}."
+msgstr "「すべて復元」の対象は、このコンピューターで同期しているフォルダーの項目だけです: {total} 件中 {count} 件。"
+
+msgid "The other items can be restored from the Nextcloud web page."
+msgstr "その他の項目は Nextcloud のウェブページから復元できます。"
+
+msgid "{count} item from a synced folder will be restored."
+msgstr "同期フォルダーの {count} 件の項目を復元します。"
+
+msgid "{count} items from synced folders will be restored."
+msgstr "同期フォルダーの {count} 件の項目を復元します。"
+
+msgid "{count} item outside the synced folders will stay in the server trash."
+msgstr "同期フォルダー外の {count} 件の項目はサーバーのゴミ箱に残ります。"
+
+msgid "{count} items outside the synced folders will stay in the server trash."
+msgstr "同期フォルダー外の {count} 件の項目はサーバーのゴミ箱に残ります。"
+
+msgid "{count} item with an unknown original location will stay in the server trash."
+msgstr "元の場所が不明な {count} 件の項目はサーバーのゴミ箱に残ります。"
+
+msgid "{count} items with an unknown original location will stay in the server trash."
+msgstr "元の場所が不明な {count} 件の項目はサーバーのゴミ箱に残ります。"
 
 msgid "This includes items that are not shown in the list."
 msgstr "一覧に表示されていない項目も含まれます。"

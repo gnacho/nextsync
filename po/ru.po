@@ -2365,11 +2365,41 @@ msgstr "Элементов не обработано: {count}."
 msgid "Restore from the server trash?"
 msgstr "Восстановить из корзины сервера?"
 
-msgid "{count} item in the server trash will be restored."
-msgstr "Элементов в корзине сервера к восстановлению: {count}."
+msgid "Not in a synced folder"
+msgstr "Не в синхронизируемой папке"
 
-msgid "{count} items in the server trash will be restored."
-msgstr "Элементов в корзине сервера будет восстановлено: {count}."
+msgid "Original location unknown"
+msgstr "Исходное расположение неизвестно"
+
+msgid "No folder of this account is synced on this computer. Items can be restored from the Nextcloud web page."
+msgstr "На этом компьютере не синхронизируется ни одна папка этой учётной записи. Элементы можно восстановить на веб-странице Nextcloud."
+
+msgid "None of these items comes from a folder synced on this computer. They can be restored from the Nextcloud web page."
+msgstr "Ни один из этих элементов не относится к папке, синхронизируемой на этом компьютере. Их можно восстановить на веб-странице Nextcloud."
+
+msgid "Restore All covers only items from folders synced on this computer: {count} of {total}."
+msgstr "«Восстановить все» затрагивает только элементы из папок, синхронизируемых на этом компьютере: {count} из {total}."
+
+msgid "The other items can be restored from the Nextcloud web page."
+msgstr "Остальные элементы можно восстановить на веб-странице Nextcloud."
+
+msgid "{count} item from a synced folder will be restored."
+msgstr "Элементов из синхронизируемых папок будет восстановлено: {count}."
+
+msgid "{count} items from synced folders will be restored."
+msgstr "Элементов из синхронизируемых папок будет восстановлено: {count}."
+
+msgid "{count} item outside the synced folders will stay in the server trash."
+msgstr "Элементов вне синхронизируемых папок останется в корзине сервера: {count}."
+
+msgid "{count} items outside the synced folders will stay in the server trash."
+msgstr "Элементов вне синхронизируемых папок останется в корзине сервера: {count}."
+
+msgid "{count} item with an unknown original location will stay in the server trash."
+msgstr "Элементов с неизвестным исходным расположением останется в корзине сервера: {count}."
+
+msgid "{count} items with an unknown original location will stay in the server trash."
+msgstr "Элементов с неизвестным исходным расположением останется в корзине сервера: {count}."
 
 msgid "This includes items that are not shown in the list."
 msgstr "Сюда входят элементы, не показанные в списке."

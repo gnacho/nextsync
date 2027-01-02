@@ -2401,11 +2401,41 @@ msgstr "{count} éléments n'ont pas été tentés."
 msgid "Restore from the server trash?"
 msgstr "Restaurer depuis la corbeille du serveur ?"
 
-msgid "{count} item in the server trash will be restored."
-msgstr "{count} élément de la corbeille du serveur sera restauré."
+msgid "Not in a synced folder"
+msgstr "Pas dans un dossier synchronisé"
 
-msgid "{count} items in the server trash will be restored."
-msgstr "{count} éléments de la corbeille du serveur seront restaurés."
+msgid "Original location unknown"
+msgstr "Emplacement d'origine inconnu"
+
+msgid "No folder of this account is synced on this computer. Items can be restored from the Nextcloud web page."
+msgstr "Aucun dossier de ce compte n'est synchronisé sur cet ordinateur. Les éléments peuvent être restaurés depuis la page web de Nextcloud."
+
+msgid "None of these items comes from a folder synced on this computer. They can be restored from the Nextcloud web page."
+msgstr "Aucun de ces éléments ne vient d'un dossier synchronisé sur cet ordinateur. Ils peuvent être restaurés depuis la page web de Nextcloud."
+
+msgid "Restore All covers only items from folders synced on this computer: {count} of {total}."
+msgstr "Tout restaurer ne concerne que les éléments des dossiers synchronisés sur cet ordinateur : {count} sur {total}."
+
+msgid "The other items can be restored from the Nextcloud web page."
+msgstr "Les autres éléments peuvent être restaurés depuis la page web de Nextcloud."
+
+msgid "{count} item from a synced folder will be restored."
+msgstr "{count} élément d'un dossier synchronisé sera restauré."
+
+msgid "{count} items from synced folders will be restored."
+msgstr "{count} éléments de dossiers synchronisés seront restaurés."
+
+msgid "{count} item outside the synced folders will stay in the server trash."
+msgstr "{count} élément hors des dossiers synchronisés restera dans la corbeille du serveur."
+
+msgid "{count} items outside the synced folders will stay in the server trash."
+msgstr "{count} éléments hors des dossiers synchronisés resteront dans la corbeille du serveur."
+
+msgid "{count} item with an unknown original location will stay in the server trash."
+msgstr "{count} élément dont l'emplacement d'origine est inconnu restera dans la corbeille du serveur."
+
+msgid "{count} items with an unknown original location will stay in the server trash."
+msgstr "{count} éléments dont l'emplacement d'origine est inconnu resteront dans la corbeille du serveur."
 
 msgid "This includes items that are not shown in the list."
 msgstr "Cela inclut des éléments qui ne sont pas affichés dans la liste."
