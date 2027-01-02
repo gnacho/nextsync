@@ -492,7 +492,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server rejected the account credentials.", "服务器拒绝了账户凭据。"),
     ("The server reported an internal error (HTTP {status})", "服务器报告了内部错误（HTTP {status}）"),
     ("The server returned HTTP {status}.", "服务器返回了 HTTP {status}。"),
-    ("The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again.", "服务器证书无效或不受信任。如果是自签名证书，请将其添加到此计算机的受信任证书中，然后重试。"),
+    ("The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so.", "服务器证书无效或不受信任。此计算机必须信任签发该证书的机构，并且证书必须在有效期内且与服务器地址匹配。即便如此，自签名证书仍可能被拒绝。"),
     ("The system did not apply this change", "系统未应用此更改"),
     ("The update notice now remains above the main window when the application is opened from its launcher.", "当应用从启动器打开时，更新提示现在会保持在主窗口上方。"),
     ("The update window now shows a short summary and an expandable full changelog.", "更新窗口现在会显示简短摘要和可展开的完整变更日志。"),

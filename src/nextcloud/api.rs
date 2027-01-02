@@ -101,7 +101,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DAV_NS: &str = "DAV:";
 
 /// What the user reads when the server certificate is refused (issue #404).
-pub(crate) const CERTIFICATE_MESSAGE: &str = "The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again.";
+/// It names what is required and promises nothing: a self-signed certificate
+/// marked as an authority is refused even after trusting it.
+pub(crate) const CERTIFICATE_MESSAGE: &str = "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so.";
 
 /// Error returned by the Nextcloud API.
 #[derive(Debug, Clone, PartialEq, Eq)]

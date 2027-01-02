@@ -3226,8 +3226,8 @@ msgid "The server is not available right now (HTTP {status})"
 msgstr "Le serveur n'est pas disponible pour le moment (HTTP {status})"
 
 #: src/nextcloud/api.rs
-msgid "The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again."
-msgstr "Le certificat du serveur n'est pas valide ou n'est pas approuvé. S'il est auto-signé, ajoutez-le aux certificats de confiance de cet ordinateur et réessayez."
+msgid "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so."
+msgstr "Le certificat du serveur n'est pas valide ou n'est pas approuvé. Cet ordinateur doit faire confiance à l'autorité qui l'a signé, et le certificat doit être en cours de validité et correspondre à l'adresse du serveur. Même dans ce cas, un certificat auto-signé peut être refusé."
 
 #: src/ui/setup.rs
 msgid "The remote folder could not be checked."

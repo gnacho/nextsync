@@ -528,7 +528,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server rejected the account credentials.", "サーバーがアカウントの認証情報を拒否しました。"),
     ("The server reported an internal error (HTTP {status})", "サーバーが内部エラーを報告しました (HTTP {status})"),
     ("The server returned HTTP {status}.", "サーバーが HTTP {status} を返しました。"),
-    ("The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again.", "サーバーの証明書が無効か、信頼されていません。自己署名証明書の場合は、このコンピューターの信頼された証明書に追加してから、もう一度お試しください。"),
+    ("The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so.", "サーバーの証明書が無効か、信頼されていません。このコンピューターが証明書に署名した認証局を信頼していること、証明書が有効期間内であること、サーバーのアドレスと一致していることが必要です。それでも、自己署名証明書は拒否される場合があります。"),
     ("The setup wizard lets you finish the login without choosing any folder, and folders can be added or removed later from Settings.", "セットアップウィザードではフォルダーを選択せずにログインを完了でき、フォルダーは後で設定から追加または削除できます。"),
     ("The system did not apply this change", "システムはこの変更を適用しませんでした"),
     ("The tray shows an aggregated state and per-account actions for syncing, opening, and pausing.", "トレイに集約された状態と、アカウントごとの同期・開く・一時停止の操作が表示されます。"),

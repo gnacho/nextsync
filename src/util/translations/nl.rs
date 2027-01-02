@@ -492,7 +492,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server rejected the account credentials.", "De server heeft de inloggegevens van het account geweigerd."),
     ("The server reported an internal error (HTTP {status})", "De server meldde een interne fout (HTTP {status})"),
     ("The server returned HTTP {status}.", "De server gaf HTTP {status} terug."),
-    ("The server's certificate is not valid or not trusted. If it is self-signed, add it to the trusted certificates of this computer and try again.", "Het certificaat van de server is ongeldig of wordt niet vertrouwd. Als het zelfondertekend is, voeg het dan toe aan de vertrouwde certificaten van deze computer en probeer het opnieuw."),
+    ("The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so.", "Het certificaat van de server is ongeldig of wordt niet vertrouwd. Deze computer moet de instantie vertrouwen die het heeft ondertekend, en het certificaat moet binnen de geldigheidsperiode vallen en overeenkomen met het adres van de server. Ook dan kan een zelfondertekend certificaat worden geweigerd."),
     ("The system did not apply this change", "Het systeem heeft deze wijziging niet toegepast"),
     ("The update notice now remains above the main window when the application is opened from its launcher.", "De updatemelding blijft nu boven het hoofdvenster wanneer de applicatie vanuit de launcher wordt geopend."),
     ("The update window now shows a short summary and an expandable full changelog.", "Het updatevenster toont nu een korte samenvatting en een uitklapbare volledige wijzigingsgeschiedenis."),
