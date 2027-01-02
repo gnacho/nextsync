@@ -16,7 +16,9 @@ use std::path::Path;
 /// `meta` key with the partial downloads the user was already told about.
 const TOLD: &str = "told_leftovers";
 
-/// What a download keeps on disk, after the name of its part file.
+/// What a download keeps on disk, after the name of its part file, in the
+/// order it is removed: the proof goes last, so that an interrupted removal
+/// can be finished later.
 const SUFFIXES: [&str; 3] = ["", ".ranges", ".etag"];
 
 fn split(rel: &str) -> (&str, &str) {
@@ -82,12 +84,13 @@ fn started(versions: &str, found: &str) -> bool {
     versions.split('\n').any(|version| version == found)
 }
 
-fn remove_part(root: &Path, part: &str) {
+fn remove_part(root: &Path, part: &str, mut remove: impl FnMut(&Path) -> std::io::Result<()>) {
     for suffix in SUFFIXES {
         let file = format!("{part}{suffix}");
         if is_file(root, &file) {
-            if let Err(e) = std::fs::remove_file(root.join(&file)) {
+            if let Err(e) = remove(&root.join(&file)) {
                 log::warn!("{file}: {e}");
+                return;
             }
         }
     }
@@ -103,7 +106,7 @@ pub(crate) fn discard_in(db: &StateDb, root: &Path, dir: &str) -> Result<()> {
         }
         let part = temp_rel(&rel);
         if version(root, &part).is_some_and(|found| started(&versions, &found)) {
-            remove_part(root, &part);
+            remove_part(root, &part, |file| std::fs::remove_file(file));
         }
     }
     Ok(())
@@ -234,7 +237,7 @@ pub(crate) fn retire(
         });
         if let Some(rel) = owner {
             if server.gone(rel, cfg) {
-                remove_part(root, part);
+                remove_part(root, part, |file| std::fs::remove_file(file));
             }
             continue;
         }
@@ -270,6 +273,31 @@ pub(crate) fn retire(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_marker_goes_last_and_stays_when_something_else_cannot_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        for suffix in SUFFIXES {
+            std::fs::write(dir.path().join(format!("p{suffix}")), "x").unwrap();
+        }
+        let mut tried = Vec::new();
+        let mut remove = |refused: &str| {
+            tried.clear();
+            remove_part(dir.path(), "p", |file| {
+                let name = file.file_name().unwrap().to_string_lossy().into_owned();
+                tried.push(name.clone());
+                if name == refused {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(())
+            });
+            tried.clone()
+        };
+
+        assert_eq!(remove(""), ["p", "p.ranges", "p.etag"]);
+        assert_eq!(remove("p"), ["p"]);
+        assert_eq!(remove("p.ranges"), ["p", "p.ranges"]);
+    }
 
     /// A run may be cancelled, or killed, between the note and the download.
     #[test]

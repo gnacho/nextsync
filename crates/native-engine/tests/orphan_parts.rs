@@ -459,6 +459,22 @@ fn a_leftover_is_named_again_after_a_cancelled_run() {
     assert_eq!(sync(&server, root.path()).leftovers, ["gone.mp4.part"]);
 }
 
+/// A failed request says nothing, and the note has to outlast it.
+#[test]
+fn a_part_goes_once_the_server_answers_again() {
+    let (server, root) = cut_in_docs(false);
+    server.remove("docs/video.mp4");
+    server.fail("PROPFIND", "docs/video.mp4", 503, 2);
+
+    for _ in 0..2 {
+        sync(&server, root.path());
+        assert_eq!(temps(root.path()).len(), 2);
+    }
+    sync(&server, root.path());
+
+    assert!(temps(root.path()).is_empty());
+}
+
 #[test]
 fn a_dry_run_removes_nothing() {
     let (server, root) = cut_in_docs(false);
