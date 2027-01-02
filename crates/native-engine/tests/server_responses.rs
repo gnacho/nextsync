@@ -453,6 +453,19 @@ fn a_run_rejected_at_the_end_does_not_settle_a_folder_with_a_hidden_name() {
     assert!(server.exists("docs/deep/x\\y.txt"));
 }
 
+/// Journal these folders and the root as seen, with the walk after the update
+/// still to be made.
+fn store_as_an_older_version(server: &Server, root: &Path, dirs: &[&str]) {
+    let db = StateDb::open(&native_engine::journal_path(root)).unwrap();
+    for dir in dirs {
+        db.set_etag(dir, server.etag(dir).trim_matches('"'))
+            .unwrap();
+    }
+    db.set_meta("root_etag", server.etag("").trim_matches('"'))
+        .unwrap();
+    db.set_meta("full_walk", "").unwrap();
+}
+
 /// A journal left by the version before: folders with a name it could not use
 /// were stored as seen and up to date.
 #[test]
@@ -461,15 +474,7 @@ fn a_journal_written_while_blind_does_not_lose_the_hidden_file() {
     server.mkdir("docs/deep");
     server.write("docs/deep/x\\y.txt", "never shown");
     sync(&server, root.path());
-    let db = StateDb::open(&native_engine::journal_path(root.path())).unwrap();
-    for dir in ["docs/deep", "docs"] {
-        db.set_etag(dir, server.etag(dir).trim_matches('"'))
-            .unwrap();
-    }
-    db.set_meta("root_etag", server.etag("").trim_matches('"'))
-        .unwrap();
-    db.set_meta("full_walk", "").unwrap();
-    drop(db);
+    store_as_an_older_version(&server, root.path(), &["docs/deep", "docs"]);
 
     std::fs::remove_dir_all(root.path().join("docs")).unwrap();
     sync(&server, root.path());
@@ -565,4 +570,39 @@ fn a_folder_deleted_here_keeps_a_hidden_entry_it_never_showed() {
     let summary = sync(&server, root.path());
     assert_eq!(summary.deletions_held_by, ["docs/.cache\\x"], "{summary:?}");
     assert!(server.exists("docs/.cache\\x"));
+}
+
+/// The run ends in the transfers, before any folder is settled: what an older
+/// version stored has to be forgotten by then.
+#[test]
+fn a_run_rejected_while_uploading_forgets_what_an_older_version_stored() {
+    let (server, root) = synced();
+    server.mkdir("docs/deep");
+    server.write("docs/deep/x\\y.txt", "never shown");
+    sync(&server, root.path());
+    store_as_an_older_version(&server, root.path(), &["docs/deep", "docs"]);
+    std::fs::write(root.path().join("z.txt"), "z").unwrap();
+    server.fail("PUT", "z.txt", 401, 1);
+    let run = Engine::new(config(&server, root.path())).run(&NullSink, &Default::default());
+    assert!(matches!(run, Err(Error::Auth(_))), "{run:?}");
+
+    sync(&server, root.path());
+    std::fs::remove_dir_all(root.path().join("docs")).unwrap();
+    sync(&server, root.path());
+    assert!(server.exists("docs/deep/x\\y.txt"));
+}
+
+#[test]
+fn an_unlisted_folder_forgets_what_an_older_version_stored_for_it() {
+    let (server, root) = synced();
+    server.write("docs/x\\y.txt", "never shown");
+    sync(&server, root.path());
+    store_as_an_older_version(&server, root.path(), &["docs"]);
+
+    server.fail("PROPFIND", "docs", 403, 1);
+    assert_eq!(sync(&server, root.path()).errors, 1);
+    sync(&server, root.path());
+    std::fs::remove_dir_all(root.path().join("docs")).unwrap();
+    sync(&server, root.path());
+    assert!(server.exists("docs/x\\y.txt"));
 }
