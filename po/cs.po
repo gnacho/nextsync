@@ -2671,9 +2671,6 @@ msgstr "Ponechat mé místní soubory a zůstat pozastaveno"
 msgid "Push authentication failed after several attempts."
 msgstr "Ověření push se po několika pokusech nezdařilo."
 
-msgid "Push authentication failed."
-msgstr "Ověření push se nezdařilo."
-
 msgid "Push notifications are disabled."
 msgstr "Push oznámení jsou vypnuta."
 

@@ -2753,9 +2753,6 @@ msgstr "保留我的本地文件并保持暂停"
 msgid "Push authentication failed after several attempts."
 msgstr "推送身份验证在多次尝试后失败。"
 
-msgid "Push authentication failed."
-msgstr "推送身份验证失败。"
-
 msgid "Push notifications are disabled."
 msgstr "推送通知已禁用。"
 

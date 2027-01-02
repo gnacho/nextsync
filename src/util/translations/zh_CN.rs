@@ -308,7 +308,6 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Proxy", "代理"),
     ("Published the corrected website, source, issue, and changelog links under the canonical repository.", "在规范仓库下发布了更正后的网站、源代码、问题反馈和变更日志链接。"),
     ("Push authentication failed after several attempts.", "推送身份验证在多次尝试后失败。"),
-    ("Push authentication failed.", "推送身份验证失败。"),
     ("Push connection", "推送连接"),
     ("Push notifications are disabled.", "推送通知已禁用。"),
     ("Push status", "推送状态"),

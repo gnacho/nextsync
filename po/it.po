@@ -2912,9 +2912,6 @@ msgstr "Conserva i miei file locali e resta in pausa"
 msgid "Push authentication failed after several attempts."
 msgstr "Autenticazione push non riuscita dopo diversi tentativi."
 
-msgid "Push authentication failed."
-msgstr "Autenticazione push non riuscita."
-
 msgid "Push notifications are disabled."
 msgstr "Le notifiche push sono disattivate."
 

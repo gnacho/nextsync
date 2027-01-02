@@ -2671,9 +2671,6 @@ msgstr "Mijn lokale bestanden behouden en gepauzeerd blijven"
 msgid "Push authentication failed after several attempts."
 msgstr "Push-authenticatie is na meerdere pogingen mislukt."
 
-msgid "Push authentication failed."
-msgstr "Push-authenticatie is mislukt."
-
 msgid "Push notifications are disabled."
 msgstr "Pushmeldingen zijn uitgeschakeld."
 

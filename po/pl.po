@@ -2671,9 +2671,6 @@ msgstr "Zachowaj moje lokalne pliki i pozostań wstrzymana"
 msgid "Push authentication failed after several attempts."
 msgstr "Uwierzytelnianie push nie powiodło się po kilku próbach."
 
-msgid "Push authentication failed."
-msgstr "Uwierzytelnianie push nie powiodło się."
-
 msgid "Push notifications are disabled."
 msgstr "Powiadomienia push są wyłączone."
 

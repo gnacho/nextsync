@@ -336,7 +336,6 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Proxy", "Proxy"),
     ("Published the corrected website, source, issue, and changelog links under the canonical repository.", "Publication des liens corrigés du site web, du code source, des problèmes et de l'historique des modifications sous le dépôt canonique."),
     ("Push authentication failed after several attempts.", "L'authentification push a échoué après plusieurs tentatives."),
-    ("Push authentication failed.", "L'authentification push a échoué."),
     ("Push connection", "Connexion push"),
     ("Push notifications are disabled.", "Les notifications push sont désactivées."),
     ("Push status", "État du push"),

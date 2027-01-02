@@ -2671,9 +2671,6 @@ msgstr "Behåll mina lokala filer och förbli pausad"
 msgid "Push authentication failed after several attempts."
 msgstr "Push-autentiseringen misslyckades efter flera försök."
 
-msgid "Push authentication failed."
-msgstr "Push-autentiseringen misslyckades."
-
 msgid "Push notifications are disabled."
 msgstr "Push-meddelanden är inaktiverade."
 

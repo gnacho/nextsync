@@ -76,7 +76,7 @@ pub const PUSH_HEARTBEAT_TIMEOUT_MS: u64 = 75_000;
 /// Consecutive logins the push server may reject before the channel parks in
 /// `AuthRequired` (issue #186), mirroring the official client's
 /// `MAX_ALLOWED_FAILED_AUTHENTICATION_ATTEMPTS` (3). Only an explicit rejection
-/// counts: a connection that closes for any other reason is retried for ever
+/// counts, an HTTP 401 included: a connection that closes for any other reason is retried for ever
 /// (issue #401).
 pub const MAX_PUSH_AUTH_ATTEMPTS: u32 = 3;
 
@@ -626,9 +626,7 @@ impl NotifyPushClient {
             }
             PushEventKind::AuthRequired => {
                 self.clear_connection();
-                self.note_failure("The server rejected the credentials (HTTP 401).");
-                self.on_state(PushState::AuthRequired, t("Push authentication failed."));
-                self.schedule_recheck();
+                self.credentials_rejected("The server rejected the credentials (HTTP 401).");
             }
             PushEventKind::LoginRejected { auth_mode } => {
                 self.clear_connection();
@@ -3811,6 +3809,24 @@ mod tests {
         });
     }
 
+    /// A proxy answers 401 for a moment while the server behind it starts.
+    #[test]
+    fn a_single_unauthorized_answer_is_confirmed_first() {
+        let server = ScriptedServer::event_stream(|peer| match peer.nth {
+            0..=1 => peer.send("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"),
+            _ => {
+                peer.send(SSE_HEAD);
+                peer.hold();
+            }
+        });
+        with_client(Provider::OpenCloud, |client, states, lines| {
+            client.configure(&server.url(), "alice", "secret", true);
+            assert!(pump_until(|| has_state(states, PushState::Connected)));
+            assert!(!has_state(states, PushState::AuthRequired));
+            assert!(lines.borrow().is_empty(), "{lines:?}");
+        });
+    }
+
     #[test]
     fn a_missing_channel_is_looked_for_again() {
         let asked = Arc::new(AtomicUsize::new(0));
@@ -3824,7 +3840,7 @@ mod tests {
             } else {
                 match seen.fetch_add(1, Ordering::SeqCst) {
                     0 => peer.send_json(r#"{"ocs":{"data":{"capabilities":{}}}}"#),
-                    1 => peer.send("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"),
+                    1..=3 => peer.send("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"),
                     _ => peer.send_capabilities(false),
                 }
             }

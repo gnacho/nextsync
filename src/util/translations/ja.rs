@@ -336,7 +336,6 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("Proxy", "プロキシ"),
     ("Published the corrected website, source, issue, and changelog links under the canonical repository.", "正規リポジトリの下で、修正されたウェブサイト、ソース、問題、変更履歴のリンクを公開しました。"),
     ("Push authentication failed after several attempts.", "複数回の試行後、プッシュ認証に失敗しました。"),
-    ("Push authentication failed.", "プッシュ認証に失敗しました。"),
     ("Push connection", "プッシュ接続"),
     ("Push notifications are disabled.", "プッシュ通知は無効です。"),
     ("Push status", "プッシュの状態"),

@@ -2823,9 +2823,6 @@ msgstr "ローカルファイルを保持して一時停止のままにする"
 msgid "Push authentication failed after several attempts."
 msgstr "複数回の試行後、プッシュ認証に失敗しました。"
 
-msgid "Push authentication failed."
-msgstr "プッシュ認証に失敗しました。"
-
 msgid "Push notifications are disabled."
 msgstr "プッシュ通知は無効です。"
 

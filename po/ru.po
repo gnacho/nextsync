@@ -2960,9 +2960,6 @@ msgstr "Сохранить мои локальные файлы и остать�
 msgid "Push authentication failed after several attempts."
 msgstr "Аутентификация push не удалась после нескольких попыток."
 
-msgid "Push authentication failed."
-msgstr "Аутентификация push не удалась."
-
 msgid "Push notifications are disabled."
 msgstr "Push-уведомления отключены."
 
