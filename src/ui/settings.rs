@@ -959,9 +959,8 @@ pub(crate) fn size_confirmation_group(store: &ConfigStore) -> libadwaita::Prefer
     size_group
 }
 
-/// Network page: global network-wide settings (Wi-Fi allowlist and transfer
-/// impact, issue #56). The proxy and TLS trust moved to the per-account
-/// panel in the main window.
+/// Network page: global network-wide settings (Wi-Fi allowlist, issue #56).
+/// The proxy and TLS trust are in the per-account panel of the main window.
 fn build_network_page(
     store: &ConfigStore,
     network: &crate::storage::config::NetworkConfig,
@@ -970,14 +969,6 @@ fn build_network_page(
     let page = libadwaita::PreferencesPage::builder()
         .title(t("Network"))
         .icon_name("network-wired-symbolic")
-        .build();
-
-    let impact = libadwaita::SwitchRow::builder()
-        .title(t("Reduce transfer impact"))
-        .subtitle(t(
-            "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit.",
-        ))
-        .active(network.reduce_transfer_impact)
         .build();
 
     let ssids = libadwaita::EntryRow::new();
@@ -990,18 +981,8 @@ fn build_network_page(
 
     {
         let store = store.clone();
-        let impact_guard = impact.clone();
-        let ssids_guard = ssids.clone();
-        impact.connect_active_notify(move |_| {
-            save_network(&store, &impact_guard, &ssids_guard);
-        });
-    }
-    {
-        let store = store.clone();
-        let impact_guard = impact.clone();
-        let ssids_guard = ssids.clone();
-        ssids.connect_apply(move |_| {
-            save_network(&store, &impact_guard, &ssids_guard);
+        ssids.connect_apply(move |row| {
+            save_network(&store, row);
         });
     }
     ssids.connect_apply({
@@ -1014,12 +995,6 @@ fn build_network_page(
         .build();
     wifi.add(&ssids);
     page.add(&wifi);
-
-    let transfers = libadwaita::PreferencesGroup::builder()
-        .title(t("Transfers"))
-        .build();
-    transfers.add(&impact);
-    page.add(&transfers);
 
     page
 }
@@ -1797,24 +1772,22 @@ fn save_delete_guard(
     invoke(&callbacks.on_reconfigure);
 }
 
-fn save_network(store: &ConfigStore, impact: &libadwaita::SwitchRow, ssids: &libadwaita::EntryRow) {
+fn save_network(store: &ConfigStore, ssids: &libadwaita::EntryRow) {
     if restoring() {
         return;
     }
     let ssid_value = ssids.text().trim().to_string();
     if let Err(error) = persist_config(store, |config| {
-        config.network.reduce_transfer_impact = impact.is_active();
         config.network.allowed_ssids = if ssid_value.is_empty() {
             None
         } else {
             Some(ssid_value.clone())
         };
     }) {
-        save_failed(impact, &error, {
-            let (store, impact, ssids) = (store.clone(), impact.clone(), ssids.clone());
+        save_failed(ssids, &error, {
+            let (store, ssids) = (store.clone(), ssids.clone());
             move || {
                 if let Ok(saved) = store.load() {
-                    impact.set_active(saved.network.reduce_transfer_impact);
                     ssids.set_text(saved.network.allowed_ssids.as_deref().unwrap_or(""));
                 }
             }
@@ -4126,6 +4099,21 @@ mod tests {
         });
     }
 
+    /// Issue #496.
+    #[test]
+    fn the_network_page_offers_no_transfer_impact_switch() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let network = crate::storage::config::NetworkConfig::default();
+            let page = build_network_page(&store, &network, &SettingsCallbacks::default());
+            assert!(find_switch(page.upcast_ref(), "Reduce transfer impact").is_none());
+            assert!(find_preferences_group(page.upcast_ref(), "Transfers").is_none());
+            reset_locale();
+        });
+    }
+
     #[test]
     fn the_autostart_switch_writes_and_removes_the_entry() {
         crate::ui::test_helpers::gtk_smoke(|| {
@@ -4793,7 +4781,7 @@ mod tests {
                 checked += 1;
                 window.destroy();
             }
-            assert_eq!(checked, 27);
+            assert_eq!(checked, 26);
             reset_locale();
         });
     }

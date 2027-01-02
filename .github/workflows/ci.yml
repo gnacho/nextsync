@@ -11,6 +11,8 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # Not pinned by digest on purpose. Arch is a rolling release and these jobs
+    # install current packages, so an old image breaks on its own.
     container: archlinux:latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -76,6 +78,8 @@ jobs:
 
   coverage:
     runs-on: ubuntu-latest
+    # Not pinned by digest on purpose. Arch is a rolling release and these jobs
+    # install current packages, so an old image breaks on its own.
     container: archlinux:latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

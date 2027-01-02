@@ -2402,17 +2402,6 @@ msgstr ""
 "file locale conta come nuovo. Le modifiche remote non sono incluse."
 
 #: src/ui/settings.rs
-msgid "Reduce transfer impact"
-msgstr "Riduci l'impatto dei trasferimenti"
-
-#: src/ui/settings.rs
-msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
-msgstr ""
-"Esegue il motore di sincronizzazione con priorità I/O di tipo idle e"
-"priorità CPU bassa, in modo che i trasferimenti non saturino la macchina."
-"È un suggerimento di priorità, non un limite di velocità."
-
-#: src/ui/settings.rs
 msgid "Only sync on these Wi-Fi networks"
 msgstr "Sincronizza solo su queste reti Wi-Fi"
 
@@ -2425,10 +2414,6 @@ msgstr ""
 #: src/ui/settings.rs
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
-
-#: src/ui/settings.rs
-msgid "Transfers"
-msgstr "Trasferimenti"
 
 #: src/core/scheduler.rs
 msgid "Waiting for an unmetered network connection"
@@ -3345,3 +3330,51 @@ msgstr "Non è stato possibile controllare la cartella remota. Se contiene file,
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "Connettere {account} e avviare ora la sincronizzazione di {count} cartelle({folders})?"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "Copie in conflitto: {count}. «Mantieni locale» usa la più recente."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} byte"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "Mantieni la tua versione più recente. La versione del server e le copie meno recenti vanno nel cestino."
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "Mantieni la versione del server. Tutte le copie in conflitto, con le tue modifiche, vanno nel cestino."
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "Questi file sono cambiati. Controlla l’elenco e riprova."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "Il cestino non può essere usato per {name}. Per mantenere la tua versione, questi file ({count}) devono essere eliminati definitivamente. L’operazione non può essere annullata."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "Il cestino non può essere usato per {name}. Per mantenere la versione del server, queste copie in conflitto ({count}), che contengono le tue modifiche, devono essere eliminate definitivamente. L’operazione non può essere annullata."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (versione del server)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Eliminare definitivamente?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Elimina definitivamente"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Non è stato possibile eliminare alcuni file. Controlla l’elenco."
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "La versione del server di {name} non è in questa cartella. Nulla è stato eliminato definitivamente."

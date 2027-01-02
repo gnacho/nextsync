@@ -7,7 +7,7 @@ resolver = "2"
 name = "nextsync"
 version = "0.44.24"
 edition = "2021"
-rust-version = "1.83"
+rust-version = "1.92"
 license = "GPL-3.0-or-later"
 description = "NextSync - Nextcloud desktop client for GNOME (Rust rewrite)"
 
@@ -28,12 +28,10 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 rustls = "0.23"
 rustls-native-certs = "0.8"
 secret-service = { version = "5", features = ["rt-tokio-crypto-rust"] }
-# ~3.2 pinned (not 3.x): ureq 3.3+/3.4 raised the MSRV to 1.85, above this
-# crate's declared rust-version = "1.83". ureq 3.2.0 is MSRV 1.71.1 and ships
-# rustls 0.23 (same TLS stack as the tungstenite push client). We disable the
+# Held at ~3.2: moving to a newer minor is a separate decision. We disable the
 # default `rustls` feature (which would pull the `ring` provider into the
 # process and clash with the crate's `aws-lc-rs`) and configure the aws-lc-rs
-# CryptoProvider explicitly instead — the pattern ureq documents for
+# CryptoProvider explicitly instead, the pattern ureq documents for
 # `rustls-no-provider`. See src/nextcloud/api.rs for the verified choice.
 ureq = { version = "~3.2", default-features = false, features = ["rustls-no-provider", "gzip"] }
 serde = { version = "1", features = ["derive"] }

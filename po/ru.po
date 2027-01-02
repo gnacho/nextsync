@@ -2465,17 +2465,6 @@ msgstr ""
 "файл считается новым. Удалённые изменения не учитываются."
 
 #: src/ui/settings.rs
-msgid "Reduce transfer impact"
-msgstr "Снизить нагрузку от передачи"
-
-#: src/ui/settings.rs
-msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
-msgstr ""
-"Запускает движок синхронизации с низким приоритетом ввода-вывода (idle) "
-"и низким приоритетом ЦП, чтобы передачи не перегружали систему. Это "
-"подсказка приоритета, а не ограничение скорости."
-
-#: src/ui/settings.rs
 msgid "Only sync on these Wi-Fi networks"
 msgstr "Синхронизировать только в этих сетях Wi-Fi"
 
@@ -2486,10 +2475,6 @@ msgstr "Имена сетей через запятую. Оставьте пус
 #: src/ui/settings.rs
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
-
-#: src/ui/settings.rs
-msgid "Transfers"
-msgstr "Передачи"
 
 #: src/core/scheduler.rs
 msgid "Waiting for an unmetered network connection"
@@ -3391,3 +3376,51 @@ msgstr "Не удалось проверить удалённую папку. Е
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "Подключить {account} и начать синхронизацию папок ({folders}, {count} шт.) сейчас?"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "Конфликтных копий: {count}. «Оставить локальный» использует самую новую."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} байт"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "Оставить вашу самую новую версию. Версия сервера и более старые копии будут перемещены в корзину."
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "Оставить версию сервера. Все конфликтные копии с вашими изменениями будут перемещены в корзину."
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "Эти файлы изменились. Проверьте список и повторите попытку."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "Корзину нельзя использовать для {name}. Чтобы оставить вашу версию, эти файлы ({count}) нужно удалить безвозвратно. Это действие нельзя отменить."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "Корзину нельзя использовать для {name}. Чтобы оставить версию сервера, эти конфликтные копии ({count}) с вашими изменениями нужно удалить безвозвратно. Это действие нельзя отменить."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (версия сервера)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Удалить безвозвратно?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Удалить безвозвратно"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Не удалось удалить некоторые файлы. Проверьте список."
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "Версии сервера файла {name} нет в этой папке. Ничего не было удалено безвозвратно."

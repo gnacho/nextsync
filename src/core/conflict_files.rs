@@ -10,7 +10,8 @@
 //! <date>)<ext>`) are listed too.
 //!
 //! The working file keeps the server version and the conflicted copy holds the
-//! local one. Whatever a resolution discards goes to the trash.
+//! local one. Whatever a resolution discards goes to the trash. When the trash
+//! cannot be used, the window may delete it after asking.
 //!
 //! # Deviations from `conflict_files.py` (motivated)
 //!
@@ -33,7 +34,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -414,6 +415,82 @@ pub fn system_trash(path: &Path) -> io::Result<()> {
         })
 }
 
+/// The copies of each working file, newest first, in the order the files first
+/// appear in `conflicts`.
+pub fn group_by_file(conflicts: &[ConflictFile]) -> Vec<Vec<ConflictFile>> {
+    let mut files: Vec<Vec<ConflictFile>> = Vec::new();
+    let mut index: HashMap<&Path, usize> = HashMap::new();
+    for conflict in conflicts {
+        let at = *index.entry(&conflict.original_path).or_insert_with(|| {
+            files.push(Vec::new());
+            files.len() - 1
+        });
+        files[at].push(conflict.clone());
+    }
+    for copies in &mut files {
+        copies.sort_by(|a, b| {
+            b.modified
+                .total_cmp(&a.modified)
+                .then_with(|| b.conflict_date.cmp(&a.conflict_date))
+        });
+    }
+    files
+}
+
+/// The files that keeping `side` throws away, among the copies of one working
+/// file, newest first.
+pub fn discarded(side: Side, copies: &[ConflictFile]) -> Vec<PathBuf> {
+    let skipped = match side {
+        Side::Local => 1,
+        Side::Remote => 0,
+    };
+    let older = copies.iter().skip(skipped).map(|copy| copy.path.clone());
+    let working = copies
+        .first()
+        .filter(|_| side == Side::Local)
+        .map(|copy| copy.original_path.clone())
+        .filter(|path| fs::symlink_metadata(path).is_ok());
+    working.into_iter().chain(older).collect()
+}
+
+/// The file that keeping `side` leaves in place of all the others.
+pub fn survivor(side: Side, copies: &[ConflictFile]) -> Option<&Path> {
+    copies.first().map(|copy| match side {
+        Side::Local => copy.path.as_path(),
+        Side::Remote => copy.original_path.as_path(),
+    })
+}
+
+/// Whether `path` holds a version of a file: a link or a folder does not.
+pub fn is_version(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+/// Delete `path` once the person has agreed to lose it, if the trash still
+/// fails.
+///
+/// A permanent deletion never runs unless at least one version of the file is
+/// left on disk afterwards, so `survivor` must be there as a regular file.
+/// The working file is not removed here: keeping the local side renames the
+/// copy over it, which replaces it in one step or leaves it as it was.
+pub fn delete_for_good(
+    path: &Path,
+    survivor: &Path,
+    working: &Path,
+    trash: &dyn Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    trash(path).or_else(|error| {
+        if path == survivor || !is_version(survivor) {
+            return Err(error);
+        }
+        if path != working {
+            fs::remove_file(path)?;
+            eprintln!("conflicts: permanently deleted {}", path.display());
+        }
+        Ok(())
+    })
+}
+
 /// Keep one side of every conflict in `conflicts`, returning how many working
 /// files were resolved and how many could not be.
 ///
@@ -424,23 +501,16 @@ pub fn keep(
     conflicts: &[ConflictFile],
     trash: &dyn Fn(&Path) -> io::Result<()>,
 ) -> (usize, usize) {
-    let mut files: BTreeMap<&Path, Vec<&ConflictFile>> = BTreeMap::new();
-    for conflict in conflicts {
-        files
-            .entry(&conflict.original_path)
-            .or_default()
-            .push(conflict);
-    }
     let (mut resolved, mut failed) = (0, 0);
-    for mut copies in files.into_values() {
-        copies.sort_by(|a, b| {
-            b.modified
-                .total_cmp(&a.modified)
-                .then_with(|| b.conflict_date.cmp(&a.conflict_date))
-        });
+    for copies in group_by_file(conflicts) {
         let done = match side {
-            // The older copies stay where they are unless the newest made it.
-            Side::Local => promote_copy(copies[0], trash) && discard_copies(&copies[1..], trash),
+            // The older copies go first: while any of them stays, the working
+            // file keeps the server version, as the buttons say (issue #480).
+            Side::Local => {
+                can_promote(&copies[0])
+                    && discard_copies(&copies[1..], trash)
+                    && promote_copy(&copies[0], trash)
+            }
             Side::Remote => discard_copies(&copies, trash),
         };
         if done {
@@ -452,7 +522,15 @@ pub fn keep(
     (resolved, failed)
 }
 
-fn discard_copies(copies: &[&ConflictFile], trash: &dyn Fn(&Path) -> io::Result<()>) -> bool {
+fn can_promote(conflict: &ConflictFile) -> bool {
+    fs::symlink_metadata(&conflict.path).is_ok()
+        && match fs::symlink_metadata(&conflict.original_path) {
+            Ok(current) => !current.is_dir(),
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        }
+}
+
+fn discard_copies(copies: &[ConflictFile], trash: &dyn Fn(&Path) -> io::Result<()>) -> bool {
     let mut done = true;
     for copy in copies {
         done &= discard_copy(copy, trash);
@@ -482,13 +560,20 @@ pub fn promote_copy(conflict: &ConflictFile, trash: &dyn Fn(&Path) -> io::Result
             Ok(current) => {
                 // The engine tells a change by size and modification second. A
                 // copy matching the working file in both would never be sent.
-                if current.len() == copy.len()
-                    && modified_seconds(&current).floor() == modified_seconds(&copy).floor()
-                {
+                let modified = copy.modified()?;
+                let bumped = current.len() == copy.len()
+                    && modified_seconds(&current).floor() == modified_seconds(&copy).floor();
+                if bumped {
                     fs::File::open(&conflict.path)?
-                        .set_modified(copy.modified()? + Duration::from_secs(1))?;
+                        .set_modified(modified + Duration::from_secs(1))?;
                 }
-                trash(&conflict.original_path)?;
+                if let Err(error) = trash(&conflict.original_path) {
+                    // Nothing was resolved, so the copy is left as it was.
+                    if bumped {
+                        fs::File::open(&conflict.path)?.set_modified(modified)?;
+                    }
+                    return Err(error);
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -841,6 +926,84 @@ mod tests {
             fs::read_to_string(&conflict.original_path).unwrap(),
             "server-content"
         );
+    }
+
+    /// A copy that looks like the working file gets its time moved so it is
+    /// sent, and only when it does replace it.
+    #[test]
+    fn a_failing_trash_leaves_the_copy_time_alone() {
+        let dir = root();
+        let name = "a (Nextcloud conflicted copy 2026-08-11).txt";
+        let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for file in [name, "a.txt"] {
+            fs::write(dir.path().join(file), "same size").expect("write");
+            fs::File::options()
+                .write(true)
+                .open(dir.path().join(file))
+                .and_then(|file| file.set_modified(modified))
+                .expect("set time");
+        }
+        let conflict = find_conflicts(dir.path(), &empty_matcher()).remove(0);
+        let broken = |_: &Path| Err(io::ErrorKind::Unsupported.into());
+        assert!(!promote_copy(&conflict, &broken));
+        let after = fs::metadata(&conflict.path).unwrap().modified().unwrap();
+        assert_eq!(after, modified);
+    }
+
+    #[test]
+    fn older_copies_stay_when_the_newest_cannot_take_the_place() {
+        let dir = root();
+        for day in [11, 12] {
+            write(
+                dir.path(),
+                &format!("a (Nextcloud conflicted copy 2026-08-{day}).txt"),
+            );
+        }
+        fs::create_dir(dir.path().join("a.txt")).expect("mkdir");
+        let conflicts = find_conflicts(dir.path(), &empty_matcher());
+        assert_eq!(keep(Side::Local, &conflicts, &remove), (0, 1));
+        assert_eq!(find_conflicts(dir.path(), &empty_matcher()).len(), 2);
+    }
+
+    /// Issue #424: a permanent deletion always leaves a version behind.
+    #[test]
+    fn nothing_is_deleted_for_good_unless_a_version_stays() {
+        let dir = root();
+        let [doomed, survivor, working] =
+            ["doomed", "survivor", "working"].map(|name| dir.path().join(name));
+        let broken = |_: &Path| Err(io::ErrorKind::Unsupported.into());
+        for state in ["missing", "a symlink", "a folder"] {
+            write(dir.path(), "doomed");
+            match state {
+                "a symlink" => std::os::unix::fs::symlink(&doomed, &survivor).expect("link"),
+                "a folder" => fs::create_dir(&survivor).expect("mkdir"),
+                _ => {}
+            }
+            assert!(
+                delete_for_good(&doomed, &survivor, &working, &broken).is_err(),
+                "{state}"
+            );
+            assert!(doomed.is_file(), "{state}");
+            let _ = fs::remove_file(&survivor).or_else(|_| fs::remove_dir(&survivor));
+        }
+        assert!(delete_for_good(&doomed, &doomed, &working, &broken).is_err());
+        assert!(doomed.is_file());
+
+        write(dir.path(), "survivor");
+        delete_for_good(&doomed, &survivor, &working, &broken).expect("deleted");
+        assert!(!doomed.exists());
+    }
+
+    /// Issue #424: the rename replaces it, so it is never missing in between.
+    #[test]
+    fn the_working_file_is_left_for_the_rename() {
+        let dir = root();
+        write(dir.path(), "survivor");
+        write(dir.path(), "working");
+        let [survivor, working] = ["survivor", "working"].map(|name| dir.path().join(name));
+        let broken = |_: &Path| Err(io::ErrorKind::Unsupported.into());
+        delete_for_good(&working, &survivor, &working, &broken).expect("agreed");
+        assert!(working.is_file());
     }
 
     #[test]

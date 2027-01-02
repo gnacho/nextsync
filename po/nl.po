@@ -2203,14 +2203,6 @@ msgid "This folder has no synchronization journal yet, so every local file count
 msgstr "Deze map heeft nog geen synchronisatielogboek, dus elk lokaal bestand telt als nieuw. Externe wijzigingen zijn niet inbegrepen."
 
 #: src/ui/settings.rs
-msgid "Reduce transfer impact"
-msgstr "Impact van overdrachten verminderen"
-
-#: src/ui/settings.rs
-msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
-msgstr "Voert de synchronisatie-engine uit met idle I/O-prioriteit en lage CPU-prioriteit, zodat overdrachten de machine niet verzadigen. Het is een prioriteitshint, geen snelheidslimiet."
-
-#: src/ui/settings.rs
 msgid "Only sync on these Wi-Fi networks"
 msgstr "Alleen synchroniseren op deze Wi-Fi-netwerken"
 
@@ -2221,10 +2213,6 @@ msgstr "Netwerknamen gescheiden door komma's. Laat leeg om op elk netwerk te syn
 #: src/ui/settings.rs
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
-
-#: src/ui/settings.rs
-msgid "Transfers"
-msgstr "Overdrachten"
 
 #: src/core/scheduler.rs
 msgid "Waiting for an unmetered network connection"
@@ -3098,3 +3086,51 @@ msgstr "De externe map kon niet worden gecontroleerd. Als deze bestanden bevat, 
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "Nu {account} verbinden en {count} map(pen) ({folders}) synchroniseren?"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "Conflicterende kopieën: {count}. ‘Lokale versie behouden’ gebruikt de nieuwste."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} bytes"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "Behoud je nieuwste versie. De serverversie en de oudere kopieën gaan naar de prullenbak."
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "Behoud de serverversie. Alle conflicterende kopieën, met je wijzigingen, gaan naar de prullenbak."
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "Deze bestanden zijn gewijzigd. Controleer de lijst en probeer het opnieuw."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "De prullenbak kan niet worden gebruikt voor {name}. Om je versie te behouden, moeten deze bestanden ({count}) definitief worden verwijderd. Dit kan niet ongedaan worden gemaakt."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "De prullenbak kan niet worden gebruikt voor {name}. Om de serverversie te behouden, moeten deze conflicterende kopieën ({count}), met je wijzigingen, definitief worden verwijderd. Dit kan niet ongedaan worden gemaakt."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (serverversie)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Definitief verwijderen?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Definitief verwijderen"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Sommige bestanden konden niet worden verwijderd. Controleer de lijst."
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "De serverversie van {name} staat niet in deze map. Er is niets definitief verwijderd."

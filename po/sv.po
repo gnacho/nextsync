@@ -2203,14 +2203,6 @@ msgid "This folder has no synchronization journal yet, so every local file count
 msgstr "Den här mappen har ingen synkroniseringsjournal ännu, så varje lokal fil räknas som ny. Fjärrändringar ingår inte."
 
 #: src/ui/settings.rs
-msgid "Reduce transfer impact"
-msgstr "Minska överföringspåverkan"
-
-#: src/ui/settings.rs
-msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
-msgstr "Kör synkroniseringsmotorn med inaktiv I/O-prioritet och låg CPU-prioritet så att överföringar inte mättar datorn. Det är en prioritetshint, inte en hastighetsgräns."
-
-#: src/ui/settings.rs
 msgid "Only sync on these Wi-Fi networks"
 msgstr "Synkronisera endast i dessa Wi-Fi-nätverk"
 
@@ -2221,10 +2213,6 @@ msgstr "Nätverksnamn åtskilda av kommatecken. Lämna tomt för att synkroniser
 #: src/ui/settings.rs
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
-
-#: src/ui/settings.rs
-msgid "Transfers"
-msgstr "Överföringar"
 
 #: src/core/scheduler.rs
 msgid "Waiting for an unmetered network connection"
@@ -3098,3 +3086,51 @@ msgstr "Fjärrmappen kunde inte kontrolleras. Om den innehåller filer slås de 
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "Ansluta {account} och börja synkronisera {count} mapp(ar) ({folders}) nu?"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "Konfliktkopior: {count}. ”Behåll lokal” använder den nyaste."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} bytes"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "Behåll din nyaste version. Serverversionen och de äldre kopiorna flyttas till papperskorgen."
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "Behåll serverversionen. Alla konfliktkopior, med dina ändringar, flyttas till papperskorgen."
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "Filerna har ändrats. Kontrollera listan och försök igen."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "Papperskorgen kan inte användas för {name}. För att behålla din version måste dessa filer ({count}) tas bort permanent. Detta kan inte ångras."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "Papperskorgen kan inte användas för {name}. För att behålla serverversionen måste dessa konfliktkopior ({count}), med dina ändringar, tas bort permanent. Detta kan inte ångras."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (serverversion)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Ta bort permanent?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Ta bort permanent"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Vissa filer kunde inte tas bort. Kontrollera listan."
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "Serverversionen av {name} finns inte i den här mappen. Inget togs bort permanent."

@@ -2203,14 +2203,6 @@ msgid "This folder has no synchronization journal yet, so every local file count
 msgstr "Tato složka zatím nemá deník synchronizace, takže každý místní soubor se počítá jako nový. Vzdálené změny nejsou zahrnuty."
 
 #: src/ui/settings.rs
-msgid "Reduce transfer impact"
-msgstr "Snížit dopad přenosů"
-
-#: src/ui/settings.rs
-msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
-msgstr "Spouští synchronizační jádro s nečinnou prioritou V/E a nízkou prioritou CPU, aby přenosy nezahltily počítač. Je to nápověda priority, nikoli omezení rychlosti."
-
-#: src/ui/settings.rs
 msgid "Only sync on these Wi-Fi networks"
 msgstr "Synchronizovat pouze na těchto sítích Wi-Fi"
 
@@ -2221,10 +2213,6 @@ msgstr "Názvy sítí oddělené čárkou. Ponechte prázdné pro synchronizaci 
 #: src/ui/settings.rs
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
-
-#: src/ui/settings.rs
-msgid "Transfers"
-msgstr "Přenosy"
 
 #: src/core/scheduler.rs
 msgid "Waiting for an unmetered network connection"
@@ -3098,3 +3086,51 @@ msgstr "Vzdálenou složku se nepodařilo zkontrolovat. Pokud obsahuje soubory, 
 #: src/ui/setup.rs
 msgid "Connect {account} and start syncing {count} folder(s) ({folders}) now?"
 msgstr "Připojit {account} a začít nyní synchronizovat {count} složek ({folders})?"
+
+#: src/ui/conflict_resolver.rs
+msgid "{count} conflicted copies. Keep Local uses the newest one."
+msgstr "Konfliktní kopie: {count}. „Ponechat místní“ použije nejnovější."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} · {modified} · {size} bytes"
+msgstr "{name} · {modified} · {size} bajtů"
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep your newest version. The server version and the older copies go to the trash."
+msgstr "Ponechte svou nejnovější verzi. Verze na serveru a starší kopie se přesunou do koše."
+
+#: src/ui/conflict_resolver.rs
+msgid "Keep the server version. All the conflicted copies, with your changes, go to the trash."
+msgstr "Ponechte verzi na serveru. Všechny konfliktní kopie s vašimi změnami se přesunou do koše."
+
+#: src/ui/conflict_resolver.rs
+msgid "These files changed. Check the list and try again."
+msgstr "Tyto soubory se změnily. Zkontrolujte seznam a zkuste to znovu."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "Pro {name} nelze použít koš. Chcete-li ponechat svou verzi, je nutné tyto soubory ({count}) trvale smazat. Tuto akci nelze vrátit zpět."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "Pro {name} nelze použít koš. Chcete-li ponechat verzi na serveru, je nutné tyto konfliktní kopie ({count}) s vašimi změnami trvale smazat. Tuto akci nelze vrátit zpět."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (verze na serveru)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Trvale smazat?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Trvale smazat"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Některé soubory se nepodařilo smazat. Zkontrolujte seznam."
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "Verze souboru {name} ze serveru v této složce není. Nic nebylo trvale smazáno."
