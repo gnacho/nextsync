@@ -635,12 +635,8 @@ fn render(
             | AppState::Error
     ) && !snapshot.message.is_empty()
     {
-        // The subtitle is markup, and this message can quote an error.
-        if snapshot.state == AppState::KeyringUnavailable {
-            parts.push(glib::markup_escape_text(&snapshot.message).to_string());
-        } else {
-            parts.push(snapshot.message.clone());
-        }
+        // The subtitle is markup, and these can quote an error or name a folder.
+        parts.push(glib::markup_escape_text(&snapshot.message).to_string());
     } else if snapshot.state == AppState::SyncQueued && !snapshot.message.is_empty() {
         // Issue #165: surface the specific reason the run is queued (e.g.
         // waiting behind the shared permit) instead of the generic
@@ -935,9 +931,10 @@ mod tests {
         });
     }
 
-    /// Issue #494: the quoted error cannot break the subtitle's markup.
+    /// Issues #494 and #506: a quoted error or the name of a folder cannot break
+    /// the subtitle's markup.
     #[test]
-    fn a_keyring_error_is_escaped_in_the_row() {
+    fn a_message_is_escaped_in_the_row() {
         crate::ui::test_helpers::gtk_smoke(|| {
             let folder = FolderConfig {
                 id: "f1".to_string(),
@@ -954,11 +951,14 @@ mod tests {
                 None,
                 None,
             );
-            state.set(AppState::KeyringUnavailable, "bus <closed> & gone");
-            assert_eq!(
-                row.row.subtitle().as_deref(),
-                Some("bus &lt;closed&gt; &amp; gone")
-            );
+            for attention in [AppState::KeyringUnavailable, AppState::Error] {
+                state.set(attention, "bus <closed> & gone");
+                assert_eq!(
+                    row.row.subtitle().as_deref(),
+                    Some("bus &lt;closed&gt; &amp; gone")
+                );
+                state.set(AppState::Syncing, "");
+            }
         });
     }
 

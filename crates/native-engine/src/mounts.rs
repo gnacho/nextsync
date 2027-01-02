@@ -39,23 +39,46 @@ pub fn is_mount_point(path: &Path) -> std::io::Result<bool> {
         )
     } != 0;
     if failed {
-        let error = std::io::Error::last_os_error();
-        // Missing from the kernel, or kept away by a sandbox.
-        return match error.raw_os_error() {
-            Some(libc::ENOSYS | libc::EPERM) => Ok(false),
-            _ => Err(error),
-        };
+        return no_answer(std::io::Error::last_os_error());
     }
     // SAFETY: all zeros is a valid value, and the call filled it in.
     let found = unsafe { found.assume_init() };
     Ok(found.stx_attributes & libc::STATX_ATTR_MOUNT_ROOT as u64 != 0)
 }
 
-/// Whether the file or folder found at the path of `row` can be what was
-/// synchronized there, or a later version. An older file cannot: it is one that
-/// the mount hid.
-pub fn still_here(row: &DbEntry, is_dir: bool, mtime: i64) -> bool {
-    row.is_dir == is_dir && (is_dir || mtime >= row.mtime || same_mtime(mtime, Some(row.mtime)))
+/// The question is missing from the kernel, or kept away by a sandbox.
+fn no_answer(error: std::io::Error) -> std::io::Result<bool> {
+    match error.raw_os_error() {
+        Some(libc::ENOSYS | libc::EPERM) => Ok(false),
+        _ => Err(error),
+    }
+}
+
+/// What became of a synchronized file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// It is the same file, not a copy.
+    Same,
+    /// It is here, as a copy or in a later version.
+    Here,
+    /// The server does not have it any more, so there is nothing to lose.
+    Gone,
+    Missing,
+}
+
+impl Found {
+    /// What the file at the path of `row` is. An older one is not what was
+    /// synchronized there: it is one that the mount hid.
+    pub fn at_its_path(row: &DbEntry, inode: u64, size: u64, mtime: i64) -> Self {
+        let same_time = same_mtime(mtime, Some(row.mtime));
+        if same_time && inode == row.inode && size == row.size {
+            Self::Same
+        } else if same_time || mtime >= row.mtime {
+            Self::Here
+        } else {
+            Self::Missing
+        }
+    }
 }
 
 /// Whether `path` is one of `folders` or below one.
@@ -69,8 +92,9 @@ pub fn covers(folders: &[String], path: &str) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mounts {
     folders: BTreeSet<String>,
-    /// The folders left alone that the user was told about.
-    told: BTreeSet<String>,
+    /// The folders left alone, with the mount points in them.
+    #[serde(default)]
+    held: BTreeSet<String>,
 }
 
 impl Mounts {
@@ -102,39 +126,53 @@ impl Mounts {
             ..Self::default()
         });
         mounts.folders.retain(|folder| !ignored(folder));
+        mounts.held.retain(|folder| !ignored(folder));
         Ok(mounts)
     }
 
-    pub fn folders(&self) -> &BTreeSet<String> {
-        &self.folders
-    }
-
     /// The folders to leave alone now that the mount points are `now`: those
-    /// that started or stopped being one and have a row in `journal` below them
-    /// that is not `safe`.
+    /// that started or stopped being one and lack a file of `journal`.
+    ///
+    /// One that was left alone before does not go on because there is a mount
+    /// again, which can be another disk. Without all its files, at least half of
+    /// them have to be the same ones. Copies do not count for that, or the files
+    /// that are still to be copied would be deleted. Folders never count: there
+    /// is nothing in them to lose.
     pub fn changed<'a>(
         &self,
         now: &BTreeSet<String>,
         journal: &'a [DbEntry],
-        safe: impl Fn(&'a DbEntry) -> bool,
+        find: impl Fn(&'a DbEntry) -> Found,
     ) -> Vec<String> {
         let mut changed: Vec<String> = Vec::new();
+        if self.is_settled(now) {
+            return changed;
+        }
+        let differ = self.folders.symmetric_difference(now);
         // Sorted, so a folder comes before those in it.
-        for folder in self.folders.symmetric_difference(now) {
-            if !covers(&changed, folder)
-                && journal
-                    .iter()
-                    .any(|row| within(&row.path, folder) && !safe(row))
-            {
+        for folder in differ.chain(&self.held).collect::<BTreeSet<_>>() {
+            if covers(&changed, folder) {
+                continue;
+            }
+            let files = journal
+                .iter()
+                .filter(|row| !row.is_dir && within(&row.path, folder));
+            let found: Vec<Found> = files.map(&find).filter(|f| *f != Found::Gone).collect();
+            let as_before = self.folders.contains(folder) == now.contains(folder);
+            let same = found.iter().filter(|f| **f == Found::Same).count();
+            if found.contains(&Found::Missing) && !(as_before && same * 2 >= found.len()) {
                 changed.push(folder.clone());
             }
         }
         changed
     }
 
-    /// [`Self::changed`] for a run. A file is safe while it is here, also under
-    /// another name, and when the server does not have it any more, because
-    /// then there is nothing to lose.
+    /// Whether no folder can have to be left alone.
+    pub fn is_settled(&self, now: &BTreeSet<String>) -> bool {
+        self.held.is_empty() && self.folders == *now
+    }
+
+    /// [`Self::changed`] for a run, which also knows a file by another name.
     pub(crate) fn changed_in_run(
         &self,
         now: &BTreeSet<String>,
@@ -143,26 +181,23 @@ impl Mounts {
         complete: bool,
         journal: &[DbEntry],
     ) -> Vec<String> {
-        if self.folders == *now {
+        if self.is_settled(now) {
             return Vec::new();
         }
-        let here: BTreeMap<&str, &LocalEntry> = local.iter().map(|l| (l.rel.as_str(), l)).collect();
+        let files = || local.iter().filter(|l| !l.is_dir);
+        let here: BTreeMap<&str, &LocalEntry> = files().map(|l| (l.rel.as_str(), l)).collect();
         let on_server: HashSet<&str> = remote.iter().map(|r| r.path.as_str()).collect();
-        let version = |is_dir: bool, inode, size, mtime| {
-            let (size, mtime) = if is_dir { (0, 0) } else { (size, mtime) };
-            (is_dir, inode, size, mtime)
-        };
-        let versions: HashSet<_> = local
-            .iter()
-            .map(|l| version(l.is_dir, l.inode, l.size, l.mtime))
-            .collect();
+        let versions: HashSet<_> = files().map(|l| (l.inode, l.size, l.mtime)).collect();
         self.changed(now, journal, |row| {
-            (complete && !on_server.contains(row.path.as_str()))
-                || here
-                    .get(row.path.as_str())
-                    .is_some_and(|l| still_here(row, l.is_dir, l.mtime))
-                || (row.inode != 0
-                    && versions.contains(&version(row.is_dir, row.inode, row.size, row.mtime)))
+            if complete && !on_server.contains(row.path.as_str()) {
+                Found::Gone
+            } else if row.inode != 0 && versions.contains(&(row.inode, row.size, row.mtime)) {
+                Found::Same
+            } else {
+                here.get(row.path.as_str()).map_or(Found::Missing, |l| {
+                    Found::at_its_path(row, l.inode, l.size, l.mtime)
+                })
+            }
         })
     }
 
@@ -170,17 +205,10 @@ impl Mounts {
     /// they are what they were.
     pub(crate) fn update(&mut self, now: &BTreeSet<String>, left_alone: &[String]) {
         self.folders.retain(|folder| covers(left_alone, folder));
+        // With the disks mounted below them, which have to be back as well.
+        self.held = self.folders.iter().chain(left_alone).cloned().collect();
         let settled = now.iter().filter(|folder| !covers(left_alone, folder));
         self.folders.extend(settled.cloned());
-        self.told.retain(|folder| left_alone.contains(folder));
-    }
-
-    /// Those the user has not been told about.
-    pub(crate) fn tell(&mut self, left_alone: &[String]) -> Vec<String> {
-        let news = left_alone.iter().filter(|f| !self.told.contains(*f));
-        let news: Vec<String> = news.cloned().collect();
-        self.told.extend(news.iter().cloned());
-        news
     }
 }
 
@@ -190,6 +218,7 @@ mod tests {
     use crate::local::MOUNTED;
     use crate::support::Server;
     use crate::{Engine, EngineConfig, NullSink, Provider, SyncSummary};
+    use std::os::unix::fs::MetadataExt;
     use std::path::PathBuf;
 
     /// A synchronized folder whose mounts are simulated: what a mount hides or
@@ -316,7 +345,7 @@ mod tests {
             assert_eq!(writes, ["DELETE docs/o1", "PUT docs/o3"]);
             for _ in 0..2 {
                 let later = case.run();
-                assert!(later.mounts_changed.is_empty(), "told twice");
+                assert_eq!(later.mounts_changed, ["docs/sub"]);
                 assert_eq!(later.downloaded, 0);
             }
             assert!(case.writes().is_empty());
@@ -326,6 +355,7 @@ mod tests {
             case.swap_back("docs/sub");
             case.mounts(&before);
             let back = case.run();
+            assert!(back.mounts_changed.is_empty());
             assert_eq!((back.downloaded, back.conflicts), (2, 0), "{back:?}");
             assert!(case.writes().is_empty());
             assert_eq!(case.read("docs/sub/a").unwrap(), "changed on the server");
@@ -557,6 +587,197 @@ mod tests {
         case.run();
         assert!(held() && case.server.exists("docs/sub/a"));
         assert!(case.writes().is_empty());
+    }
+
+    /// A folder without files is not a loss, so it holds nothing back (#506).
+    #[test]
+    fn an_empty_folder_that_is_missing_holds_nothing_back() {
+        let case = Case::synced(&["sub/a", "sub/in/b", "k"], &[]);
+        case.swap("sub");
+        case.mounts(&["sub"]);
+        case.write("sub/fresh", "on the new disk");
+        assert_eq!(case.run().mounts_changed, ["sub"]);
+        // The way out: the files are deleted on the server, their folders stay.
+        case.server.remove("sub/a");
+        case.server.remove("sub/in/b");
+        case.server.take_log();
+        let run = case.run();
+        assert!(run.mounts_changed.is_empty(), "{run:?}");
+        assert!(case.writes().contains(&"PUT sub/fresh".to_string()));
+        // Nothing is left of the old folder one run later.
+        case.run();
+        assert_eq!(case.writes(), ["DELETE sub/in"]);
+        assert_eq!(case.run().errors, 0);
+        assert!(case.writes().is_empty());
+    }
+
+    /// The other way out: the files are copied to the new disk, one by one. What
+    /// was copied so far does not decide about the rest.
+    #[test]
+    fn copying_the_files_to_the_new_disk_ends_it() {
+        for before in [vec![], vec!["sub"]] {
+            let case = Case::synced(&["sub/a", "sub/b", "sub/c", "sub/in/d"], &before);
+            case.server.mkdir("sub/empty");
+            case.run();
+            case.server.take_log();
+            case.swap("sub");
+            if !before.is_empty() {
+                // Unplugged, before the new disk takes its place.
+                case.mounts(&[]);
+                case.run();
+            }
+            case.mounts(&["sub"]);
+            std::fs::create_dir(case.path("sub/in")).unwrap();
+            for file in ["a", "b", "c", "in/d"] {
+                assert_eq!(case.run().mounts_changed, ["sub"], "{before:?} {file}");
+                assert!(case.writes().is_empty());
+                let (from, to) = (
+                    case.dir.path().join("away").join(file),
+                    format!("sub/{file}"),
+                );
+                std::fs::copy(&from, case.path(&to)).unwrap();
+                let time = std::fs::metadata(&from).unwrap();
+                case.age(&case.path(&to), time.mtime());
+            }
+            assert!(case.run().mounts_changed.is_empty());
+            for file in ["sub/a", "sub/b", "sub/c", "sub/in/d"] {
+                assert!(case.server.exists(file), "{file}");
+            }
+            case.write("sub/fresh", "x");
+            case.run();
+            assert!(case.server.exists("sub/fresh"));
+        }
+    }
+
+    /// What is new on the server in a folder that is missing here stays there.
+    #[test]
+    fn a_new_file_in_a_missing_empty_folder_is_downloaded() {
+        let case = Case::synced(&["sub/a"], &[]);
+        case.server.mkdir("sub/empty");
+        case.run();
+        case.swap("sub");
+        case.mounts(&["sub"]);
+        case.run();
+        case.server.write("sub/empty/new", "new");
+        case.server.remove("sub/a");
+        case.run();
+        case.run();
+        assert!(case.server.exists("sub/empty/new"));
+        assert_eq!(case.read("sub/empty/new").unwrap(), "new");
+    }
+
+    /// A folder that is left alone does not go on because there is a mount
+    /// again. It has to be the one with the files.
+    #[test]
+    fn another_disk_does_not_end_it() {
+        for stranger in [false, true] {
+            let case = Case::synced(&FILES, &["docs/sub"]);
+            case.swap("docs/sub");
+            case.mounts(&[]);
+            case.run();
+            case.mounts(&["docs/sub"]);
+            if stranger {
+                case.write("docs/sub/stranger", "not to be uploaded");
+                // The same name with a later date says nothing about the rest.
+                case.write("docs/sub/a", "of the other disk");
+            }
+            for _ in 0..3 {
+                assert_eq!(case.run().mounts_changed, ["docs/sub"]);
+            }
+            assert!(case.writes().is_empty());
+
+            case.swap_back("docs/sub");
+            std::fs::remove_file(case.path("docs/sub/a")).unwrap();
+            assert!(case.run().mounts_changed.is_empty());
+            assert_eq!(case.writes(), ["DELETE docs/sub/a"]);
+        }
+    }
+
+    /// The disk is back with fewer files. Few of them do not tell that the rest
+    /// was deleted.
+    #[test]
+    fn half_of_the_files_have_to_be_the_same() {
+        for (gone, goes_on) in [(2, true), (3, false)] {
+            let case = Case::synced(&["sub/1", "sub/2", "sub/3", "sub/4", "k"], &["sub"]);
+            case.swap("sub");
+            case.mounts(&[]);
+            case.run();
+            case.swap_back("sub");
+            case.mounts(&["sub"]);
+            for n in 1..=gone {
+                std::fs::remove_file(case.path(&format!("sub/{n}"))).unwrap();
+            }
+            assert_eq!(case.run().mounts_changed.is_empty(), goes_on);
+            assert_eq!(case.writes().len(), if goes_on { gone } else { 0 });
+        }
+    }
+
+    /// A disk mounted in a folder of another disk, both gone. Only the outer one
+    /// is back as it was.
+    #[test]
+    fn each_disk_has_to_be_back() {
+        let files = ["a/1", "a/2", "a/3", "a/b/4", "a/b/5"];
+        let case = Case::synced(&files, &["a", "a/b"]);
+        case.swap("a");
+        case.mounts(&[]);
+        assert_eq!(case.run().mounts_changed, ["a"]);
+        case.swap_back("a");
+        case.swap("a/b");
+        case.mounts(&["a", "a/b"]);
+        assert_eq!(case.run().mounts_changed, ["a/b"]);
+        assert!(case.writes().is_empty());
+        case.swap_back("a/b");
+        assert!(case.run().mounts_changed.is_empty());
+        assert!(files.iter().all(|file| case.server.exists(file)));
+    }
+
+    /// Another mount that changes says nothing about this one.
+    #[test]
+    fn a_deletion_next_to_a_changed_mount_is_a_deletion() {
+        let case = Case::synced(&["old/a", "old/b", "sub/c", "k"], &["old"]);
+        case.swap("sub");
+        case.mounts(&["old", "sub"]);
+        std::fs::remove_file(case.path("old/a")).unwrap();
+        assert_eq!(case.run().mounts_changed, ["sub"]);
+        assert_eq!(case.writes(), ["DELETE old/a"]);
+        assert!(case.server.exists("sub/c"));
+    }
+
+    /// Without the question there are no mounts, and a deletion is one.
+    #[test]
+    fn a_kernel_without_an_answer_holds_nothing_back() {
+        for code in [libc::ENOSYS, libc::EPERM] {
+            assert!(!no_answer(std::io::Error::from_raw_os_error(code)).unwrap());
+        }
+        assert!(no_answer(std::io::Error::from_raw_os_error(libc::EIO)).is_err());
+        let case = Case::synced(&["sub/a", "k"], &[]);
+        case.swap("sub");
+        assert!(case.run().mounts_changed.is_empty());
+        assert_eq!(case.writes(), ["DELETE sub/a"]);
+    }
+
+    /// The same disk has another device number after each start. Here the whole
+    /// folder moves to another file system.
+    #[test]
+    fn a_new_device_number_is_not_a_change() {
+        let case = Case::synced(&FILES, &["docs/sub"]);
+        let Ok(other) = tempfile::tempdir_in("/dev/shm") else {
+            return;
+        };
+        let device = || std::fs::metadata(case.path("docs/sub")).unwrap().dev();
+        let before = device();
+        let copied = std::process::Command::new("cp")
+            .arg("-a")
+            .args([case.path(""), other.path().join("root")])
+            .status();
+        assert!(copied.unwrap().success());
+        std::fs::remove_dir_all(case.path("")).unwrap();
+        std::os::unix::fs::symlink(other.path().join("root"), case.dir.path().join("root"))
+            .unwrap();
+        assert_ne!(device(), before);
+        std::fs::remove_file(case.path("docs/sub/a")).unwrap();
+        assert!(case.run().mounts_changed.is_empty());
+        assert_eq!(case.writes(), ["DELETE docs/sub/a"]);
     }
 
     /// The real question to the kernel, without the simulation.

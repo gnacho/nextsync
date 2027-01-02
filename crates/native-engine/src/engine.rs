@@ -531,7 +531,7 @@ pub struct SyncSummary {
     /// form that can be shown. Only those not reported by an earlier run (#451).
     pub not_synced_local: Vec<String>,
     /// Folders left alone because a disk was mounted or removed there, in a
-    /// form that can be shown. Only those not reported by an earlier run (#506).
+    /// form that can be shown. Every run reports them, as long as it lasts (#506).
     pub mounts_changed: Vec<String>,
     /// Files and folders the server has no room for (507, #391).
     pub over_quota: u32,
@@ -1453,12 +1453,8 @@ impl Engine {
                 db.set_meta(TOLD_UNSYNCED, &now_told)?;
             }
         }
-        for dir in mounts.tell(&left_alone) {
-            let dir = crate::unsynced_local::shown(Path::new(&dir));
-            eprintln!("{dir}: left alone, a disk was mounted or removed there");
-            summary.mounts_changed.push(dir);
-        }
-        mounts.store(&db)?;
+        let shown = |dir: &String| crate::unsynced_local::shown(Path::new(dir));
+        summary.mounts_changed = left_alone.iter().map(shown).collect();
         summary.not_synced_local = news.names;
         summary.deletions_held_by.extend(news.holding);
         db.set_meta("last_sync", &crate::http::now_epoch().to_string())?;

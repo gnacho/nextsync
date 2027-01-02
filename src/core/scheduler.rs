@@ -220,6 +220,12 @@ pub trait SyncRunner {
     fn take_another_sync_needed(&mut self) -> bool {
         false
     }
+
+    /// The folders that are not synchronized now because a disk was mounted or
+    /// removed there, for display (#506).
+    fn folders_left_alone(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// A deletion-guard alert that blocks synchronization until reviewed.
@@ -1273,10 +1279,12 @@ impl SchedulerInner {
                 self.ever_synced = true;
                 self.last_outcome = Some(SyncOutcome::Conflict);
                 self.server_failure = None;
-                self.state.set(
-                    AppState::IdleOk,
-                    t("Synchronized with conflicts — review the log"),
-                );
+                if !self.show_left_alone() {
+                    self.state.set(
+                        AppState::IdleOk,
+                        t("Synchronized with conflicts — review the log"),
+                    );
+                }
                 (true, true)
             }
             SyncOutcome::AuthFailed => {
@@ -1733,6 +1741,8 @@ impl SchedulerInner {
                 .set(AppState::AuthRequired, self.credentials_rejected());
         } else if self.last_outcome == Some(SyncOutcome::AnotherUser) {
             self.show_another_user();
+        } else if self.show_left_alone() {
+            // Issue #506: part of the folder has no copy on the server now.
         } else if self.manual_only() {
             self.state.set(
                 AppState::IdleManualOnly,
@@ -1755,6 +1765,17 @@ impl SchedulerInner {
         } else {
             self.state.set(AppState::IdleOk, t("Synchronized"));
         }
+    }
+
+    /// Name the folders that are left alone, unless the last run failed.
+    fn show_left_alone(&mut self) -> bool {
+        let folders = self.runner.folders_left_alone();
+        if folders.is_empty() || self.last_outcome == Some(SyncOutcome::Failed) {
+            return false;
+        }
+        let message = crate::nextcloud::native_runner::left_alone_message(&folders);
+        self.state.set(AppState::Error, message);
+        true
     }
 
     fn show_another_user(&mut self) {
@@ -2071,6 +2092,7 @@ mod tests {
         pending: Option<Box<dyn FnOnce(SyncResult)>>,
         cancelled: bool,
         another_sync_needed: bool,
+        left_alone: Vec<String>,
         approvals: Vec<DeleteApproval>,
     }
 
@@ -2088,6 +2110,10 @@ mod tests {
 
         fn take_another_sync_needed(&mut self) -> bool {
             std::mem::take(&mut self.0.borrow_mut().another_sync_needed)
+        }
+
+        fn folders_left_alone(&self) -> Vec<String> {
+            self.0.borrow().left_alone.clone()
         }
 
         fn cancel(&mut self) {
@@ -2209,6 +2235,44 @@ mod tests {
             error: Some(error.to_owned()),
             server_failure: None,
         });
+    }
+
+    /// Issue #506: the folder does not look synchronized while part of it is not,
+    /// also with automatic synchronization off.
+    #[test]
+    fn a_folder_left_alone_shows_until_it_goes_on() {
+        for settings in [auto_settings(), TriggerSettings::default()] {
+            let (scheduler, source, runner) = make_scheduler_with(None, settings);
+            let run = |outcome, left_alone: &[&str]| {
+                scheduler.request(Trigger::Manual);
+                run_idle(&source);
+                runner.0.borrow_mut().left_alone =
+                    left_alone.iter().map(|f| f.to_string()).collect();
+                finish(&runner, outcome);
+                let ended = scheduler.state().snapshot();
+                run_idle(&source); // cooldown
+                let rest = scheduler.state().snapshot();
+                assert_eq!(
+                    ended.message.contains("old disk"),
+                    rest.message.contains("old disk")
+                );
+                rest
+            };
+            for outcome in [SyncOutcome::Success, SyncOutcome::Conflict] {
+                let held = run(outcome, &["docs/old disk"]);
+                assert_eq!(held.state, AppState::Error);
+                assert!(
+                    held.message.ends_with("as it was: docs/old disk"),
+                    "{held:?}"
+                );
+            }
+            let failed = run(SyncOutcome::Failed, &["docs/old disk"]);
+            assert!(
+                !failed.message.contains("old disk"),
+                "the failure comes first"
+            );
+            assert_ne!(run(SyncOutcome::Success, &[]).state, AppState::Error);
+        }
     }
 
     #[test]

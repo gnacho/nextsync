@@ -23,7 +23,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use native_engine::db::DbEntry;
-use native_engine::mounts::{covers, is_mount_point, still_here};
+use native_engine::mounts::{covers, is_mount_point, Found};
 use native_engine::unsynced_local::{can_travel, key, Trace};
 use serde::{Deserialize, Serialize};
 
@@ -317,7 +317,7 @@ pub fn scan_known_files(root: &Path, matcher: &ExclusionMatcher) -> Vec<Manifest
         return files;
     }
     let before = native_engine::db::peek_mounts(&journal).ok().flatten();
-    let before = before.filter(|before| *before.folders() != mounts);
+    let before = before.filter(|before| !before.is_settled(&mounts));
     if left_out.is_empty() && before.is_none() {
         return files;
     }
@@ -329,18 +329,16 @@ pub fn scan_known_files(root: &Path, matcher: &ExclusionMatcher) -> Vec<Manifest
         return files;
     };
     if let Some(before) = before {
-        let times: HashMap<&str, i64> = files
-            .iter()
-            .map(|file| (file.path.as_str(), file.mtime as i64))
-            .collect();
         let left_alone = before.changed(&mounts, &entries, |row| {
-            row.path.split('/').any(|name| matcher.matches_name(name))
-                || if row.is_dir {
-                    root.join(&row.path).is_dir()
-                } else {
-                    let time = times.get(row.path.as_str());
-                    time.is_some_and(|mtime| still_here(row, false, *mtime))
+            if row.path.split('/').any(|name| matcher.matches_name(name)) {
+                return Found::Gone;
+            }
+            match fs::symlink_metadata(root.join(&row.path)) {
+                Ok(file) if file.is_file() => {
+                    Found::at_its_path(row, file.ino(), file.len(), file.mtime())
                 }
+                _ => Found::Missing,
+            }
         });
         files.retain(|file| !covers(&left_alone, &file.path));
         let hidden = |row: &&DbEntry| !row.is_dir && covers(&left_alone, &row.path);
@@ -1229,7 +1227,7 @@ mod tests {
         let db = native_engine::StateDb::open(&dir.path().join(".nextsync/state.db")).expect("db");
         let rows = db.load_all().expect("entries");
         let folder = rows[0].path.split('/').next().expect("folder").to_string();
-        let mounts = format!(r#"{{"folders":["{folder}"],"told":[]}}"#);
+        let mounts = format!(r#"{{"folders":["{folder}"]}}"#);
         db.set_meta("mounts", &mounts).expect("mounts");
         for instead in [false, true] {
             if instead {
@@ -1245,8 +1243,12 @@ mod tests {
             assert_eq!(hidden.count(), 10);
         }
 
-        db.set_meta("mounts", r#"{"folders":[],"told":[]}"#)
-            .expect("mounts");
+        // Nor after another disk took its place.
+        let held = format!(r#"{{"folders":[],"held":["{folder}"]}}"#);
+        db.set_meta("mounts", &held).expect("mounts");
+        assert!(guard.check().is_none());
+
+        db.set_meta("mounts", r#"{"folders":[]}"#).expect("mounts");
         assert_eq!(guard.check().expect("alert").missing_paths.len(), 10);
     }
 
