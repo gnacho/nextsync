@@ -70,7 +70,9 @@ fn a_full_quota_is_asked_once_per_run_and_stops_nothing_else() {
         let (server, root, cfg) = full(chunked, chunks);
         let summary = run(cfg.clone());
         assert_eq!(summary.exit, ExitState::Failed);
-        assert_eq!(summary.errors, 1);
+        assert_eq!((summary.errors, summary.over_quota), (1, 1));
+        // A 5xx that does not pass on its own is not shown as a broken server.
+        assert_eq!(summary.server_failure, None);
         assert!(!summary.another_sync_needed);
         assert_eq!(count(&server.take_log(), method), 1, "{method}");
         assert!(!server.exists("gone.txt") && !server.exists("big.bin"));
