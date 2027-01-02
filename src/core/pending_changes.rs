@@ -10,9 +10,10 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::SystemTime;
 
-use crate::core::delete_guard::{is_sync_database_name, DeleteGuardManifest};
+use crate::core::delete_guard::{is_sync_database_name, scan_known_files, DeleteGuardManifest};
 use crate::core::exclusions::ExclusionMatcher;
 use crate::storage::config::{expanduser, folder_fingerprint, AccountConfig, FolderConfig};
+use native_engine::unsynced_local::can_travel;
 
 /// Rows rendered per kind before the "and N more" line kicks in.
 pub const PENDING_LIST_CAP: usize = 50;
@@ -41,7 +42,8 @@ impl PendingChanges {
 /// Walk the local tree returning relative paths with modification times.
 ///
 /// Same skipping rules as the delete guard: directories and symlinks are
-/// ignored, journal databases and excluded names never count.
+/// ignored, journal databases and excluded names never count. Nothing with a
+/// name that cannot be synchronized will be uploaded either (issue #451).
 pub fn scan_local_files_with_times(
     root: &Path,
     matcher: &ExclusionMatcher,
@@ -57,6 +59,9 @@ pub fn scan_local_files_with_times(
             Err(_) => continue,
         };
         for child in children.flatten() {
+            if !can_travel(&child.file_name()) {
+                continue;
+            }
             let name = child.file_name().to_string_lossy().into_owned();
             if is_sync_database_name(&name) || matcher.matches_name(&name) {
                 continue;
@@ -176,10 +181,15 @@ pub fn pending_for_folder(
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let current = scan_local_files_with_times(&root, &matcher);
     let previous_paths: Vec<String> = data.files.iter().map(|file| file.path.clone()).collect();
-    (
-        compute_pending_changes(&previous_paths, &current, baseline_time),
-        true,
-    )
+    let mut changes = compute_pending_changes(&previous_paths, &current, baseline_time);
+    if !changes.deleted.is_empty() {
+        let here: HashSet<String> = scan_known_files(&root, &matcher)
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        changes.deleted.retain(|path| !here.contains(path));
+    }
+    (changes, true)
 }
 
 #[cfg(test)]
@@ -323,9 +333,47 @@ mod tests {
         assert_eq!(changes.created, ["b.txt", "c.txt"]);
         assert_eq!(changes.deleted, ["a.txt"]);
 
+        // A file that is still here under a bad name is no deletion (#451).
+        use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+        let bad = dir.path().join(std::ffi::OsStr::from_bytes(b"\xff"));
+        std::fs::write(&bad, "x").expect("write");
+        std::fs::create_dir(dir.path().join(".nextsync")).expect("mkdir");
+        native_engine::StateDb::open(&dir.path().join(".nextsync/state.db"))
+            .expect("db")
+            .upsert(&native_engine::db::DbEntry {
+                path: "a.txt".into(),
+                is_dir: false,
+                size: 1,
+                mtime: 0,
+                inode: std::fs::metadata(&bad).expect("meta").ino(),
+                etag: "e".into(),
+                fileid: None,
+            })
+            .expect("upsert");
+        let (changes, _) = pending_for_folder(&account, &folder);
+        assert!(!changes.created.iter().any(|path| path.contains('\u{fffd}')));
+        assert!(changes.deleted.is_empty());
+
         match previous {
             Some(value) => std::env::set_var("XDG_STATE_HOME", value),
             None => std::env::remove_var("XDG_STATE_HOME"),
         }
+    }
+
+    /// Issue #451: neither an upload nor a deletion is waiting.
+    #[test]
+    fn a_name_that_cannot_be_synchronized_is_not_pending() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempdir().expect("tempdir");
+        for name in [&b"a\xf1o.txt"[..], b"a\\b.txt", b"good.txt"] {
+            let path = dir.path().join(std::ffi::OsStr::from_bytes(name));
+            std::fs::write(path, "x").expect("write");
+        }
+        let bad = dir.path().join(std::ffi::OsStr::from_bytes(b"\xff"));
+        std::fs::create_dir(&bad).expect("mkdir");
+        std::fs::write(bad.join("in.txt"), "x").expect("write");
+        let scanned = scan_local_files_with_times(dir.path(), &matcher());
+        let names: Vec<&str> = scanned.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(names, ["good.txt"]);
     }
 }

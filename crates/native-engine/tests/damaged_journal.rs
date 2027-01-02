@@ -438,6 +438,41 @@ fn an_upload_without_an_answer_survives_a_rebuild() {
     assert!(synced.holds("edited here again"));
 }
 
+/// What a name that cannot travel keeps on the server (#451) is remembered
+/// along with the uploads to confirm, and a rebuild loses neither.
+#[test]
+fn held_names_and_uploads_survive_a_rebuild_together() {
+    let synced = Synced::new();
+    let bad = synced.root.path().join("sub/a\\o");
+    std::fs::rename(synced.local(3), &bad).unwrap();
+    synced.sync();
+    // Saved by an editor: only the memory says which file it was.
+    std::fs::write(synced.root.path().join("sub/save"), "saved, and longer").unwrap();
+    std::fs::rename(synced.root.path().join("sub/save"), &bad).unwrap();
+    synced.server.process_uploads();
+    std::fs::write(synced.root.path().join("sub/new.txt"), "only here").unwrap();
+    assert_eq!(synced.sync().uploaded, 1);
+    std::fs::write(synced.local(1), "edited here").unwrap();
+    synced.server.lose_the_next_upload_answer();
+    synced.sync();
+    repeat(&synced.journal(), 0..1);
+    synced.server.remove("docs/sub/new.txt");
+    synced.server.set_processing(&path_on_server(1), false);
+
+    let summary = synced.sync();
+
+    assert!(summary.journal_rebuilt.is_some());
+    assert_eq!((summary.deleted_local, summary.conflicts), (0, 0));
+    assert_eq!((summary.uploaded, summary.deleted_remote), (0, 0));
+    assert!(synced.holds("only here") && synced.holds("edited here"));
+    assert!(synced.server.exists(&path_on_server(3)));
+    // It was the name that kept it.
+    std::fs::remove_file(bad).unwrap();
+    synced.sync();
+    synced.sync();
+    assert!(!synced.server.exists(&path_on_server(3)));
+}
+
 /// The user is told by the first run that ends, even if it has to go on.
 #[test]
 fn an_unfinished_recovery_is_told_once() {

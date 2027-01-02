@@ -3206,6 +3206,14 @@ msgstr "Le nom d'utilisateur appartient à un autre utilisateur"
 msgid "Synchronization blocked: the user name belongs to another user"
 msgstr "Synchronisation bloquée : le nom d'utilisateur appartient à un autre utilisateur"
 
+#: src/nextcloud/native_runner.rs
+msgid "not synchronized, rename them without backslashes or unreadable characters"
+msgstr "non synchronisés, renommez-les sans barre oblique inverse ni caractère illisible"
+
+#: src/nextcloud/native_runner.rs
+msgid "not uploaded, the storage on the server is full"
+msgstr "non envoyés, l'espace de stockage du serveur est plein"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "Le dossier distant par défaut chevaucherait un dossier déjà synchronisé. Choisissez un dossier distant."
 

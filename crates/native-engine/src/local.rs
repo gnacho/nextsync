@@ -1,5 +1,6 @@
 //! Local filesystem scan.
 
+use crate::unsynced_local::{can_travel, key, shown, Trace, Unsynced};
 use crate::{EngineConfig, Error, Result};
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
@@ -14,44 +15,63 @@ pub struct LocalEntry {
     pub inode: u64,
 }
 
+/// What is in the synchronized folder.
+pub(crate) struct Scan {
+    pub entries: Vec<LocalEntry>,
+    /// What is there too, under a name that cannot travel (#451).
+    pub unsynced: Vec<Unsynced>,
+}
+
 pub fn scan_local(root: &Path, cfg: &EngineConfig) -> Result<Vec<LocalEntry>> {
+    scan_all(root, cfg).map(|found| found.entries)
+}
+
+pub(crate) fn scan_all(root: &Path, cfg: &EngineConfig) -> Result<Scan> {
     scan(root, cfg, |_| {})
 }
 
-/// The scan behind [`scan_local`]. `seen` gets each entry as soon as it is
+/// The scan behind [`scan_all`]. `seen` gets each entry as soon as it is
 /// noted, so that the tests can change the tree at that very moment.
 ///
 /// Whatever the scan leaves out looks like a deletion and would be deleted
 /// from the server. So there is no depth limit (#387), and a folder that is
 /// moved while it is being read is an error instead of an empty folder.
 /// Symlinks are not followed, so the walk always ends.
-fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<Vec<LocalEntry>> {
+fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<Scan> {
     let db_path = cfg.db_path();
     let mut out = Vec::new();
+    let mut unsynced: Vec<Unsynced> = Vec::new();
     let names = match std::fs::read_dir(root) {
         Ok(rd) => names_in(rd)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Scan {
+                entries: out,
+                unsynced,
+            })
+        }
         Err(e) => return Err(Error::Io(e)),
     };
     // The folders from the root to the current one, with the names still to
-    // visit. They hold no open directory, however deep the tree is.
-    let mut open = vec![(root.to_path_buf(), names)];
-    while let Some((dir, names)) = open.last_mut() {
+    // visit. They hold no open directory, however deep the tree is. The last
+    // part is true below a folder that is the last one in `unsynced`.
+    let mut open = vec![(root.to_path_buf(), names, false)];
+    while let Some((dir, names, left_out)) = open.last_mut() {
+        let mut left_out = *left_out;
         let Some(name) = names.next() else {
             open.pop();
             continue;
         };
         let path = dir.join(&name);
+        let travels = can_travel(&name);
         let name = name.to_string_lossy().to_string();
         let meta = std::fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
             continue;
         }
-        let rel = path
+        let below_root = path
             .strip_prefix(root)
-            .map_err(|_| Error::Config("path outside root".into()))?
-            .to_string_lossy()
-            .replace('\\', "/");
+            .map_err(|_| Error::Config("path outside root".into()))?;
+        let rel = below_root.to_string_lossy().to_string();
         if rel.is_empty() {
             continue;
         }
@@ -68,13 +88,31 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<V
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        out.push(LocalEntry {
-            rel: rel.clone(),
-            is_dir,
-            size: if is_dir { 0 } else { meta.len() },
-            mtime,
-            inode: inode_of(&meta),
-        });
+        let size = if is_dir { 0 } else { meta.len() };
+        let inode = inode_of(&meta);
+        if !left_out && !travels {
+            left_out = true;
+            unsynced.push(Unsynced {
+                shown: shown(below_root),
+                traces: Vec::new(),
+            });
+        }
+        match unsynced.last_mut() {
+            Some(top) if left_out => top.traces.push(Trace {
+                key: key(below_root),
+                is_dir,
+                inode,
+                size,
+                mtime,
+            }),
+            _ => out.push(LocalEntry {
+                rel: rel.clone(),
+                is_dir,
+                size,
+                mtime,
+                inode,
+            }),
+        }
         seen(&rel);
         if is_dir {
             let names = names_in(std::fs::read_dir(&path)?)?;
@@ -85,11 +123,15 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<V
                     "{rel} was replaced during the scan"
                 ))));
             }
-            open.push((path, names));
+            open.push((path, names, left_out));
         }
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
-    Ok(out)
+    unsynced.sort_by(|a, b| a.shown.cmp(&b.shown));
+    Ok(Scan {
+        entries: out,
+        unsynced,
+    })
 }
 
 fn names_in(dir: std::fs::ReadDir) -> std::io::Result<std::vec::IntoIter<OsString>> {
@@ -252,7 +294,7 @@ mod tests {
                 }
             }
         });
-        (found, inode)
+        (found.map(|found| found.entries), inode)
     }
 
     /// The folder would look empty, and its files deleted.

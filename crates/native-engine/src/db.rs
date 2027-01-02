@@ -1,5 +1,6 @@
 //! Persistent sync journal.
 
+use crate::unsynced_local::{Memory, MEMORY};
 use crate::{Error, Result};
 use rusqlite::{params, Connection, ErrorCode, OpenFlags, Row};
 use std::collections::{btree_map, BTreeMap, BTreeSet, HashMap};
@@ -398,6 +399,20 @@ impl StateDb {
         Ok(self.get_meta(REBUILT)?.is_some())
     }
 
+    /// The paths a local name that cannot travel keeps on the server (#451).
+    pub fn held_by_local_name(&self) -> Result<Memory> {
+        let stored = self.get_meta(MEMORY)?;
+        Ok(Memory::read(stored.as_deref(), self.recovering()?))
+    }
+
+    pub fn hold_by_local_name(&self, memory: &Memory) -> Result<()> {
+        let text = memory.text()?;
+        if self.get_meta(MEMORY)?.as_ref() != Some(&text) {
+            self.set_meta(MEMORY, &text)?;
+        }
+        Ok(())
+    }
+
     /// What to tell the user about a rebuild, once. `reconciled` ends the
     /// recovery.
     pub fn take_rebuilt(&self, reconciled: bool) -> Result<Option<String>> {
@@ -574,6 +589,13 @@ pub fn peek(path: &Path) -> Result<Vec<DbEntry>> {
         entries.insert(entry.path.clone(), entry);
     }
     Ok(entries.into_values().collect())
+}
+
+/// What [`StateDb::held_by_local_name`] returns, read as in [`peek`].
+pub fn peek_held_by_local_name(path: &Path) -> Result<Memory> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    StateDb { conn }.held_by_local_name()
 }
 
 /// The user of the server whose files the journal at `path` describes, `None`

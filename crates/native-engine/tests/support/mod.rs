@@ -19,6 +19,8 @@ struct Node {
     etag: u64,
     id: u64,
     mtime: i64,
+    /// Listed instead of `mtime`, whatever it says.
+    modified: Option<String>,
     processing: bool,
 }
 
@@ -95,6 +97,11 @@ struct State {
     assembly_failure: Option<u16>,
     /// The `Destination` of every file moved, as it was sent.
     destinations: Vec<String>,
+    /// The `X-OC-Mtime` of every file that was stored.
+    dates: Vec<Option<String>>,
+    /// Bytes left for new files, and whether a chunk counts too.
+    room: Option<usize>,
+    chunks_take_space: bool,
 }
 
 /// How the body of a GET leaves the server.
@@ -139,21 +146,39 @@ impl State {
             etag,
             id,
             mtime: MODIFIED_EPOCH,
+            modified: None,
             processing: false,
         };
         self.nodes.insert(path.to_string(), node);
         self.touch(path);
     }
 
-    fn receive(&mut self, path: &str, content: Vec<u8>, headers: &BTreeMap<String, String>) {
-        self.put(path, Some(content));
+    /// Store an uploaded file. Nextcloud looks at the date last: with one of
+    /// the first day of 1970 or before, the answer is an error although the
+    /// file is already in place (`File.php`, `MtimeSanitizer.php`).
+    fn store(&mut self, path: &str, body: Vec<u8>, headers: &BTreeMap<String, String>) -> u16 {
+        let date = headers.get("x-oc-mtime").cloned();
+        let refused = date
+            .as_ref()
+            .is_some_and(|date| date.parse::<i64>().unwrap() <= 24 * 60 * 60);
+        self.dates.push(date);
+        self.put(path, Some(body));
         self.uploaded = true;
         let (dates, processing) = (self.keeps_dates, self.processes_uploads);
         let node = self.nodes.get_mut(path).unwrap();
         node.processing = processing;
-        if let Some(mtime) = headers.get("x-oc-mtime").filter(|_| dates) {
-            node.mtime = mtime.parse().unwrap();
+        if let Some(date) = headers.get("x-oc-mtime").filter(|_| dates) {
+            node.mtime = date.parse().unwrap();
         }
+        if refused {
+            500
+        } else {
+            201
+        }
+    }
+
+    fn is_full(&self, size: usize) -> bool {
+        self.room.is_some_and(|room| size > room)
     }
 
     fn is_folder(&self, path: &str) -> bool {
@@ -233,6 +258,25 @@ impl Server {
     /// Where files were asked to be moved to, still encoded.
     pub fn destinations(&self) -> Vec<String> {
         self.state.lock().unwrap().destinations.clone()
+    }
+
+    /// The dates that came with the files stored so far.
+    pub fn dates(&self) -> Vec<Option<String>> {
+        self.state.lock().unwrap().dates.clone()
+    }
+
+    /// List `path` with this `getlastmodified`.
+    pub fn set_modified(&self, path: &str, date: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.nodes.get_mut(path).unwrap().modified = Some(date.to_string());
+    }
+
+    /// Answer 507 to any file larger than `room`, and to the chunks of one
+    /// if `chunks` is set. Otherwise only the final `MOVE` finds out.
+    pub fn set_room(&self, room: Option<usize>, chunks: bool) {
+        let mut state = self.state.lock().unwrap();
+        state.room = room;
+        state.chunks_take_space = chunks;
     }
 
     pub fn set_user(&self, user: &str) {
@@ -541,18 +585,25 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
     }
     let (etag, pace, answer_delay) = {
         let state = shared.lock().unwrap();
-        let etag = state.nodes.get(&path).map(|node| node.etag);
-        let etag = etag.filter(|_| method != "PUT" || !state.hides_upload_etags);
+        // Nextcloud answers the MOVE that ends a chunked upload with the ETag
+        // of the file too (`FilesPlugin.php`, `afterBind`).
+        let target = if sent && method == "MOVE" {
+            let target = native_engine::http::percent_decode(&headers["destination"]);
+            let root = format!("/remote.php/dav/files/{}/", state.user);
+            target.split_once(&root).map(|(_, to)| to.to_string())
+        } else {
+            matches!(method.as_str(), "GET" | "PUT").then(|| path.clone())
+        };
+        let etag = target.and_then(|path| state.nodes.get(&path).map(|node| node.etag));
+        let etag = etag.filter(|_| !sent || !state.hides_upload_etags);
         (etag, state.pace, state.answer_delay)
     };
     if method == "PUT" {
         std::thread::sleep(answer_delay);
     }
     let etag = match etag {
-        Some(etag) if matches!(method.as_str(), "GET" | "PUT") => {
-            format!("ETag: \"e{etag}\"\r\n")
-        }
-        _ => String::new(),
+        Some(etag) => format!("ETag: \"e{etag}\"\r\n"),
+        None => String::new(),
     };
     let _ = write!(
         stream,
@@ -688,7 +739,7 @@ fn respond(
                 } else {
                     format!("<d:getetag>\"e{}\"</d:getetag>", node.etag)
                 };
-                let modified = http_date(node.mtime);
+                let modified = (node.modified.clone()).unwrap_or_else(|| http_date(node.mtime));
                 let status = if node.processing {
                     "425 TOO EARLY"
                 } else {
@@ -743,8 +794,10 @@ fn respond(
             if !state.is_folder(&parent(path)) {
                 return (409, Vec::new());
             }
-            state.receive(path, body, headers);
-            (201, Vec::new())
+            if state.is_full(body.len()) {
+                return (507, Vec::new());
+            }
+            (state.store(path, body, headers), Vec::new())
         }
         "MKCOL" => {
             if state.nodes.contains_key(path) {
@@ -805,6 +858,9 @@ fn respond_upload(
     match method {
         "MKCOL" => (201, Vec::new()),
         "PUT" => {
+            if state.chunks_take_space && state.is_full(body.len()) {
+                return (507, Vec::new());
+            }
             state.chunks.insert(upload.to_string(), body);
             (201, Vec::new())
         }
@@ -818,6 +874,9 @@ fn respond_upload(
                 return (404, Vec::new());
             };
             let transfer = format!("{}/", parent(upload));
+            if state.is_full(headers["oc-total-length"].parse().unwrap()) {
+                return (507, Vec::new());
+            }
             let mut content = Vec::new();
             state.chunks.retain(|name, chunk| {
                 let mine = name.starts_with(&transfer);
@@ -826,8 +885,7 @@ fn respond_upload(
                 }
                 !mine
             });
-            state.receive(target, content, headers);
-            (201, Vec::new())
+            (state.store(target, content, headers), Vec::new())
         }
         _ => (404, Vec::new()),
     }

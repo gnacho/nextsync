@@ -117,6 +117,13 @@ impl Folder {
         assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), mine, "{case}");
     }
 
+    /// How many files a table of the journal has.
+    fn noted(&self, table: &str) -> i64 {
+        let db = rusqlite::Connection::open(self.config().db_path()).unwrap();
+        db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
     fn requests(&self, method: &str) -> usize {
         let log = self.server.take_log();
         log.iter().filter(|line| line.starts_with(method)).count()
@@ -477,6 +484,113 @@ fn an_upload_without_an_etag_is_recognized_by_its_contents() {
                 f.server.take_log();
                 f.clean_sync();
                 assert_eq!(f.requests("GET"), 0, "{case}");
+            }
+        }
+    }
+}
+
+/// A date the server cannot store is not sent, so the one it gives the file
+/// never matches (#391). Nothing depends on it.
+#[test]
+fn an_upload_with_an_odd_date_is_recognized_by_its_contents() {
+    for date in [-86_400, 0, 0xFFFF_FFFF] {
+        for name in ["a.txt", "new.txt"] {
+            for edited_again in [false, true] {
+                for (case, f) in without_an_etag() {
+                    let case = format!("{case}, {name}, {date}, edited again: {edited_again}");
+                    let edit = |content: &str| {
+                        let path = f.dir.path().join(name);
+                        std::fs::write(&path, content).unwrap();
+                        let date = filetime::FileTime::from_unix_time(date, 0);
+                        filetime::set_file_mtime(&path, date).unwrap();
+                    };
+                    edit("second");
+                    let _ = f.run(&NullSink);
+                    assert_eq!(f.server.dates().last(), Some(&None), "{case}");
+                    assert_eq!(f.on_server(name).as_deref(), Some("second"), "{case}");
+                    if edited_again {
+                        edit("third, longer");
+                    }
+                    let summary = f.clean_sync();
+                    let moved = (summary.uploaded, summary.downloaded);
+                    assert_eq!(moved, (u32::from(edited_again), 0), "{case}");
+                    f.clean_sync();
+                    f.server.take_log();
+                    let summary = f.clean_sync();
+                    assert_eq!((summary.uploaded, summary.downloaded), (0, 0), "{case}");
+                    assert_eq!(f.requests("GET"), 0, "{case}");
+                    assert_eq!(f.on_server(name), f.read(name), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// The same when it is the file of someone else: one copy, and only once.
+#[test]
+fn a_file_of_someone_else_over_one_with_an_odd_date_leaves_one_copy() {
+    for date in [0, 0xFFFF_FFFF] {
+        for (case, f) in without_an_etag() {
+            let case = format!("{case}, {date}");
+            f.edit("a.txt", "mine!!", date);
+            let _ = f.run(&NullSink);
+            f.server.write("a.txt", "theirs");
+            f.assert_both_kept("theirs", "mine!!", &case);
+            for _ in 0..3 {
+                let summary = f.sync();
+                assert_eq!((summary.errors, summary.conflicts), (0, 0), "{case}");
+            }
+            assert_eq!(f.copies().len(), 1, "{case}");
+        }
+    }
+}
+
+/// A file that does not fit was not accepted, so there is nothing to confirm
+/// (#391), and it says nothing about the file the server has.
+#[test]
+fn an_upload_without_room_is_not_to_be_confirmed() {
+    for opencloud in [false, true] {
+        for (chunked, chunks) in [(false, false), (true, true), (true, false)] {
+            if opencloud && chunked {
+                continue;
+            }
+            for name in ["a.txt", "new.txt"] {
+                for theirs in [None, Some("theirs")] {
+                    if chunks && name == "new.txt" && theirs.is_some() {
+                        // Nothing was sent that could publish it, so this is
+                        // like the first sync of a folder that was already
+                        // here: the same size and date are taken as equal.
+                        continue;
+                    }
+                    let case = format!("{opencloud} {chunked} {chunks} {name} {theirs:?}");
+                    let mut f = if opencloud {
+                        Folder::on_opencloud()
+                    } else {
+                        Folder::new()
+                    };
+                    f.chunk_threshold = chunked.then_some(1);
+                    f.edit(name, "mine!!", EDITED);
+                    f.server.set_room(Some(4), chunks);
+                    for _ in 0..3 {
+                        let summary = f.sync();
+                        assert_eq!((summary.errors, summary.over_quota), (1, 1), "{case}");
+                        assert_eq!(summary.conflicts, 0, "{case}");
+                        assert_eq!(f.noted("uploads"), 0, "{case}");
+                    }
+                    f.server.set_room(None, false);
+                    if let Some(theirs) = theirs {
+                        f.server.write(name, theirs);
+                        f.server.set_date(name, EDITED);
+                        assert_eq!(f.sync().conflicts, 1, "{case}");
+                        assert_eq!(f.read(name).as_deref(), Some(theirs), "{case}");
+                        assert_eq!(f.copies().len(), 1, "{case}");
+                    } else {
+                        assert_eq!(f.clean_sync().uploaded, 1, "{case}");
+                        assert_eq!(f.on_server(name).as_deref(), Some("mine!!"), "{case}");
+                    }
+                    f.sync();
+                    assert_eq!((f.noted("sent"), f.noted("uploads")), (0, 0), "{case}");
+                }
             }
         }
     }

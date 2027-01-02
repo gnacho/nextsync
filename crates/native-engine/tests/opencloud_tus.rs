@@ -48,6 +48,8 @@ struct State {
     truncate_on_post: Option<PathBuf>,
     /// Answer the next TUS creation POST with this status (failure injection).
     post_status: Option<u16>,
+    refused_posts: usize,
+    refused_patches: usize,
     /// Answer every TUS PATCH with this status (failure injection).
     patch_status: Option<u16>,
     /// Store the next finished upload and hang up without an answer.
@@ -69,6 +71,8 @@ impl Default for State {
             patch_fail_after: None,
             truncate_on_post: None,
             post_status: None,
+            refused_posts: 0,
+            refused_patches: 0,
             patch_status: None,
             lose_answer: false,
             hang_up: false,
@@ -438,6 +442,7 @@ fn respond(
             },
             "PATCH" => {
                 if let Some(status) = state.patch_status {
+                    state.refused_patches += 1;
                     return Response::empty(status);
                 }
                 let Some(expected) = headers
@@ -536,6 +541,7 @@ fn respond(
         }
         "POST" => {
             if let Some(status) = state.post_status {
+                state.refused_posts += 1;
                 return Response::empty(status);
             }
             if headers.get("tus-resumable").map(String::as_str) != Some("1.0.0") {
@@ -952,5 +958,50 @@ fn a_tus_upload_without_an_etag_is_known_by_its_contents() {
                 }
             }
         }
+    }
+}
+
+/// #391: a full quota is asked once, however many retries there are.
+#[test]
+fn a_full_quota_is_not_retried_by_tus() {
+    for patch in [false, true] {
+        let server = OpenCloudServer::start();
+        if patch {
+            server.fail_patch(507);
+        } else {
+            server.fail_post(507);
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path().join("f.bin");
+        std::fs::write(&local, b"abc").unwrap();
+
+        let result = direct_upload(&server, &local, "f.bin", MODIFIED_EPOCH, 2);
+
+        assert!(
+            matches!(&result, Err(e) if e.is_over_quota()),
+            "{patch} {result:?}"
+        );
+        let state = server.state.lock().unwrap();
+        assert_eq!(state.post_count + state.refused_posts, 1, "{patch}");
+        assert_eq!(state.refused_patches, usize::from(patch), "{patch}");
+    }
+}
+
+/// #391: reva reads a negative date as a number without sign and fails.
+#[test]
+fn tus_sends_no_date_the_server_cannot_store() {
+    for date in [-5, 86_400] {
+        let server = OpenCloudServer::start();
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path().join("old.txt");
+        std::fs::write(&local, b"old").unwrap();
+        set_mtime(&local, date);
+        for uploaded in [1, 0] {
+            let summary = sync(&server, temp.path());
+            assert_eq!((summary.errors, summary.uploaded), (0, uploaded));
+            assert_eq!(summary.downloaded, 0);
+        }
+        // What the fake server stores when none came.
+        assert_eq!(server.mtime("old.txt"), Some(0));
     }
 }
