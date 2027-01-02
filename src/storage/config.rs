@@ -3256,17 +3256,28 @@ mod tests {
             .add_account(&account_fixture("https://cloud.example.com", "alice"))
             .unwrap();
         let (one, two) = (dir.path().join("one"), dir.path().join("two"));
-        for (root, remote) in [(&one, "/A"), (&two, "/B")] {
-            let mut folder = folder_fixture(root.to_str().unwrap(), remote);
+        let space = dir.path().join("space");
+        let in_space = |id: &str| {
+            let mut folder = folder_fixture(space.to_str().unwrap(), "/C");
+            folder.space_id = Some(id.to_string());
+            folder
+        };
+        for mut folder in [
+            folder_fixture(one.to_str().unwrap(), "/A"),
+            folder_fixture(two.to_str().unwrap(), "/B"),
+            in_space("first"),
+        ] {
             folder.size_confirmed = true;
             store.add_folder(&alice, &folder).unwrap();
         }
         let (identified, unidentified) = (journal_in(&one, Some("x")), journal_in(&two, None));
+        let moved_space = journal_in(&space, Some("x"));
         let before = store.load().unwrap();
         let mut exported = before.clone();
         exported.accounts[0].folders = vec![
             folder_fixture(&format!("{}/", one.display()), "/Other"),
             folder_fixture(two.to_str().unwrap(), "/Another"),
+            in_space("second"),
         ];
         let imported = parse_export(&serde_json::to_vec(&exported).unwrap()).unwrap();
 
@@ -3275,10 +3286,12 @@ mod tests {
         let saved = store.load().unwrap().accounts.remove(0).folders;
         assert_eq!(saved, imported.accounts[0].folders);
         for (new, old) in saved.iter().zip(&before.accounts[0].folders) {
-            assert_ne!(new.id, old.id);
             assert!(!new.size_confirmed);
+            // The id does not cover the space: the same folder and remote in
+            // another OpenCloud space keeps it, and is a new pair all the same.
+            assert_eq!(new.id == old.id, new.space_id.is_some());
         }
-        for journal in [identified, unidentified] {
+        for journal in [identified, unidentified, moved_space] {
             assert!(!journal.exists() && previous(&journal).is_file());
         }
     }
