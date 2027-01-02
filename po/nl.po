@@ -2883,6 +2883,9 @@ msgstr "niet gesynchroniseerd, hernoem ze zonder backslashes of onleesbare teken
 msgid "not uploaded, the storage on the server is full"
 msgstr "niet geüpload, de opslag op de server is vol"
 
+msgid "partial downloads of files no longer on the server, delete them if you do not need them"
+msgstr "onvolledige downloads van bestanden die niet meer op de server staan, verwijder ze als je ze niet nodig hebt"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "De standaard externe map zou overlappen met een map die u al synchroniseert. Kies een externe map."
 

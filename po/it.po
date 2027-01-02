@@ -3130,6 +3130,9 @@ msgstr "non sincronizzati, rinominali senza barre rovesciate né caratteri illeg
 msgid "not uploaded, the storage on the server is full"
 msgstr "non caricati, lo spazio di archiviazione sul server è esaurito"
 
+msgid "partial downloads of files no longer on the server, delete them if you do not need them"
+msgstr "download parziali di file non più presenti sul server, eliminali se non ti servono"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "La cartella remota predefinita si sovrapporrebbe a una già sincronizzata. Scegli una cartella remota."
 
