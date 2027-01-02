@@ -3243,6 +3243,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn importing_the_same_folder_with_another_remote_is_a_new_pair() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let alice = store
+            .add_account(&account_fixture("https://cloud.example.com", "alice"))
+            .unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        for (root, remote) in [(&one, "/A"), (&two, "/B")] {
+            let mut folder = folder_fixture(root.to_str().unwrap(), remote);
+            folder.size_confirmed = true;
+            store.add_folder(&alice, &folder).unwrap();
+        }
+        let (identified, unidentified) = (journal_in(&one, Some("x")), journal_in(&two, None));
+        let before = store.load().unwrap();
+        let mut exported = before.clone();
+        exported.accounts[0].folders = vec![
+            folder_fixture(&format!("{}/", one.display()), "/Other"),
+            folder_fixture(two.to_str().unwrap(), "/Another"),
+        ];
+        let imported = parse_export(&serde_json::to_vec(&exported).unwrap()).unwrap();
+
+        store.import(&imported).unwrap();
+
+        let saved = store.load().unwrap().accounts.remove(0).folders;
+        assert_eq!(saved, imported.accounts[0].folders);
+        for (new, old) in saved.iter().zip(&before.accounts[0].folders) {
+            assert_ne!(new.id, old.id);
+            assert!(!new.size_confirmed);
+        }
+        for journal in [identified, unidentified] {
+            assert!(!journal.exists() && previous(&journal).is_file());
+        }
+    }
+
     /// Settings from before issue #371 may hold one folder under two spellings,
     /// each with its own state.
     #[test]
