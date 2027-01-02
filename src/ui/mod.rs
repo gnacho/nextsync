@@ -47,14 +47,14 @@ mod test_helpers {
     use std::sync::OnceLock;
 
     /// Run a GTK smoke test on a single shared worker thread, skipping when no
-    /// display is available.
+    /// display is available. With `NEXTSYNC_TEST_REQUIRE_DISPLAY` set, as in
+    /// CI, a missing display is a failure: a skipped test reports `ok`.
     ///
     /// GTK is single-threaded, so two plain `#[test]`s that call
     /// `gtk4::init()` conflict (the second panics with "Attempted to
     /// initialize GTK from two different threads"). This mirrors
     /// `gtk4::test_synced` but tolerates an unavailable display instead of
-    /// panicking, keeping CI headless green. All GTK smoke tests must go
-    /// through this helper.
+    /// panicking. All GTK smoke tests must go through this helper.
     pub(crate) fn gtk_smoke(function: impl FnOnce() + Send + std::panic::UnwindSafe + 'static) {
         static WORKER: OnceLock<glib::ThreadPool> = OnceLock::new();
         static AVAILABLE: OnceLock<bool> = OnceLock::new();
@@ -73,6 +73,10 @@ mod test_helpers {
         });
 
         if !*AVAILABLE.get_or_init(|| false) {
+            assert!(
+                std::env::var_os("NEXTSYNC_TEST_REQUIRE_DISPLAY").is_none(),
+                "no display available, and NEXTSYNC_TEST_REQUIRE_DISPLAY is set"
+            );
             eprintln!("skipped: no display available");
             return;
         }

@@ -1963,14 +1963,22 @@ impl MainWindow {
         // logger is only touched from the main thread.
         let logger = self.logger.clone();
         let task = gio::spawn_blocking(move || {
-            let revoke_error = crate::nextcloud::credentials::CredentialsStore::get_for_account(
-                &account.id,
-                &account.server_url,
-                &account.login_name,
-            )
-            .ok()
-            .flatten()
-            .and_then(|password| {
+            use crate::nextcloud::credentials::CredentialsStore;
+            let read = || {
+                CredentialsStore::get_for_account(
+                    &account.id,
+                    &account.server_url,
+                    &account.login_name,
+                )
+            };
+            // Issue #396: a locked keyring would keep the password, and the
+            // server its validity. The person asked for this, so ask them to
+            // unlock it.
+            let password = read().or_else(|_| {
+                CredentialsStore::unlock_for(&account.id, &account.server_url, &account.login_name)
+                    .and_then(|()| read())
+            });
+            let revoke_error = password.ok().flatten().and_then(|password| {
                 crate::nextcloud::api::NextcloudApi::new()
                     .revoke_app_password(&account.server_url, &account.login_name, &password)
                     .err()
@@ -2399,6 +2407,7 @@ pub fn summary_light_for(state: crate::state::AppState) -> &'static str {
         AppState::Error
         | AppState::AuthRequired
         | AppState::KeyringLocked
+        | AppState::KeyringUnavailable
         | AppState::DeleteReview => "io.github.gnacho.nextsync.status-error",
         AppState::Unconfigured => "io.github.gnacho.nextsync.status-offline",
     }
@@ -2421,6 +2430,7 @@ pub fn summary_connection_text(state: crate::state::AppState) -> &'static str {
         AppState::Error => t("Synchronization failed"),
         AppState::AuthRequired => t("Credentials rejected"),
         AppState::KeyringLocked => t("Password keyring is locked"),
+        AppState::KeyringUnavailable => t("Password keyring is not available"),
         AppState::DeleteReview => t("Review deletions"),
         AppState::Unconfigured => t("Not connected"),
         _ => t("Connected"),

@@ -65,6 +65,7 @@ use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
+use crate::nextcloud::provider::Provider;
 use data_encoding::BASE64;
 use roxmltree::{Document, Node};
 
@@ -334,6 +335,42 @@ impl NextcloudApi {
         Ok(display_name)
     }
 
+    /// Check the password typed in "Sign in again", the way each provider's
+    /// setup does. `Ok(false)` means the server now gives this user name to
+    /// another user than the one it did before, so nothing must be saved.
+    pub fn check_sign_in(
+        &self,
+        provider: Provider,
+        server: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<bool, ApiError> {
+        if provider == Provider::OpenCloud {
+            self.validate_opencloud_credentials(server, username, password)?;
+            return Ok(true);
+        }
+        let url = format!(
+            "{}{}",
+            server.trim_end_matches('/'),
+            native_engine::user_id::ENDPOINT
+        );
+        let authorization = basic_authorization(username, password);
+        let headers = [
+            ("Accept", "application/json"),
+            ("OCS-APIREQUEST", "true"),
+            ("Authorization", authorization.as_str()),
+        ];
+        let response = self.http.request("GET", &url, &headers, None)?;
+        map_status(response.status)?;
+        serde_json::from_slice::<serde_json::Value>(&response.body)
+            .map_err(|_| ApiError::InvalidResponse)?;
+        Ok(native_engine::user_id::confirm(
+            server,
+            username,
+            &response.body,
+        ))
+    }
+
     /// Server health probe (issue #179): a short GET to the server root.
     ///
     /// Any HTTP response (2xx/3xx/4xx) means the server is up and answering;
@@ -476,7 +513,10 @@ impl NextcloudApi {
         password: &str,
         remote_path: &str,
     ) -> Result<(), ApiError> {
-        let base = dav_base(server, username);
+        if remote_path.trim_matches('/').is_empty() {
+            return Ok(());
+        }
+        let base = self.dav_base(server, username, password);
         self.mkcol_segments(&base, username, password, remote_path)
     }
 
@@ -561,7 +601,7 @@ impl NextcloudApi {
         password: &str,
         remote_path: &str,
     ) -> Result<bool, ApiError> {
-        let base = dav_base(server, username);
+        let base = self.dav_base(server, username, password);
         let folder = format!(
             "{base}{}/",
             percent_encode_path(remote_path.trim_end_matches('/'))
@@ -593,7 +633,7 @@ impl NextcloudApi {
         password: &str,
         remote_path: &str,
     ) -> Result<Option<String>, ApiError> {
-        let base = dav_base(server, username);
+        let base = self.dav_base(server, username, password);
         let folder = format!(
             "{base}{}/",
             percent_encode_path(remote_path.trim_end_matches('/'))
@@ -628,7 +668,11 @@ impl NextcloudApi {
         remote_path: &str,
         rel_path: &str,
     ) -> Result<bool, ApiError> {
-        let url = join_dav_path(&dav_base(server, username), remote_path, rel_path);
+        let url = join_dav_path(
+            &self.dav_base(server, username, password),
+            remote_path,
+            rel_path,
+        );
         self.dav_path_exists(&url, username, password)
     }
 
@@ -685,7 +729,7 @@ impl NextcloudApi {
         password: &str,
         remote_path: &str,
     ) -> Result<Option<u64>, ApiError> {
-        let base = dav_base(server, username);
+        let base = self.dav_base(server, username, password);
         let folder = format!(
             "{base}{}/",
             percent_encode_path(remote_path.trim_end_matches('/'))
@@ -752,7 +796,7 @@ impl NextcloudApi {
         username: &str,
         password: &str,
     ) -> Result<Vec<String>, ApiError> {
-        let base = dav_base(server, username);
+        let base = self.dav_base(server, username, password);
         let url = format!("{base}/");
         let root_path = href_path_of(&url).to_owned();
         let entries = self.propfind(&url, username, password)?;
@@ -1065,7 +1109,7 @@ impl NextcloudApi {
         let url = format!(
             "{}/remote.php/dav/trashbin/{}/trash",
             server.trim_end_matches('/'),
-            percent_encode_path(username)
+            self.user_segment(server, username, password)
         );
         let authorization = basic_authorization(username, password);
         let headers = [
@@ -1145,8 +1189,9 @@ impl NextcloudApi {
     ) -> Result<(), ApiError> {
         let base = server.trim_end_matches('/');
         let encoded = percent_encode_path(filename);
-        let url = format!("{base}/remote.php/dav/trashbin/{username}/trash/{encoded}");
-        let destination = format!("{base}/remote.php/dav/trashbin/{username}/restore");
+        let user = self.user_segment(server, username, password);
+        let url = format!("{base}/remote.php/dav/trashbin/{user}/trash/{encoded}");
+        let destination = format!("{base}/remote.php/dav/trashbin/{user}/restore");
         let authorization = basic_authorization(username, password);
         let headers = [
             ("Destination", destination.as_str()),
@@ -1162,7 +1207,7 @@ impl NextcloudApi {
 
     /// Fetch the account's avatar image bytes (issue #50).
     ///
-    /// Nextcloud serves `GET /avatar/{login}/64` (200 = image bytes; 404 or
+    /// Nextcloud serves `GET /avatar/{user}/64` (200 = image bytes; 404 or
     /// a redirect mean the account has no avatar) and OpenCloud exposes the
     /// LibreGraph user photo at `GET /graph/v1.0/me/photo/$value` (200 =
     /// image bytes, 404 = none). 401/403 map to
@@ -1179,7 +1224,8 @@ impl NextcloudApi {
         let base = server.trim_end_matches('/');
         let url = match provider {
             crate::nextcloud::provider::Provider::Nextcloud => {
-                format!("{base}/avatar/{username}/64")
+                let user = self.user_segment(server, username, password);
+                format!("{base}/avatar/{user}/64")
             }
             crate::nextcloud::provider::Provider::OpenCloud => {
                 format!("{base}/graph/v1.0/me/photo/$value")
@@ -1211,6 +1257,35 @@ impl NextcloudApi {
             || body.starts_with(&[0xFF, 0xD8, 0xFF])
             || body.starts_with(b"GIF8")
             || (body.len() >= 12 && body.starts_with(b"RIFF") && &body[8..12] == b"WEBP")
+    }
+
+    /// The user as it goes in a Nextcloud path: the id the server reports for
+    /// this login, encoded (issue #380).
+    fn user_segment(&self, server: &str, username: &str, password: &str) -> String {
+        native_engine::user_id::path_segment(server, username, || {
+            let url = format!(
+                "{}{}",
+                server.trim_end_matches('/'),
+                native_engine::user_id::ENDPOINT
+            );
+            let authorization = basic_authorization(username, password);
+            let headers = [
+                ("Accept", "application/json"),
+                ("OCS-APIREQUEST", "true"),
+                ("Authorization", authorization.as_str()),
+            ];
+            let response = self.http.request("GET", &url, &headers, None).ok()?;
+            (response.status == 200).then_some(response.body)
+        })
+    }
+
+    /// Base URL of the per-user WebDAV root.
+    fn dav_base(&self, server: &str, username: &str, password: &str) -> String {
+        format!(
+            "{}/remote.php/dav/files/{}",
+            server.trim_end_matches('/'),
+            self.user_segment(server, username, password)
+        )
     }
 
     /// Run a Depth-1 PROPFIND and parse the multistatus response.
@@ -1277,15 +1352,6 @@ fn percent_decode_path(value: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&decoded).into_owned()
-}
-
-/// Base URL of the per-user WebDAV root.
-fn dav_base(server: &str, username: &str) -> String {
-    format!(
-        "{}/remote.php/dav/files/{}",
-        server.trim_end_matches('/'),
-        percent_encode_path(username)
-    )
 }
 
 /// An href reduced to a form that can be compared with another href.
@@ -1773,6 +1839,137 @@ mod tests {
             .map(|(_, value)| value.as_str())
     }
 
+    /// Have the user id of `alice` on `server` already answered, for tests that
+    /// look at the requests that come after it.
+    fn know_alice(server: &str) {
+        native_engine::user_id::path_segment(server, "alice", || Some(USER_JSON.to_vec()));
+    }
+
+    // ---- user id in the paths (issue #380) ---------------------------------
+
+    /// Answers the user endpoint with `user` and anything else with `fallback`.
+    struct UserHttp {
+        user: HttpResponse,
+        fallback: HttpResponse,
+        requests: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl HttpClient for UserHttp {
+        fn request(
+            &self,
+            method: &str,
+            url: &str,
+            headers: &[(&str, &str)],
+            _body: Option<&[u8]>,
+        ) -> Result<HttpResponse, ApiError> {
+            let mut line = format!("{method} {url}");
+            for (_, value) in headers.iter().filter(|(name, _)| *name == "Destination") {
+                line.push_str(&format!(" -> {value}"));
+            }
+            self.requests.borrow_mut().push(line);
+            let user = url.contains("/cloud/user");
+            Ok(if user { &self.user } else { &self.fallback }.clone())
+        }
+    }
+
+    /// Every request of the calls that put the user in a path, for a login
+    /// whose user endpoint answers `user`.
+    fn user_paths(server: &str, login: &str, user: HttpResponse) -> Vec<String> {
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let api = NextcloudApi::with_http(Box::new(UserHttp {
+            user,
+            fallback: HttpResponse {
+                status: 404,
+                body: Vec::new(),
+            },
+            requests: requests.clone(),
+        }));
+        let provider = crate::nextcloud::provider::Provider::Nextcloud;
+        let _ = api.list_remote_folders(server, login, "pw");
+        let _ = api.probe_remote(server, login, "pw", "/a b");
+        let _ = api.root_etag(server, login, "pw", "");
+        let _ = api.path_exists(server, login, "pw", "", "f");
+        let _ = api.remote_size(server, login, "pw", "");
+        let _ = api.ensure_remote_folder(server, login, "pw", "/new");
+        let _ = api.list_trash(server, login, "pw");
+        let _ = api.restore_trash_item(server, login, "pw", "f.d1");
+        let _ = api.fetch_avatar(provider, server, login, "pw");
+        let base = format!("{server}/");
+        requests
+            .take()
+            .iter()
+            .map(|r| r.replace(&base, ""))
+            .collect()
+    }
+
+    fn expected_user_paths(user: &str) -> Vec<String> {
+        let dav = "remote.php/dav";
+        vec![
+            format!("PROPFIND {dav}/files/{user}/"),
+            format!("PROPFIND {dav}/files/{user}/a%20b/"),
+            format!("PROPFIND {dav}/files/{user}/"),
+            format!("PROPFIND {dav}/files/{user}/f"),
+            format!("PROPFIND {dav}/files/{user}/"),
+            format!("MKCOL {dav}/files/{user}/new"),
+            format!("PROPFIND {dav}/trashbin/{user}/trash"),
+            format!("MOVE {dav}/trashbin/{user}/trash/f.d1 -> {dav}/trashbin/{user}/restore"),
+            format!("GET avatar/{user}/64"),
+        ]
+    }
+
+    #[test]
+    fn paths_use_the_user_id_of_someone_signed_in_by_email() {
+        for (id, encoded) in [
+            ("alice", "alice"),
+            ("ana lopez", "ana%20lopez"),
+            ("a@b+c", "a%40b%2Bc"),
+            ("50%41", "50%2541"),
+            ("josé", "jos%C3%A9"),
+        ] {
+            let login = format!("{id}@mail.example.com");
+            let user = HttpResponse {
+                status: 200,
+                body: format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#).into_bytes(),
+            };
+            let mut requests = user_paths("https://id.example.com", &login, user);
+            assert_eq!(
+                requests.remove(0),
+                "GET ocs/v2.php/cloud/user?format=json",
+                "asked for once"
+            );
+            assert_eq!(requests, expected_user_paths(encoded));
+        }
+    }
+
+    #[test]
+    fn paths_fall_back_to_the_encoded_login_name() {
+        let rejected = HttpResponse {
+            status: 401,
+            body: Vec::new(),
+        };
+        let mut requests = user_paths("https://id.example.com", "no body/x", rejected);
+        requests.retain(|request| !request.contains("/cloud/user"));
+        assert_eq!(requests, expected_user_paths("no%20body%2Fx"));
+    }
+
+    #[test]
+    fn opencloud_requests_never_ask_for_the_user_id() {
+        let http = FakeHttp::new(207, SPACE_ROOT_PROPFIND);
+        let requests = http.requests.clone();
+        let api = NextcloudApi::with_http(Box::new(http));
+        let server = "https://spaces.example.com";
+        let _ = api.probe_opencloud_space(server, "a@b", "pw", "s1");
+        let _ = api.opencloud_path_exists(server, "a@b", "pw", "s1", "", "f");
+        let _ = api.ensure_opencloud_folder(server, "a@b", "pw", "s1", "/new");
+        let provider = crate::nextcloud::provider::Provider::OpenCloud;
+        let _ = api.fetch_avatar(provider, server, "a@b", "pw");
+        assert_eq!(requests.borrow().len(), 4);
+        for request in requests.borrow().iter() {
+            assert!(!request.url.contains("/cloud/user"), "{}", request.url);
+            assert!(!request.url.contains("a%40b"), "{}", request.url);
+        }
+    }
+
     // ---- probe_remote -------------------------------------------------------
 
     /// Fake returning a scripted status per request (MKCOL sequences).
@@ -1887,6 +2084,7 @@ mod tests {
 
     #[test]
     fn ensure_remote_folder_creates_each_segment() {
+        know_alice("https://cloud.example.com");
         let http = ScriptedHttp::new(&[201, 201]);
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
@@ -1904,6 +2102,7 @@ mod tests {
 
     #[test]
     fn ensure_remote_folder_treats_405_as_existing() {
+        know_alice("https://cloud.example.com");
         let http = ScriptedHttp::new(&[405]);
         let api = NextcloudApi::with_http(Box::new(http));
         api.ensure_remote_folder("https://cloud.example.com", "alice", "pw", "/docs")
@@ -1912,6 +2111,7 @@ mod tests {
 
     #[test]
     fn ensure_remote_folder_maps_401_to_auth_rejected() {
+        know_alice("https://cloud.example.com");
         let http = ScriptedHttp::new(&[401]);
         let api = NextcloudApi::with_http(Box::new(http));
         assert!(matches!(
@@ -1950,6 +2150,7 @@ mod tests {
 
     #[test]
     fn probe_uses_depth_one_with_auth_header() {
+        know_alice("https://cloud.example.com");
         let http = FakeHttp::new(207, EMPTY_PROPFIND);
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
@@ -1967,6 +2168,7 @@ mod tests {
 
     #[test]
     fn probe_appends_remote_path_to_the_folder() {
+        know_alice("https://cloud.example.com");
         let http = FakeHttp::new(207, EMPTY_PROPFIND);
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
@@ -1978,6 +2180,7 @@ mod tests {
 
     #[test]
     fn root_etag_reads_the_etag_with_depth_zero() {
+        know_alice("https://cloud.example.com");
         let http = FakeHttp::new(207, ROOT_ETAG_PROPFIND);
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
@@ -2006,6 +2209,7 @@ mod tests {
 
     #[test]
     fn path_exists_true_on_multistatus() {
+        know_alice("https://cloud.example.com");
         let http = FakeHttp::new(207, ROOT_ETAG_PROPFIND);
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
@@ -2164,6 +2368,7 @@ mod tests {
 
     #[test]
     fn remote_size_sums_file_lengths_with_depth_infinity() {
+        know_alice("https://cloud.example.com");
         let http = FakeHttp::new(207, SIZES_PROPFIND);
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
@@ -2263,6 +2468,7 @@ mod tests {
 
     #[test]
     fn list_trash_parses_names_locations_and_dates() {
+        know_alice("https://cloud.example.com");
         let http = FakeHttp::new(207, TRASH_PROPFIND);
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
@@ -2312,6 +2518,7 @@ mod tests {
 
     #[test]
     fn restore_trash_item_moves_into_the_restore_folder() {
+        know_alice("https://cloud.example.com");
         let http = FakeHttp::new(201, b"");
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
@@ -2662,6 +2869,7 @@ mod tests {
 
     #[test]
     fn list_probes_the_account_root_with_depth_one() {
+        know_alice("https://cloud.example.com");
         let http = FakeHttp::new(207, COLLECTIONS_PROPFIND);
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
@@ -2935,6 +3143,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let base = format!("http://{addr}");
+        know_alice(&base);
         let handle = std::thread::spawn(move || {
             let request = server.recv().unwrap();
             assert_eq!(request.method().as_str(), "PROPFIND");
@@ -2976,6 +3185,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let base = format!("http://{addr}");
+        know_alice(&base);
         let handle = std::thread::spawn(move || {
             let request = server.recv().unwrap();
             request
@@ -3117,6 +3327,7 @@ mod tests {
 
     #[test]
     fn nextcloud_avatar_is_returned_on_200() {
+        know_alice("https://cloud.example.com");
         let http = FakeHttp::new(200, AVATAR_PNG);
         let requests = http.requests.clone();
         let api = NextcloudApi::with_http(Box::new(http));
@@ -3225,5 +3436,62 @@ mod tests {
             .unwrap_err(),
             ApiError::Http { status: 500 }
         );
+    }
+
+    /// A server that answers as OpenCloud: LibreGraph is there, the OCS user
+    /// endpoint is not.
+    struct OpenCloudHttp(u16);
+
+    impl HttpClient for OpenCloudHttp {
+        fn request(
+            &self,
+            _method: &str,
+            url: &str,
+            _headers: &[(&str, &str)],
+            _body: Option<&[u8]>,
+        ) -> Result<HttpResponse, ApiError> {
+            let graph = url.ends_with("/graph/v1.0/me");
+            Ok(HttpResponse {
+                status: if graph { self.0 } else { 404 },
+                body: if graph {
+                    OPENCLOUD_ME_JSON.to_vec()
+                } else {
+                    Vec::new()
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn sign_in_again_works_against_opencloud() {
+        let check = |status| {
+            NextcloudApi::with_http(Box::new(OpenCloudHttp(status))).check_sign_in(
+                Provider::OpenCloud,
+                "https://cloud.example.com",
+                "alice",
+                "token",
+            )
+        };
+        assert_eq!(check(200), Ok(true));
+        assert_eq!(check(401), Err(ApiError::AuthRejected));
+    }
+
+    /// Issue #396: the same user name, now answered for another user.
+    #[test]
+    fn sign_in_again_refuses_another_user() {
+        // The ids already seen last for the process: a server of its own.
+        let check = |id: &str| {
+            let body = format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#);
+            NextcloudApi::with_http(Box::new(FakeHttp::new(200, body.as_bytes()))).check_sign_in(
+                Provider::Nextcloud,
+                "https://sign-in-identity.example.com",
+                "ana@example.com",
+                "secret",
+            )
+        };
+        assert_eq!(check("ana"), Ok(true));
+        assert_eq!(check("eve"), Ok(false));
+        // The refused user is not remembered in place of the first.
+        assert_eq!(check("ana"), Ok(true));
     }
 }

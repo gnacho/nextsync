@@ -729,6 +729,9 @@ pub fn outcome_log_line(outcome: &crate::core::scheduler::SyncOutcome) -> &'stat
         crate::core::scheduler::SyncOutcome::KeyringLocked => {
             t("Synchronization blocked: password keyring is locked")
         }
+        crate::core::scheduler::SyncOutcome::KeyringUnavailable => {
+            t("Synchronization blocked: password keyring is not available")
+        }
         crate::core::scheduler::SyncOutcome::ConfiguredTwice => {
             t("This local folder is configured twice. Remove one of them.")
         }
@@ -2723,7 +2726,7 @@ mod tests {
             }
             false
         };
-        glib::MainContext::new()
+        crate::nextcloud::push::test_main_context()
             .with_thread_default(|| {
                 let dir = tempfile::tempdir().unwrap();
                 let suspend = FakeSuspendProbe::default();
@@ -2782,7 +2785,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        glib::MainContext::new()
+        crate::nextcloud::push::test_main_context()
             .with_thread_default(|| {
                 let suspend = FakeSuspendProbe::default();
                 let mut account = sample_account(true);
@@ -3246,6 +3249,7 @@ mod tests {
             SyncOutcome::AuthFailed,
             SyncOutcome::NoCredentials,
             SyncOutcome::KeyringLocked,
+            SyncOutcome::KeyringUnavailable,
             SyncOutcome::Failed,
             SyncOutcome::NetworkError,
             SyncOutcome::DeleteGuardBlocked,

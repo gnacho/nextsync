@@ -52,7 +52,7 @@ use crate::core::triggers::TriggerSettings;
 use crate::nextcloud::api::{
     default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace,
 };
-use crate::nextcloud::credentials::CredentialsStore;
+use crate::nextcloud::credentials::{CredentialError, CredentialsStore};
 use crate::nextcloud::provider::Provider;
 use crate::storage::config::{
     default_sync_root_for, expanduser, parse_export, remote_path_for, validate_pattern,
@@ -305,7 +305,7 @@ fn build_account_page(
     page.add(&account_connection_group(
         store, account_id, account, callbacks,
     ));
-    for group in account_action_groups(store, account_id, account, callbacks, host) {
+    for group in account_action_groups(account_id, account, callbacks, host) {
         page.add(&group);
     }
     page
@@ -1261,7 +1261,6 @@ pub(crate) fn deletion_guard_group(
 
 /// Authentication and account-removal groups for the Account page.
 fn account_action_groups(
-    store: &ConfigStore,
     account_id: &str,
     account: &AccountConfig,
     callbacks: &SettingsCallbacks,
@@ -1285,14 +1284,12 @@ fn account_action_groups(
         .pixel_size(16)
         .build();
     sign_in_again.add_suffix(&auth_next);
-    let store_for_signin = store.clone();
     let account_id_for_signin = account_id.to_string();
     let account_for_signin = account.clone();
     let host_for_signin = host.clone();
     let callbacks_for_signin = callbacks.clone();
     sign_in_again.connect_activated(move |_| {
         present_sign_in_again_dialog(
-            &store_for_signin,
             &account_id_for_signin,
             &account_for_signin,
             &host_for_signin,
@@ -2514,12 +2511,38 @@ fn typed_confirmation_matches(text: &str) -> bool {
     text.trim().eq_ignore_ascii_case("remove")
 }
 
+/// The user name as "Sign in again" shows it: to be read, not changed.
+fn sign_in_username_row(login_name: &str) -> libadwaita::EntryRow {
+    let row = libadwaita::EntryRow::builder()
+        .title(t("Username"))
+        .editable(false)
+        .build();
+    row.set_text(login_name);
+    row
+}
+
+/// What "Sign in again" does with the server's answer: only a confirmed
+/// sign-in reaches the keyring. The error is the message to show.
+fn finish_sign_in(
+    result: Result<bool, ApiError>,
+    save: impl FnOnce() -> Result<(), CredentialError>,
+) -> Result<(), String> {
+    match result {
+        Ok(true) => save().map_err(|err| format!("{} {err}", t("Could not save credentials."))),
+        Ok(false) => Err(t("This user name now belongs to another person. Nothing was saved. Remove the account and add it again.").to_string()),
+        Err(ApiError::AuthRejected) => {
+            Err(t("Could not authenticate with the server.").to_string())
+        }
+        Err(other) => Err(other.to_string()),
+    }
+}
+
 /// Re-enter the credentials for an account without removing it. The dialog
-/// validates against the server, then stores the new password in the keyring
-/// and updates the login name if it changed. Stays open with an inline error
-/// on failure so the user can retry without losing what they typed.
+/// validates against the server, then stores the new password in the keyring.
+/// The user name stays: the account is identified by it (issue #396). Stays
+/// open with an inline error on failure so the user can retry without losing
+/// what they typed.
 fn present_sign_in_again_dialog(
-    store: &ConfigStore,
     account_id: &str,
     account: &AccountConfig,
     host: &SettingsHost,
@@ -2533,8 +2556,7 @@ fn present_sign_in_again_dialog(
     );
     let entry_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
 
-    let username = libadwaita::EntryRow::builder().title(t("Username")).build();
-    username.set_text(&account.login_name);
+    let username = sign_in_username_row(&account.login_name);
 
     let password = libadwaita::PasswordEntryRow::new();
     password.set_title(t("Password"));
@@ -2546,6 +2568,14 @@ fn present_sign_in_again_dialog(
         .build();
 
     entry_box.append(&username);
+    entry_box.append(
+        &gtk4::Label::builder()
+            .label(t("To use another user name, add it as a new account."))
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["caption", "dim-label"])
+            .build(),
+    );
     entry_box.append(&password);
     entry_box.append(&status);
     dialog.set_extra_child(Some(&entry_box));
@@ -2555,10 +2585,10 @@ fn present_sign_in_again_dialog(
     dialog.set_response_appearance("signin", libadwaita::ResponseAppearance::Suggested);
     dialog.set_can_close(false);
 
-    let store = store.clone();
     let account_id = account_id.to_string();
     let server = account.server_url.clone();
-    let username_w = username.clone();
+    let provider = account.provider;
+    let user = account.login_name.clone();
     let password_w = password.clone();
     let status_w = status.clone();
     let parent_w = host.clone();
@@ -2571,9 +2601,8 @@ fn present_sign_in_again_dialog(
         if response != "signin" {
             return;
         }
-        let user = username_w.text().to_string();
         let pass = password_w.text().to_string();
-        if user.is_empty() || pass.is_empty() {
+        if pass.is_empty() {
             status_w.set_text(t("Username and password are required."));
             return;
         }
@@ -2583,12 +2612,10 @@ fn present_sign_in_again_dialog(
         let user_c = user.clone();
         let pass_c = pass.clone();
         let handle = gio::spawn_blocking(move || {
-            NextcloudApi::new().validate_credentials(&server_c, &user_c, &pass_c)
+            NextcloudApi::new().check_sign_in(provider, &server_c, &user_c, &pass_c)
         });
 
-        let store = store.clone();
         let account_id = account_id.clone();
-        let user_save = user.clone();
         let pass_save = pass.clone();
         let status_w2 = status_w.clone();
         let parent_w2 = parent_w.clone();
@@ -2604,19 +2631,8 @@ fn present_sign_in_again_dialog(
                     return;
                 }
             };
-            match result {
-                Ok(_) => {
-                    if let Err(err) = CredentialsStore::set(&account_id, &pass_save) {
-                        status_w2.set_text(&format!("{} {err}", t("Could not save credentials.")));
-                        return;
-                    }
-                    if let Err(err) = persist_account(&store, &account_id, |account| {
-                        account.login_name = user_save.clone();
-                    }) {
-                        status_w2
-                            .set_text(&format!("{} {err}", t("Could not update the account.")));
-                        return;
-                    }
+            match finish_sign_in(result, || CredentialsStore::set(&account_id, &pass_save)) {
+                Ok(()) => {
                     // Issue #72: the renewed credentials lift the
                     // credential-rejection gate and reconcile right away.
                     invoke(&on_credentials_renewed);
@@ -2624,12 +2640,7 @@ fn present_sign_in_again_dialog(
                     parent_w2.add_toast(toast);
                     dialog_w.force_close();
                 }
-                Err(ApiError::AuthRejected) => {
-                    status_w2.set_text(t("Could not authenticate with the server."));
-                }
-                Err(other) => {
-                    status_w2.set_text(&format!("{other}"));
-                }
+                Err(message) => status_w2.set_text(&message),
             }
         });
     });
@@ -3425,6 +3436,34 @@ mod tests {
                 Some(page::NETWORK)
             );
             reset_locale();
+        });
+    }
+
+    /// Issue #396: a refused or failed sign-in never reaches the keyring.
+    #[test]
+    fn only_a_confirmed_sign_in_is_saved() {
+        let saves = std::cell::Cell::new(0);
+        let finish = |result| {
+            finish_sign_in(result, || {
+                saves.set(saves.get() + 1);
+                Ok(())
+            })
+        };
+        assert!(finish(Ok(false)).is_err());
+        assert!(finish(Err(ApiError::AuthRejected)).is_err());
+        assert!(finish(Err(ApiError::InvalidResponse)).is_err());
+        assert_eq!(saves.get(), 0);
+        assert!(finish(Ok(true)).is_ok());
+        assert_eq!(saves.get(), 1);
+    }
+
+    /// Issue #396: the user name identifies the account.
+    #[test]
+    fn sign_in_again_does_not_let_the_user_name_change() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let row = sign_in_username_row("ana@example.com");
+            assert_eq!(row.text(), "ana@example.com");
+            assert!(!row.is_editable());
         });
     }
 }
