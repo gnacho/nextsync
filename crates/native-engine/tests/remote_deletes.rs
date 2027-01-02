@@ -4,6 +4,7 @@
 
 mod support;
 
+use native_engine::db::StateDb;
 use native_engine::{
     CancelToken, Engine, EngineConfig, NullSink, Progress, ProgressSink, Provider, SyncSummary,
 };
@@ -601,6 +602,149 @@ fn a_local_deletion_does_not_take_a_newer_server_version() {
     assert_eq!(server.read("docs/a").as_deref(), Some("newer version"));
 }
 
+/// The server takes everything below a folder with its DELETE, so nothing
+/// below it is asked for on its own (#425).
+#[test]
+fn a_folder_deleted_here_costs_one_delete() {
+    let flat: Vec<String> = (0..200).map(|n| format!("docs/f{n}")).collect();
+    // The PROPFINDs: one for the root, two for the folder and one for each
+    // folder in it before it goes, and two that close the run. None of them
+    // grows with the number of files.
+    for (files, listings) in [
+        (vec!["docs/a", "docs/sub/b"], 6),
+        (flat.iter().map(String::as_str).collect(), 5),
+    ] {
+        let (server, root) = synced_tree(&files);
+        let root = root.path();
+        std::fs::remove_dir_all(root.join("docs")).unwrap();
+        server.take_log();
+
+        assert_eq!(sync(&server, root).errors, 0);
+
+        let (propfinds, rest): (Vec<String>, Vec<String>) = server
+            .take_log()
+            .into_iter()
+            .partition(|line| line.starts_with("PROPFIND"));
+        assert_eq!(rest, ["DELETE docs"]);
+        assert_eq!(propfinds.len(), listings, "{propfinds:?}");
+        assert!(!server.exists("docs") && server.exists("keep.txt"));
+
+        sync(&server, root);
+        assert!(!server.take_log().iter().any(|l| l.starts_with("DELETE")));
+    }
+}
+
+/// Names that only share their start are not inside each other. Many of them
+/// sort between a folder and what it holds.
+#[test]
+fn folders_deleted_together_cost_one_delete_each() {
+    for (folders, gone) in [
+        (vec!["docs", "docs-old"], vec!["docs", "docs-old"]),
+        (
+            vec!["docs", "docs 2", "docs.bak"],
+            vec!["docs", "docs 2", "docs.bak"],
+        ),
+        (
+            vec!["docs", "docs2", "docs_old"],
+            vec!["docs", "docs2", "docs_old"],
+        ),
+        (vec!["a", "a/b", "a-b"], vec!["a", "a-b"]),
+    ] {
+        let files: Vec<String> = folders
+            .iter()
+            .flat_map(|dir| [format!("{dir}/f"), format!("{dir}/sub/g")])
+            .collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let (server, root) = synced_tree(&files);
+        let root = root.path();
+        for dir in &gone {
+            std::fs::remove_dir_all(root.join(dir)).unwrap();
+        }
+        server.take_log();
+
+        let summary = sync(&server, root);
+
+        assert_eq!(summary.errors, 0);
+        let mut log = server.take_log();
+        log.retain(|line| !line.starts_with("PROPFIND"));
+        let expected: Vec<String> = gone.iter().map(|dir| format!("DELETE {dir}")).collect();
+        assert_eq!(log, expected);
+        assert!(folders.iter().all(|dir| !server.exists(dir)));
+    }
+}
+
+/// A folder that goes away says nothing about the one next to it: that one is
+/// still looked at, and what was never synchronized keeps it.
+#[test]
+fn a_deleted_folder_does_not_speak_for_its_neighbour() {
+    let (server, root) = synced_tree(&["docs/a", "docs-old/a", "docs-old/theirs.tmp"]);
+    let root = root.path();
+    std::fs::remove_dir_all(root.join("docs")).unwrap();
+    std::fs::remove_dir_all(root.join("docs-old")).unwrap();
+    server.take_log();
+
+    assert_eq!(sync(&server, root).errors, 0);
+
+    let mut log = server.take_log();
+    log.retain(|line| !line.starts_with("PROPFIND"));
+    assert_eq!(log, ["DELETE docs", "DELETE docs-old/a"]);
+    assert_eq!(
+        server.read("docs-old/theirs.tmp").as_deref(),
+        Some("synced")
+    );
+}
+
+/// A dry run reports each side's deletions as the run that follows does, and
+/// changes nothing on the server, on disk or in the journal (#425).
+#[test]
+fn a_dry_run_counts_deletions_on_the_side_they_happen() {
+    for (here, there, expected) in [
+        (true, false, (0, 0, 4, 0)),
+        (false, true, (0, 3, 0, 0)),
+        (true, true, (0, 3, 4, 0)),
+    ] {
+        let (server, root) = synced_tree(&["docs/a", "docs/sub/b", "theirs/c", "theirs/d"]);
+        let root = root.path();
+        if here {
+            std::fs::remove_dir_all(root.join("docs")).unwrap();
+        }
+        if there {
+            server.remove("theirs");
+        }
+        let mut cfg = config(&server, root);
+        let journal = StateDb::open(&cfg.db_path()).unwrap();
+        let rows = journal.load_all().unwrap();
+        cfg.dry_run = true;
+        server.take_log();
+
+        let dry = run(cfg);
+
+        assert_eq!(counts(&dry), expected);
+        let log = server.take_log();
+        assert!(log.iter().all(|l| l.starts_with("PROPFIND")), "{log:?}");
+        assert_eq!(root.join("docs").exists(), !here);
+        assert!(root.join("theirs/c").exists() && root.join("theirs/d").exists());
+        assert_eq!(journal.load_all().unwrap(), rows);
+        assert_eq!(counts(&sync(&server, root)), expected);
+    }
+}
+
+/// What a folder deleted here holds says nothing about one next to it.
+#[test]
+fn a_folder_whose_name_starts_like_a_deleted_one_stays() {
+    let (server, root) = synced_tree(&["docs/a", "docs-old/a"]);
+    let root = root.path();
+    std::fs::remove_dir_all(root.join("docs")).unwrap();
+    server.take_log();
+
+    assert_eq!(sync(&server, root).errors, 0);
+
+    let mut log = server.take_log();
+    log.retain(|line| !line.starts_with("PROPFIND"));
+    assert_eq!(log, ["DELETE docs"]);
+    assert!(server.exists("docs-old/a") && root.join("docs-old/a").exists());
+}
+
 /// A file someone added to a folder deleted here survives: the folder is not
 /// deleted recursively, the file is downloaded, and no request gets a 404.
 #[test]
@@ -617,6 +761,24 @@ fn a_new_server_file_in_a_locally_deleted_folder_survives() {
     assert!(!server.exists("docs/a"));
     assert_eq!(server.read("docs/new.txt").as_deref(), Some("new"));
     assert_eq!(read(root, "docs/new.txt").as_deref(), Some("new"));
+}
+
+#[test]
+fn a_changed_server_file_keeps_a_locally_deleted_folder() {
+    let (server, root) = synced_tree(&["docs/a", "docs/sub/b"]);
+    let root = root.path();
+    std::fs::remove_dir_all(root.join("docs")).unwrap();
+    server.write("docs/sub/b", "newer version");
+    server.take_log();
+
+    let summary = sync(&server, root);
+
+    assert_eq!(summary.errors, 0);
+    let mut log = server.take_log();
+    log.retain(|line| line.starts_with("DELETE"));
+    assert_eq!(log, ["DELETE docs/a"]);
+    assert_eq!(server.read("docs/sub/b").as_deref(), Some("newer version"));
+    assert_eq!(read(root, "docs/sub/b").as_deref(), Some("newer version"));
 }
 
 /// A hidden file on the server is dropped from the listing, so only the folder

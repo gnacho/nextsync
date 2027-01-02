@@ -2105,6 +2105,39 @@ msgstr "Z koše serveru bylo obnoveno {count} z {total} položek."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Položky, které se nepodařilo obnovit, zůstávají v koši serveru."
 
+msgid "{count} item was not tried."
+msgstr "Počet položek, o jejichž obnovení nedošlo k pokusu: {count}."
+
+msgid "{count} items were not tried."
+msgstr "O obnovení se nepokusilo u položek (počet: {count})."
+
+msgid "Restore from the server trash?"
+msgstr "Obnovit z koše na serveru?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "Počet položek z koše na serveru k obnovení: {count}."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "Položky z koše na serveru budou obnoveny (počet: {count})."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Patří sem i položky, které seznam nezobrazuje."
+
+msgid "The server did not allow the restore."
+msgstr "Server obnovení nepovolil."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Už bylo obnoveno nebo odstraněno z koše na serveru."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "Soubor je na serveru uzamčen. Zkuste to znovu později."
+
+msgid "Not enough free space on the server."
+msgstr "Na serveru není dost volného místa."
+
+msgid "The server returned HTTP {status}."
+msgstr "Server vrátil HTTP {status}."
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "Obnovit z koše serveru…"
@@ -2667,9 +2700,6 @@ msgstr "Ponechat mé místní soubory a zůstat pozastaveno"
 msgid "Push authentication failed after several attempts."
 msgstr "Ověření push se po několika pokusech nezdařilo."
 
-msgid "Push authentication failed."
-msgstr "Ověření push se nezdařilo."
-
 msgid "Push notifications are disabled."
 msgstr "Push oznámení jsou vypnuta."
 
@@ -2716,6 +2746,10 @@ msgstr "Sledování změn ve složce {folder} bylo přerušeno: {reason}"
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} a {other} jsou stejná místní složka, nebo jedna obsahuje druhou. Vyberte oddělené složky."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} a {other} jsou stejná místní složka, nebo jedna obsahuje druhou. Upravte soubor tak, aby to byly oddělené složky, a importujte jej znovu."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Tuto složku nelze přesunout do koše, protože se překrývá se složkou {folder}, která se také synchronizuje."
@@ -2741,6 +2775,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "Vaše účty, složky a předvolby budou nahrazeny těmi ze souboru. Aktuální konfigurace se uloží jako {file}."
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Tyto účty budou odebrány: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "Import nesmaže žádné soubory."
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "Nahradit"
 
@@ -2751,6 +2793,31 @@ msgstr "Konfiguraci se nepodařilo načíst"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nic se nesynchronizuje. Soubor nebyl změněn: opravte ho nebo přesuňte a znovu otevřete NextSync."
+
+msgid "Already synced"
+msgstr "Již synchronizováno"
+
+msgid "Inside a synced folder"
+msgstr "Uvnitř synchronizované složky"
+
+msgid "Contains a synced folder"
+msgstr "Obsahuje synchronizovanou složku"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "Tokeny aplikace vyprší, proto zvolte dlouhou dobu platnosti."
+
+msgid "The App Token may have expired."
+msgstr "Token aplikace mohl vypršet."
+
+msgid "No remote folder is left unsynced."
+msgstr "Nezbývá žádná nesynchronizovaná vzdálená složka."
+
+msgid "There are no remote folders."
+msgstr "Žádné vzdálené složky."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Opětovné připojení za {seconds} s"
 
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"
@@ -2791,3 +2858,22 @@ msgstr "Chcete-li použít jiné uživatelské jméno, přidejte ho jako nový �
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Toto uživatelské jméno nyní patří jiné osobě. Nic nebylo uloženo. Odeberte účet a přidejte ho znovu."
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "Výchozí vzdálená složka by se překrývala se složkou, kterou již synchronizujete. Vyberte vzdálenou složku."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Změny v této části se projeví po restartování NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "Server nemohl uložit změny (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "Server ohlásil vnitřní chybu (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "Server teď není k dispozici (HTTP {status})"

@@ -25,9 +25,12 @@ use crate::core::delete_guard::GuardCheck;
 use crate::core::engine_writes::EngineWrites;
 use crate::core::sync_permit::SyncPermit;
 use crate::core::triggers::{manual_only, CoalescingQueue, Trigger, TriggerSettings};
+use crate::nextcloud::provider::Provider;
 use crate::state::{AppState, StateController};
 use crate::storage::config::{DeleteGuardConfig, SyncConfig};
 use crate::util::i18n::t;
+
+pub use native_engine::ServerFailure;
 
 /// Quiet window before local feedback collapses into a start (ms).
 pub const DEBOUNCE_MS: u64 = 2000;
@@ -136,6 +139,37 @@ pub struct SyncResult {
     /// in the activity log so a failure names its cause (issue #373). A run
     /// that had to rebuild its journal says so here too (issue #467).
     pub error: Option<String>,
+    /// The server error behind a failed run, if that was the cause (#478).
+    pub server_failure: Option<ServerFailure>,
+}
+
+/// Why a run ended in [`SyncOutcome::Failed`], for the folder and the log.
+pub fn failure_message(cause: Option<ServerFailure>) -> String {
+    match cause {
+        Some(failure) => server_failure_message(failure),
+        None => t("Synchronization failed — view the log").to_string(),
+    }
+}
+
+/// A server error in words. What the server answered is never shown: it is
+/// often a whole HTML page.
+pub fn server_failure_message(failure: ServerFailure) -> String {
+    let text = if failure.saving {
+        t("The server could not save the changes (HTTP {status})")
+    } else {
+        t("The server reported an internal error (HTTP {status})")
+    };
+    text.replace("{status}", &failure.status.to_string())
+}
+
+/// Why the server cannot be used now. One that answers with an error is there:
+/// it may be under maintenance, and the connection is not to blame (#478).
+pub fn unavailable_message(cause: Option<ServerFailure>) -> String {
+    match cause {
+        Some(failure) => t("The server is not available right now (HTTP {status})")
+            .replace("{status}", &failure.status.to_string()),
+        None => t("Synchronization blocked: the server is unreachable").to_string(),
+    }
 }
 
 /// A one-time deletion approval handed to the runner for the next run
@@ -163,6 +197,9 @@ pub trait SyncRunner {
 
     /// Apply fresh synchronization settings to runs started after this call.
     fn update_sync_config(&mut self, _sync: &SyncConfig) {}
+
+    /// Sign in with this user name from the next run on (issue #399).
+    fn update_login_name(&mut self, _login_name: &str) {}
 
     /// Hand a one-time deletion approval to the next run (issue #418).
     fn set_delete_approval(&mut self, _approval: DeleteApproval) {}
@@ -232,6 +269,8 @@ type DeleteReviewCallback = Rc<dyn Fn(bool, Option<DeleteAlert>)>;
 
 struct SchedulerInner {
     state: StateController,
+    /// Decides what a rejected credential is explained with (issue #395).
+    provider: Provider,
     permit: Option<SyncPermit>,
     queue: CoalescingQueue,
     source: Rc<RefCell<dyn TimeoutSource>>,
@@ -293,6 +332,10 @@ struct SchedulerInner {
     /// Without it, a failed or conflicted run flips back to IdleOk or
     /// IdleNotSynced when the cooldown ends with an empty queue.
     last_outcome: Option<SyncOutcome>,
+    /// Cause of the last failed run, if it was a server error (#478).
+    server_failure: Option<ServerFailure>,
+    /// Slow retry of a server error once the fast ones are spent (#478).
+    recovery_source: Option<u64>,
     /// Canonical local root this scheduler reconciles (issue #35): drives
     /// the overlap-aware permit acquisition.
     local_root: Option<std::path::PathBuf>,
@@ -320,6 +363,8 @@ struct SchedulerInner {
     /// syncing); a recovery probe periodically re-checks the server and
     /// clears the gate on the first success.
     server_unreachable: bool,
+    /// What it answered, if it answered at all.
+    unavailable_cause: Option<ServerFailure>,
     /// The last run was refused because the local folder is configured twice.
     configured_twice: bool,
     /// Shared flag: true while a run is in flight, false the moment it
@@ -346,6 +391,7 @@ impl Scheduler {
     ) -> Self {
         let inner = SchedulerInner {
             state,
+            provider: Provider::default(),
             permit: sync_permit,
             queue: CoalescingQueue::new(),
             source: source.clone(),
@@ -374,6 +420,8 @@ impl Scheduler {
             delete_approval: DeleteApproval::None,
             ever_synced: false,
             last_outcome: None,
+            server_failure: None,
+            recovery_source: None,
             local_root: None,
             skip_metered: true,
             metered: false,
@@ -383,6 +431,7 @@ impl Scheduler {
             quiet_source: None,
             auth_required: false,
             server_unreachable: false,
+            unavailable_cause: None,
             configured_twice: false,
             run_active: None,
             consecutive_failing_syncs: 0,
@@ -513,11 +562,21 @@ impl Scheduler {
         self.inner.borrow_mut().local_root = local_root;
     }
 
+    /// Tell the scheduler which kind of server the account signs in to.
+    pub fn set_provider(&self, provider: Provider) {
+        self.inner.borrow_mut().provider = provider;
+    }
+
     /// Apply fresh synchronization settings to the scheduler and its runner.
     pub fn update_sync_config(&self, sync: &SyncConfig) {
         let mut inner = self.inner.borrow_mut();
         inner.settings = TriggerSettings::from(sync);
         inner.runner.update_sync_config(sync);
+    }
+
+    /// Hand a changed user name to the runner (issue #399).
+    pub fn update_login_name(&self, login_name: &str) {
+        self.inner.borrow_mut().runner.update_login_name(login_name);
     }
 
     /// Apply deletion-guard settings to the runner, so a change in Settings
@@ -768,10 +827,8 @@ impl SchedulerInner {
         // the server until it trips the brute-force protection.
         if self.auth_required && trigger != Trigger::Manual {
             self.queue.add(trigger);
-            self.state.set(
-                AppState::AuthRequired,
-                t("Credentials rejected. Sign in again in Account settings."),
-            );
+            self.state
+                .set(AppState::AuthRequired, self.credentials_rejected());
             return;
         }
         // Issue #179: while the account server is unreachable, automatic
@@ -783,7 +840,7 @@ impl SchedulerInner {
             self.queue.add(trigger);
             self.state.set(
                 AppState::Offline,
-                t("Synchronization blocked: the server is unreachable"),
+                unavailable_message(self.unavailable_cause),
             );
             // The probe is one-shot: it is gone if it fired while something
             // else held the run.
@@ -975,6 +1032,35 @@ impl SchedulerInner {
         self.start_source = Some(id);
     }
 
+    /// Keep retrying a server error at the remote interval once the fast
+    /// retries are spent: with push ready nothing else would run the folder
+    /// until the next change (#478). It goes through `request`, so a pause, the
+    /// battery or a metered network hold it like any automatic run.
+    fn schedule_recovery(&mut self) {
+        self.cancel_recovery();
+        let minutes = self.settings.remote_interval_minutes.max(1) as u64;
+        let weak = self.self_ref.clone();
+        let id = self.source.borrow_mut().add_timeout(
+            Duration::from_secs(minutes * 60),
+            Box::new(move || {
+                if let Some(inner) = weak.upgrade() {
+                    let mut inner = inner.borrow_mut();
+                    inner.recovery_source = None;
+                    if !inner.manual_only() {
+                        inner.request(Trigger::Retry);
+                    }
+                }
+            }),
+        );
+        self.recovery_source = Some(id);
+    }
+
+    fn cancel_recovery(&mut self) {
+        if let Some(id) = self.recovery_source.take() {
+            self.source.borrow_mut().cancel(id);
+        }
+    }
+
     /// Cancel a pending start/backoff timer (issue #373). Used by a manual
     /// request so "Sync Now" runs immediately instead of waiting out a backoff
     /// delay that occupies `start_source`.
@@ -1017,10 +1103,8 @@ impl SchedulerInner {
         // (permit release, cooldown finish).
         if self.auth_required && !reasons.contains(&Trigger::Manual) {
             self.queue.extend(reasons.iter().copied());
-            self.state.set(
-                AppState::AuthRequired,
-                t("Credentials rejected. Sign in again in Account settings."),
-            );
+            self.state
+                .set(AppState::AuthRequired, self.credentials_rejected());
             return StartAttempt::Aborted;
         }
         if self.delete_alert.is_some() && !self.delete_bypass_once {
@@ -1122,6 +1206,7 @@ impl SchedulerInner {
             }
         }
         self.running = true;
+        self.cancel_recovery();
         // Issue #374: a fresh run starts with a clean engine-write registry, so
         // the paths the previous run wrote cannot hide a genuine edit made now.
         self.engine_writes.clear();
@@ -1171,6 +1256,7 @@ impl SchedulerInner {
                 self.consecutive_failing_syncs = 0;
                 self.ever_synced = true;
                 self.last_outcome = None;
+                self.server_failure = None;
                 self.set_idle_state();
                 (true, false)
             }
@@ -1182,6 +1268,7 @@ impl SchedulerInner {
                 self.consecutive_failing_syncs = 0;
                 self.ever_synced = true;
                 self.last_outcome = Some(SyncOutcome::Conflict);
+                self.server_failure = None;
                 self.state.set(
                     AppState::IdleOk,
                     t("Synchronized with conflicts — review the log"),
@@ -1194,10 +1281,8 @@ impl SchedulerInner {
                 // inotify triggers stop retrying a dead password.
                 self.auth_required = true;
                 self.consecutive_failing_syncs += 1;
-                self.state.set(
-                    AppState::AuthRequired,
-                    t("Credentials rejected. Sign in again in Account settings."),
-                );
+                self.state
+                    .set(AppState::AuthRequired, self.credentials_rejected());
                 (false, false)
             }
             SyncOutcome::NoCredentials => {
@@ -1245,8 +1330,13 @@ impl SchedulerInner {
                 self.keyring_locked = false;
                 self.consecutive_failing_syncs += 1;
                 self.last_outcome = Some(SyncOutcome::Failed);
+                self.server_failure = result.server_failure;
+                if self.server_failure.is_some() {
+                    // It answered, so it can be reached.
+                    self.server_unreachable = false;
+                }
                 self.state
-                    .set(AppState::Error, t("Synchronization failed — view the log"));
+                    .set(AppState::Error, failure_message(self.server_failure));
                 (true, false)
             }
             SyncOutcome::NetworkError => {
@@ -1259,10 +1349,11 @@ impl SchedulerInner {
                 // account/folder, never to other accounts.
                 self.keyring_locked = false;
                 self.server_unreachable = true;
+                self.unavailable_cause = result.server_failure;
                 self.consecutive_failing_syncs += 1;
                 self.state.set(
                     AppState::Offline,
-                    t("Synchronization blocked: the server is unreachable"),
+                    unavailable_message(self.unavailable_cause),
                 );
                 (false, false)
             }
@@ -1335,10 +1426,12 @@ impl SchedulerInner {
             // waiting for the next external trigger. The retry is budgeted: a
             // permanent failure parks in the error state instead of rescanning
             // and notifying forever.
-            if matches!(outcome, SyncOutcome::Failed)
-                && self.consecutive_failing_syncs <= FAILURE_RETRY_MAX
-            {
-                self.queue.add(Trigger::Retry);
+            if matches!(outcome, SyncOutcome::Failed) {
+                if self.consecutive_failing_syncs <= FAILURE_RETRY_MAX {
+                    self.queue.add(Trigger::Retry);
+                } else if self.server_failure.is_some() {
+                    self.schedule_recovery();
+                }
             }
             let weak = self.self_ref.clone();
             self.debounce().begin_cooldown(move || {
@@ -1492,6 +1585,16 @@ impl SchedulerInner {
         self.quiet_source = Some(id);
     }
 
+    /// What a folder says once the server rejects its credentials. An
+    /// OpenCloud App Token always expires, so that is named too.
+    fn credentials_rejected(&self) -> String {
+        let message = t("Credentials rejected. Sign in again in Account settings.");
+        match self.provider {
+            Provider::OpenCloud => format!("{message} {}", t("The App Token may have expired.")),
+            Provider::Nextcloud => message.to_string(),
+        }
+    }
+
     /// Change an environment setting, then run the work it was holding back.
     fn update_gate(&mut self, change: impl FnOnce(&mut Self)) {
         let before = self.environment_gate(false);
@@ -1570,6 +1673,28 @@ impl SchedulerInner {
             } else {
                 self.set_idle_state();
             }
+            // Issue #444: the request only queues while a run is in progress
+            // or a retry is waiting, and then nothing replaces "Offline".
+            if self.running {
+                self.show_running_state();
+            } else if self.state.snapshot().message == t("Waiting for a network connection") {
+                self.set_idle_state();
+            }
+        }
+    }
+
+    /// The state of a folder whose run is in progress. A pause or a review on
+    /// top of it stays visible: the run ends, but no other follows.
+    fn show_running_state(&mut self) {
+        if self.delete_alert.is_some() || self.user_paused {
+            self.set_idle_state();
+        } else if self.battery_paused {
+            self.state.set(
+                AppState::PausedBattery,
+                t("Will pause after the current synchronization"),
+            );
+        } else {
+            self.state.set(AppState::Syncing, t("Synchronizing files…"));
         }
     }
 
@@ -1586,10 +1711,8 @@ impl SchedulerInner {
             self.state
                 .set(AppState::Offline, t("Waiting for a network connection"));
         } else if self.auth_required {
-            self.state.set(
-                AppState::AuthRequired,
-                t("Credentials rejected. Sign in again in Account settings."),
-            );
+            self.state
+                .set(AppState::AuthRequired, self.credentials_rejected());
         } else if self.manual_only() {
             self.state.set(
                 AppState::IdleManualOnly,
@@ -1600,7 +1723,7 @@ impl SchedulerInner {
             // of painting the folder green (or "not synchronized yet") when
             // the cooldown ends with an empty queue.
             self.state
-                .set(AppState::Error, t("Synchronization failed — view the log"));
+                .set(AppState::Error, failure_message(self.server_failure));
         } else if self.last_outcome == Some(SyncOutcome::Conflict) {
             self.state.set(
                 AppState::IdleOk,
@@ -1752,6 +1875,7 @@ impl SchedulerInner {
 
     fn stop(&mut self) {
         self.stopped = true;
+        self.cancel_recovery();
         self.debounce().stop();
         if let Some(id) = self.start_source.take() {
             self.source.borrow_mut().cancel(id);
@@ -1994,7 +2118,47 @@ mod tests {
             outcome,
             deleted_local: 0,
             error: None,
+            server_failure: None,
         });
+    }
+
+    /// Completes the pending run with a server error (issue #478).
+    fn finish_with_server_failure(runner: &FakeRunner, status: u16, saving: bool) {
+        let callback = runner.0.borrow_mut().pending.take().unwrap();
+        callback(SyncResult {
+            outcome: SyncOutcome::Failed,
+            server_failure: Some(ServerFailure { status, saving }),
+            ..SyncResult::default()
+        });
+    }
+
+    /// Fail with HTTP 500 until the fast retries are spent. Only the slow
+    /// retry is left armed.
+    fn exhaust_with_server_failures(
+        scheduler: &Scheduler,
+        source: &Rc<RefCell<FakeTimeoutSource>>,
+        runner: &FakeRunner,
+    ) {
+        scheduler.request(Trigger::Manual);
+        run_idle(source);
+        for _ in 0..FAILURE_RETRY_MAX {
+            finish_with_server_failure(runner, 500, true);
+            run_idle(source); // cooldown
+            run_idle(source); // fast retry
+        }
+        finish_with_server_failure(runner, 500, true);
+        end_cooldown(source);
+    }
+
+    fn armed_delays(source: &Rc<RefCell<FakeTimeoutSource>>) -> Vec<Duration> {
+        let source = source.borrow();
+        let delays = source.ids().into_iter().filter_map(|id| source.delay(id));
+        delays.collect()
+    }
+
+    fn end_cooldown(source: &Rc<RefCell<FakeTimeoutSource>>) {
+        let id = source.borrow().ids().into_iter().max().unwrap();
+        fire_timer(source, id);
     }
 
     /// Completes the pending run with a deletion count, covering a run that
@@ -2005,6 +2169,7 @@ mod tests {
             outcome,
             deleted_local,
             error: None,
+            server_failure: None,
         });
     }
 
@@ -2015,6 +2180,7 @@ mod tests {
             outcome,
             deleted_local: 0,
             error: Some(error.to_owned()),
+            server_failure: None,
         });
     }
 
@@ -2742,6 +2908,87 @@ mod tests {
         assert!(source.borrow().pending() >= 1);
     }
 
+    /// Issue #444.
+    #[test]
+    fn a_run_that_survives_a_network_drop_shows_as_syncing_again() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+
+        scheduler.set_online(false);
+        assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
+        scheduler.set_online(true);
+
+        assert_eq!(scheduler.state().snapshot().state, AppState::Syncing);
+        assert_eq!(runner.0.borrow().start_calls, 1);
+    }
+
+    #[test]
+    fn a_pause_during_the_run_still_shows_after_a_network_drop() {
+        let (scheduler, source, _runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+        scheduler.set_user_paused(true);
+
+        scheduler.set_online(false);
+        scheduler.set_online(true);
+        assert_eq!(scheduler.state().snapshot().state, AppState::PausedUser);
+
+        scheduler.set_user_paused(false);
+        scheduler.set_battery_paused(true);
+        scheduler.set_online(false);
+        scheduler.set_online(true);
+        assert_eq!(scheduler.state().snapshot().state, AppState::PausedBattery);
+    }
+
+    /// The network really went away and took the run with it: nothing may
+    /// stay "Syncing", and the folder has to recover by itself.
+    #[test]
+    fn a_run_that_dies_with_the_network_ends_offline_and_recovers() {
+        for outcome in [SyncOutcome::Failed, SyncOutcome::NetworkError] {
+            let (scheduler, source, runner) = make_scheduler(None);
+            scheduler.request(Trigger::Manual);
+            run_idle(&source);
+
+            scheduler.set_online(false);
+            finish(&runner, outcome);
+            drain(&source);
+            assert_eq!(
+                scheduler.state().snapshot().state,
+                AppState::Offline,
+                "{outcome:?}"
+            );
+
+            scheduler.set_online(true);
+            drain(&source);
+            assert_eq!(runner.0.borrow().start_calls, 2, "{outcome:?}");
+            finish(&runner, SyncOutcome::Success);
+            assert_eq!(
+                scheduler.state().snapshot().state,
+                AppState::IdleOk,
+                "{outcome:?}"
+            );
+        }
+    }
+
+    /// The network came back before the run gave up.
+    #[test]
+    fn a_run_that_fails_after_the_network_returns_shows_the_failure() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+        scheduler.set_online(false);
+        scheduler.set_online(true);
+        finish(&runner, SyncOutcome::Failed);
+        assert_eq!(scheduler.state().snapshot().state, AppState::Error);
+
+        // A second drop while it waits to retry does not leave "Offline".
+        drain(&source);
+        scheduler.set_online(false);
+        scheduler.set_online(true);
+        assert_eq!(scheduler.state().snapshot().state, AppState::Error);
+    }
+
     #[test]
     fn paused_defers_local_triggers_and_resume_reconciles() {
         let (scheduler, source, runner) = make_scheduler(None);
@@ -2968,6 +3215,123 @@ mod tests {
             AppState::Error,
             "the error must survive the cooldown once the retries are exhausted"
         );
+    }
+
+    /// Issue #478: a server error names itself and is retried for as long as
+    /// it lasts, at the remote interval, with push ready too.
+    #[test]
+    fn a_server_error_recovers_by_itself_after_the_fast_retries() {
+        let (scheduler, source, runner) = make_scheduler_with(
+            None,
+            TriggerSettings {
+                remote_interval_minutes: 10,
+                ..auto_settings()
+            },
+        );
+        scheduler.set_remote_push_ready(true);
+        exhaust_with_server_failures(&scheduler, &source, &runner);
+        let calls = runner.0.borrow().start_calls;
+        for round in 1..=3 {
+            let snapshot = scheduler.state().snapshot();
+            assert_eq!(snapshot.state, AppState::Error);
+            assert_eq!(
+                snapshot.message,
+                "The server could not save the changes (HTTP 500)"
+            );
+            assert_eq!(armed_delays(&source), [Duration::from_secs(600)]);
+            run_idle(&source); // slow retry
+            run_idle(&source); // start
+            assert_eq!(runner.0.borrow().start_calls, calls + round);
+            finish_with_server_failure(&runner, 500, true);
+            end_cooldown(&source);
+        }
+        run_idle(&source);
+        run_idle(&source);
+        finish(&runner, SyncOutcome::Success);
+        run_idle(&source); // cooldown
+        assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
+        assert_eq!(source.borrow().pending(), 0);
+    }
+
+    /// Issue #478: a server under maintenance is not a broken connection, and
+    /// one that answers a run with an error can be reached again.
+    #[test]
+    fn a_server_that_answers_with_an_error_is_not_called_unreachable() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        scheduler.request(Trigger::Manual);
+        run_idle(&source);
+        let end = |server_failure| {
+            let callback = runner.0.borrow_mut().pending.take().unwrap();
+            callback(SyncResult {
+                outcome: SyncOutcome::NetworkError,
+                server_failure,
+                ..SyncResult::default()
+            });
+        };
+        let assert_offline = |message| {
+            let snapshot = scheduler.state().snapshot();
+            assert_eq!(snapshot.state, AppState::Offline);
+            assert_eq!(snapshot.message, message);
+        };
+        end(Some(ServerFailure {
+            status: 503,
+            saving: false,
+        }));
+        assert_offline("The server is not available right now (HTTP 503)");
+        scheduler.request(Trigger::RemoteInterval);
+        assert_offline("The server is not available right now (HTTP 503)");
+
+        run_idle(&source); // probe
+        end(None);
+        assert_offline("Synchronization blocked: the server is unreachable");
+
+        run_idle(&source); // probe
+        finish_with_server_failure(&runner, 500, true);
+        assert!(!scheduler.server_unreachable());
+        scheduler.request(Trigger::LocalInotify);
+        assert_ne!(scheduler.state().snapshot().state, AppState::Offline);
+    }
+
+    #[test]
+    fn the_slow_retry_waits_for_a_pause_and_ends_with_the_folder() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        exhaust_with_server_failures(&scheduler, &source, &runner);
+        let calls = runner.0.borrow().start_calls;
+        scheduler.set_battery_paused(true);
+        run_idle(&source); // slow retry
+        assert_eq!(source.borrow().pending(), 0);
+        assert_eq!(runner.0.borrow().start_calls, calls);
+        scheduler.set_battery_paused(false);
+        run_idle(&source);
+        assert_eq!(runner.0.borrow().start_calls, calls + 1);
+
+        finish_with_server_failure(&runner, 503, false);
+        end_cooldown(&source);
+        assert_eq!(
+            scheduler.state().snapshot().message,
+            "The server reported an internal error (HTTP 503)"
+        );
+        // A run asked for by hand takes the place of the slow retry.
+        scheduler.request(Trigger::Manual);
+        end_cooldown(&source);
+        assert_eq!(runner.0.borrow().start_calls, calls + 2);
+        assert_eq!(source.borrow().pending(), 0);
+        finish_with_server_failure(&runner, 503, false);
+        end_cooldown(&source);
+        scheduler.stop();
+        assert_eq!(source.borrow().pending(), 0);
+    }
+
+    #[test]
+    fn the_slow_retry_does_not_run_with_automatic_sync_off() {
+        let (scheduler, source, runner) = make_scheduler(None);
+        exhaust_with_server_failures(&scheduler, &source, &runner);
+        let calls = runner.0.borrow().start_calls;
+        scheduler.inner.borrow_mut().settings = TriggerSettings::default();
+        assert!(scheduler.manual_only());
+        run_idle(&source); // slow retry
+        assert_eq!(source.borrow().pending(), 0);
+        assert_eq!(runner.0.borrow().start_calls, calls);
     }
 
     /// Issue #373: a failed run queues a self-retry so a transient failure

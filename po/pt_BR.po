@@ -2276,6 +2276,39 @@ msgstr "{count} de {total} itens foram restaurados da lixeira do servidor."
 msgid "Items that could not be restored stay in the server trash."
 msgstr "Os itens que não puderam ser restaurados permanecem na lixeira do servidor."
 
+msgid "{count} item was not tried."
+msgstr "{count} item não foi tentado."
+
+msgid "{count} items were not tried."
+msgstr "{count} itens não foram tentados."
+
+msgid "Restore from the server trash?"
+msgstr "Restaurar da lixeira do servidor?"
+
+msgid "{count} item in the server trash will be restored."
+msgstr "{count} item da lixeira do servidor será restaurado."
+
+msgid "{count} items in the server trash will be restored."
+msgstr "{count} itens da lixeira do servidor serão restaurados."
+
+msgid "This includes items that are not shown in the list."
+msgstr "Isso inclui itens que não aparecem na lista."
+
+msgid "The server did not allow the restore."
+msgstr "O servidor não permitiu a restauração."
+
+msgid "Already restored or removed from the server trash."
+msgstr "Já foi restaurado ou removido da lixeira do servidor."
+
+msgid "The file is locked on the server. Try again later."
+msgstr "O arquivo está bloqueado no servidor. Tente novamente mais tarde."
+
+msgid "Not enough free space on the server."
+msgstr "Não há espaço livre suficiente no servidor."
+
+msgid "The server returned HTTP {status}."
+msgstr "O servidor retornou HTTP {status}."
+
 #: src/ui/main_window.rs
 msgid "Restore from server trash…"
 msgstr "Restaurar da lixeira do servidor…"
@@ -2838,9 +2871,6 @@ msgstr "Manter meus arquivos locais e continuar em pausa"
 msgid "Push authentication failed after several attempts."
 msgstr "A autenticação do push falhou após várias tentativas."
 
-msgid "Push authentication failed."
-msgstr "A autenticação do push falhou."
-
 msgid "Push notifications are disabled."
 msgstr "As notificações push estão desativadas."
 
@@ -2887,6 +2917,10 @@ msgstr "O monitoramento de alterações foi interrompido para {folder}: {reason}
 msgid "{folder} and {other} are the same local folder, or one contains the other. Choose separate folders."
 msgstr "{folder} e {other} são a mesma pasta local, ou uma contém a outra. Escolha pastas separadas."
 
+#: src/storage/config.rs
+msgid "{folder} and {other} are the same local folder, or one contains the other. Edit the file so that they are separate folders, then import it again."
+msgstr "{folder} e {other} são a mesma pasta local, ou uma contém a outra. Edite o arquivo para que sejam pastas separadas e importe-o novamente."
+
 #: src/ui/main_window.rs
 msgid "This folder cannot be moved to the trash because it overlaps {folder}, which is also synchronized."
 msgstr "Esta pasta não pode ser movida para a lixeira porque se sobrepõe a {folder}, que também é sincronizada."
@@ -2912,6 +2946,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "Suas contas, pastas e preferências serão substituídas pelas do arquivo. A configuração atual será salva em {file}."
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Estas contas serão removidas: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "A importação não exclui nenhum arquivo."
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "Substituir"
 
@@ -2922,6 +2964,31 @@ msgstr "Não foi possível carregar a configuração"
 #: src/ui/startup_error.rs
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nada está sendo sincronizado. O arquivo não foi alterado: corrija-o ou mova-o e abra o NextSync novamente."
+
+msgid "Already synced"
+msgstr "Já sincronizada"
+
+msgid "Inside a synced folder"
+msgstr "Dentro de uma pasta sincronizada"
+
+msgid "Contains a synced folder"
+msgstr "Contém uma pasta sincronizada"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "Os tokens de aplicativo expiram, por isso escolha uma duração longa."
+
+msgid "The App Token may have expired."
+msgstr "O token de aplicativo pode ter expirado."
+
+msgid "No remote folder is left unsynced."
+msgstr "Não resta nenhuma pasta remota por sincronizar."
+
+msgid "There are no remote folders."
+msgstr "Não há pastas remotas."
+
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Reconectando em {seconds} segundos"
 
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"
@@ -2962,3 +3029,22 @@ msgstr "Para usar outro nome de usuário, adicione-o como uma nova conta."
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Este nome de usuário agora pertence a outra pessoa. Nada foi salvo. Remova a conta e adicione-a novamente."
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "A pasta remota padrão se sobreporia a uma que você já sincroniza. Escolha uma pasta remota."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "As alterações nesta seção são aplicadas depois de reiniciar o NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "O servidor não conseguiu salvar as alterações (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "O servidor informou um erro interno (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "O servidor não está disponível no momento (HTTP {status})"
