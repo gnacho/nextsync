@@ -434,6 +434,7 @@ impl FolderRuntime {
         // the permit can queue overlapping folders and the external-engine
         // scan can guard the same root.
         scheduler.set_local_root(Some(std::path::PathBuf::from(&folder.local_root)));
+        scheduler.set_provider(account.provider);
         if account.delete_guard.enabled {
             scheduler.set_guard(Some(Box::new(DeleteGuard::for_folder(account, &folder))));
         }
@@ -2953,6 +2954,48 @@ mod tests {
             crate::core::debounce::fire_timer(source, id);
         }
         panic!("the timers never settle");
+    }
+
+    #[test]
+    fn a_rejected_app_token_is_said_to_have_possibly_expired() {
+        use crate::nextcloud::provider::Provider;
+        use crate::util::i18n::{reset_locale, set_locale, Locale};
+        set_locale(Locale::English);
+        for (provider, hinted) in [(Provider::OpenCloud, true), (Provider::Nextcloud, false)] {
+            let source = fake_source();
+            let engines = Engines::default();
+            let mut account = sample_account(true);
+            account.provider = provider;
+            account.delete_guard.enabled = false;
+            let runtime = FolderRuntime::new(
+                &account,
+                account.folders[0].clone(),
+                &NetworkConfig::default(),
+                Box::new(HeldRunner {
+                    name: "docs".to_string(),
+                    engines: engines.clone(),
+                }),
+                source.clone(),
+                None,
+                None,
+            );
+            runtime.scheduler.request(Trigger::Manual);
+            run_pending(&source);
+            let (_, on_finished) = engines.0.borrow_mut().alive.pop().expect("no engine");
+            on_finished(crate::core::scheduler::SyncResult {
+                outcome: crate::core::scheduler::SyncOutcome::AuthFailed,
+                deleted_local: 0,
+                error: None,
+            });
+            let message = runtime.state.snapshot().message;
+            assert!(message.starts_with("Credentials rejected."), "{message}");
+            assert_eq!(
+                message.ends_with("The App Token may have expired."),
+                hinted,
+                "{message}"
+            );
+        }
+        reset_locale();
     }
 
     /// A manager with one account per entry, whose folders already asked for a
