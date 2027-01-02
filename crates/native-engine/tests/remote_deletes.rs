@@ -633,6 +633,66 @@ fn a_folder_deleted_here_costs_one_delete() {
     }
 }
 
+/// Names that only share their start are not inside each other. Many of them
+/// sort between a folder and what it holds.
+#[test]
+fn folders_deleted_together_cost_one_delete_each() {
+    for (folders, gone) in [
+        (vec!["docs", "docs-old"], vec!["docs", "docs-old"]),
+        (
+            vec!["docs", "docs 2", "docs.bak"],
+            vec!["docs", "docs 2", "docs.bak"],
+        ),
+        (
+            vec!["docs", "docs2", "docs_old"],
+            vec!["docs", "docs2", "docs_old"],
+        ),
+        (vec!["a", "a/b", "a-b"], vec!["a", "a-b"]),
+    ] {
+        let files: Vec<String> = folders
+            .iter()
+            .flat_map(|dir| [format!("{dir}/f"), format!("{dir}/sub/g")])
+            .collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let (server, root) = synced_tree(&files);
+        let root = root.path();
+        for dir in &gone {
+            std::fs::remove_dir_all(root.join(dir)).unwrap();
+        }
+        server.take_log();
+
+        let summary = sync(&server, root);
+
+        assert_eq!(summary.errors, 0);
+        let mut log = server.take_log();
+        log.retain(|line| !line.starts_with("PROPFIND"));
+        let expected: Vec<String> = gone.iter().map(|dir| format!("DELETE {dir}")).collect();
+        assert_eq!(log, expected);
+        assert!(folders.iter().all(|dir| !server.exists(dir)));
+    }
+}
+
+/// A folder that goes away says nothing about the one next to it: that one is
+/// still looked at, and what was never synchronized keeps it.
+#[test]
+fn a_deleted_folder_does_not_speak_for_its_neighbour() {
+    let (server, root) = synced_tree(&["docs/a", "docs-old/a", "docs-old/theirs.tmp"]);
+    let root = root.path();
+    std::fs::remove_dir_all(root.join("docs")).unwrap();
+    std::fs::remove_dir_all(root.join("docs-old")).unwrap();
+    server.take_log();
+
+    assert_eq!(sync(&server, root).errors, 0);
+
+    let mut log = server.take_log();
+    log.retain(|line| !line.starts_with("PROPFIND"));
+    assert_eq!(log, ["DELETE docs", "DELETE docs-old/a"]);
+    assert_eq!(
+        server.read("docs-old/theirs.tmp").as_deref(),
+        Some("synced")
+    );
+}
+
 /// A file someone added to a folder deleted here survives: the folder is not
 /// deleted recursively, the file is downloaded, and no request gets a 404.
 #[test]

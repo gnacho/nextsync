@@ -1667,4 +1667,31 @@ mod tests {
         assert_eq!(actions.len(), FILES);
         assert!(took.as_secs() < 60, "{took:?}");
     }
+
+    /// The engine asks for one DELETE per folder only if the folder comes
+    /// before what it holds, with other names sorting in between.
+    #[test]
+    fn a_folder_is_deleted_on_the_server_before_what_it_holds() {
+        let names = [
+            "a", "a b", "a-b", "a.b", "a/b", "a/b-c", "a/b/c", "a0", "a-b/c",
+        ];
+        for turn in 0..names.len() {
+            let mut names = names;
+            names.rotate_left(turn);
+            for reversed in [false, true] {
+                if reversed {
+                    names.reverse();
+                }
+                let mut plan: Vec<Action> = names.iter().map(|name| delete(name)).collect();
+                sort_plan(&mut plan);
+                for (at, action) in plan.iter().enumerate() {
+                    let below = format!("{}/", action.rel());
+                    assert!(
+                        !plan[..at].iter().any(|a| a.rel().starts_with(&below)),
+                        "{plan:?}"
+                    );
+                }
+            }
+        }
+    }
 }
