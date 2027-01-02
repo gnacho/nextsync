@@ -27,6 +27,10 @@ pub fn scan_local(root: &Path, cfg: &EngineConfig) -> Result<Vec<LocalEntry>> {
 }
 
 pub(crate) fn scan_all(root: &Path, cfg: &EngineConfig) -> Result<Scan> {
+    #[cfg(test)]
+    if let Some(change) = tests::DURING_THE_SCAN.take() {
+        return scan(root, cfg, change);
+    }
     scan(root, cfg, |_| {})
 }
 
@@ -242,6 +246,12 @@ mod tests {
         EngineConfig::new(Provider::Nextcloud, "http://x", "u", "p", root, "")
     }
 
+    thread_local! {
+        /// What the next scan of a whole run does as it notes each entry.
+        pub(super) static DURING_THE_SCAN: std::cell::Cell<Option<Box<dyn FnMut(&str)>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
     fn touch(path: &Path, body: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, body).unwrap();
@@ -342,6 +352,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The roots of two file systems have the same inode.
+    #[test]
+    fn a_folder_of_another_disk_is_another_folder() {
+        let [a, b] = ["/proc", "/sys"].map(|dir| std::fs::metadata(dir).unwrap());
+        assert_eq!(a.ino(), b.ino());
+        assert_ne!(identity(&a), identity(&b));
+    }
+
+    /// Syncs a folder where a file got a name that cannot travel and another one
+    /// was deleted, while `change` puts something else in the place of the
+    /// folder that holds that name, or has it itself. `undo` takes it away.
+    fn change_around_a_bad_name(change: fn(&Path, &Path), undo: fn(&Path, &Path)) {
+        for folder_too in [false, true] {
+            let server = crate::support::Server::start();
+            server.mkdir("docs");
+            for file in ["docs/a.txt", "docs/b.txt", "gone.txt", "keep.txt"] {
+                server.write(file, file);
+            }
+            let (dir, away) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (root, away) = (dir.path().to_path_buf(), away.path().join("docs"));
+            let mut c = cfg(&root);
+            (c.base_url, c.max_retries) = (server.url.clone(), 0);
+            let run = || crate::Engine::new(c.clone()).run(&crate::NullSink, &Default::default());
+            let remembered = || {
+                let db = crate::StateDb::open(&c.db_path()).unwrap();
+                db.held_by_local_name().unwrap().text().unwrap()
+            };
+            let deletions = || {
+                let mut log = server.take_log();
+                log.retain(|line| line.starts_with("DELETE"));
+                log
+            };
+            run().unwrap();
+            let before = remembered();
+            std::fs::remove_file(root.join("gone.txt")).unwrap();
+            let mut docs = root.join("docs");
+            std::fs::rename(docs.join("a.txt"), docs.join("a\\o")).unwrap();
+            if folder_too {
+                docs = root.join("do\\cs");
+                std::fs::rename(root.join("docs"), &docs).unwrap();
+            }
+
+            let (place, moved) = (docs.clone(), away.clone());
+            let name = docs.file_name().unwrap().to_str().unwrap().to_string();
+            DURING_THE_SCAN.set(Some(Box::new(move |rel| {
+                if rel == name {
+                    change(&place, &moved);
+                }
+            })));
+            let error = run().unwrap_err().to_string();
+            assert!(error.contains("was replaced during the scan"), "{error}");
+            assert_eq!(deletions(), [""; 0]);
+            assert_eq!(remembered(), before);
+
+            undo(&docs, &away);
+            run().unwrap();
+            assert_eq!(deletions(), ["DELETE gone.txt"]);
+            assert!(server.exists("docs/a.txt") && server.exists("docs/b.txt"));
+            assert!(remembered().contains("docs/a.txt"));
+        }
+    }
+
+    #[test]
+    fn a_folder_replaced_around_a_bad_name_deletes_and_remembers_nothing() {
+        change_around_a_bad_name(
+            |docs, away| {
+                std::fs::rename(docs, away).unwrap();
+                std::fs::create_dir(docs).unwrap();
+            },
+            |docs, away| {
+                std::fs::remove_dir(docs).unwrap();
+                std::fs::rename(away, docs).unwrap();
+            },
+        );
     }
 
     #[test]
