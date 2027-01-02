@@ -42,7 +42,7 @@ pub mod tray;
 pub mod tray_state;
 
 #[cfg(test)]
-mod test_helpers {
+pub(crate) mod test_helpers {
     use std::sync::mpsc;
     use std::sync::OnceLock;
 

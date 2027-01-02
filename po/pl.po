@@ -2696,9 +2696,6 @@ msgstr "Zachowaj moje lokalne pliki i pozostań wstrzymana"
 msgid "Push authentication failed after several attempts."
 msgstr "Uwierzytelnianie push nie powiodło się po kilku próbach."
 
-msgid "Push authentication failed."
-msgstr "Uwierzytelnianie push nie powiodło się."
-
 msgid "Push notifications are disabled."
 msgstr "Powiadomienia push są wyłączone."
 
@@ -2793,6 +2790,10 @@ msgstr "Nie udało się wczytać konfiguracji"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nic nie jest synchronizowane. Plik nie został zmieniony: popraw go lub przenieś, a potem ponownie otwórz NextSync."
 
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Ponowne połączenie za {seconds} s"
+
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"
 msgstr "niezsynchronizowane, tej nazwy nie można użyć w tym systemie"
@@ -2832,3 +2833,19 @@ msgstr "Aby użyć innej nazwy użytkownika, dodaj ją jako nowe konto."
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Ta nazwa użytkownika należy teraz do innej osoby. Niczego nie zapisano. Usuń konto i dodaj je ponownie."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Zmiany w tej sekcji zostaną zastosowane po ponownym uruchomieniu NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "Serwer nie mógł zapisać zmian (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "Serwer zgłosił błąd wewnętrzny (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "Serwer jest obecnie niedostępny (HTTP {status})"

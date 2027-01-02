@@ -2696,9 +2696,6 @@ msgstr "Behåll mina lokala filer och förbli pausad"
 msgid "Push authentication failed after several attempts."
 msgstr "Push-autentiseringen misslyckades efter flera försök."
 
-msgid "Push authentication failed."
-msgstr "Push-autentiseringen misslyckades."
-
 msgid "Push notifications are disabled."
 msgstr "Push-meddelanden är inaktiverade."
 
@@ -2793,6 +2790,10 @@ msgstr "Det gick inte att läsa in konfigurationen"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Ingenting synkroniseras. Filen har inte ändrats: rätta eller flytta den och öppna sedan NextSync igen."
 
+#: src/nextcloud/push.rs
+msgid "Reconnecting in {seconds} seconds"
+msgstr "Återansluter om {seconds} sekunder"
+
 #: src/nextcloud/native_runner.rs
 msgid "not synchronized, the name cannot be used on this system"
 msgstr "inte synkroniserade, namnet kan inte användas på det här systemet"
@@ -2832,3 +2833,19 @@ msgstr "Lägg till ett annat användarnamn som ett nytt konto."
 #: src/ui/settings.rs
 msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
 msgstr "Det här användarnamnet tillhör nu någon annan. Inget sparades. Ta bort kontot och lägg till det igen."
+
+#: src/ui/settings.rs
+msgid "Changes here apply after you restart NextSync."
+msgstr "Ändringar här börjar gälla när du har startat om NextSync."
+
+#: src/core/scheduler.rs
+msgid "The server could not save the changes (HTTP {status})"
+msgstr "Servern kunde inte spara ändringarna (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server reported an internal error (HTTP {status})"
+msgstr "Servern rapporterade ett internt fel (HTTP {status})"
+
+#: src/core/scheduler.rs
+msgid "The server is not available right now (HTTP {status})"
+msgstr "Servern är inte tillgänglig just nu (HTTP {status})"

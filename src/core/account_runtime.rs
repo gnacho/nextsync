@@ -26,17 +26,19 @@ use crate::core::exclusions::ExclusionMatcher;
 use crate::core::log::LogBuffer;
 use crate::core::network::NetworkWatcher;
 use crate::core::power::PowerWatcher;
-use crate::core::scheduler::{DeleteAlert, Scheduler, SyncRunner};
+use crate::core::scheduler::{DeleteAlert, Scheduler, SyncOutcome, SyncRunner};
+use crate::core::server_notifications::ServerNotificationWatcher;
 use crate::core::suspend::SuspendWatcher;
 use crate::core::sync_permit::SyncPermit;
 use crate::core::triggers::Trigger;
 use crate::core::watcher::{FsWatcher, WatcherError, WatcherEvent};
 use crate::nextcloud::push::{
-    push_suppresses_interval_poll, remote_push_supported, NotifyPushClient,
+    push_suppresses_interval_poll, remote_push_supported, server_notifications_supported,
+    NotifyPushClient,
 };
 use crate::nextcloud::sync_progress::SyncProgress;
 use crate::state::{AggregateStateController, AppState, PushState, StateController};
-use crate::storage::config::{AccountConfig, Config, FolderConfig, NetworkConfig};
+use crate::storage::config::{AccountConfig, Config, ConfigStore, FolderConfig, NetworkConfig};
 use crate::util::i18n::t;
 
 /// One set of system watchers built together by a factory.
@@ -70,6 +72,28 @@ const POWER_POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// How long to wait before asking again for a Wi-Fi name that could not be
 /// read (issue #377).
 const SSID_RETRY_DELAY: Duration = Duration::from_secs(60);
+
+/// Reads the password of an account and hands it over, or `None` when there is
+/// none or the keyring is locked. It must not answer from inside the call: a
+/// finished run may ask while its scheduler is still busy.
+pub type PasswordLookup = Rc<dyn Fn(&AccountConfig, Box<dyn FnOnce(Option<String>)>)>;
+
+/// Told about every deletion review: account id, folder id, whether it was
+/// raised or cleared, and the alert when raised. It runs inside the scheduler
+/// and must not call back into it.
+pub type DeleteReviewHandler = Rc<dyn Fn(&str, &str, bool, Option<DeleteAlert>)>;
+
+/// What the push client needs to sign in, and how far that went.
+struct PushSetup {
+    password: PasswordLookup,
+    account: AccountConfig,
+    /// The client got a password. Until then every good run tries again, since
+    /// the keyring may have been locked at startup.
+    configured: bool,
+    asking: bool,
+    /// Grows with each lookup, so that only the newest one is used.
+    lookup: u64,
+}
 
 /// Live scheduler/push handles the system watchers fan out to.
 ///
@@ -110,9 +134,103 @@ struct WatcherTargets {
     ssid_retry: Option<u64>,
     /// Backend for that timer.
     source: Option<Rc<RefCell<dyn TimeoutSource>>>,
+    /// What the schedulers were last told, for the folders added later (#400).
+    offline: bool,
+    metered: bool,
+    active_ssid: Option<String>,
+    remote_push_ready: bool,
+    all_paused: bool,
+    /// [`AccountRuntime::set_environment`] ran, so the gates above are real.
+    environment_known: bool,
+    push_setup: Option<PushSetup>,
 }
 
 impl WatcherTargets {
+    /// Bring the scheduler of a new folder to the state the others are in. It
+    /// has to happen before its first request (#400).
+    fn inherit(&self, scheduler: &Scheduler) {
+        if self.environment_known {
+            scheduler.set_skip_metered(self.skip_metered);
+            scheduler.set_allowed_ssids(self.allowed_ssids.clone());
+            scheduler.set_quiet_hours(self.quiet_hours.clone());
+        }
+        scheduler.set_metered(self.metered);
+        scheduler.set_active_ssid(self.active_ssid.clone());
+        scheduler.set_remote_push_ready(self.remote_push_ready);
+        if self.offline {
+            scheduler.set_online(false);
+        }
+        if self.pause_on_battery && self.on_battery {
+            scheduler.set_battery_paused(true);
+        }
+        if self.all_paused {
+            scheduler.set_user_paused(true);
+        }
+    }
+
+    /// Look the password up and hand it to the push client.
+    fn configure_push(targets: &Rc<RefCell<WatcherTargets>>) {
+        let (password, account, lookup) = {
+            let mut current = targets.borrow_mut();
+            if current.push.is_none() {
+                return;
+            }
+            let Some(setup) = current.push_setup.as_mut() else {
+                return;
+            };
+            setup.asking = true;
+            setup.lookup += 1;
+            (setup.password.clone(), setup.account.clone(), setup.lookup)
+        };
+        let weak = Rc::downgrade(targets);
+        password(
+            &account,
+            Box::new(move |password| {
+                let Some(targets) = weak.upgrade() else {
+                    return;
+                };
+                let (client, account, password) = {
+                    let mut current = targets.borrow_mut();
+                    // `stop` forgets the client: a removed account must not
+                    // open a channel.
+                    let Some(client) = current.push.clone() else {
+                        return;
+                    };
+                    let Some(setup) = current.push_setup.as_mut() else {
+                        return;
+                    };
+                    if setup.lookup != lookup {
+                        return;
+                    }
+                    setup.asking = false;
+                    let Some(password) = password else {
+                        return;
+                    };
+                    setup.configured = true;
+                    (client, setup.account.clone(), password)
+                };
+                client.configure(
+                    &account.server_url,
+                    &account.login_name,
+                    &password,
+                    account.sync.remote_push_enabled,
+                );
+            }),
+        );
+    }
+
+    /// A run just used the password, so it can be read by now.
+    fn configure_push_if_missing(targets: &Rc<RefCell<WatcherTargets>>) {
+        let missing = targets
+            .borrow()
+            .push_setup
+            .as_ref()
+            .is_some_and(|setup| !setup.configured && !setup.asking);
+        if missing {
+            WatcherTargets::configure_push(targets);
+        }
+    }
+
     /// Network availability reaches every folder scheduler and the push client
     /// (mirrors `_network_changed`: `scheduler.set_online` + `push.set_online`).
     fn apply_online(targets: &Rc<RefCell<WatcherTargets>>, online: bool) {
@@ -120,7 +238,8 @@ impl WatcherTargets {
         // push client emits state synchronously through `on_state`, which
         // borrows `targets` again.
         let (schedulers, push) = {
-            let current = targets.borrow();
+            let mut current = targets.borrow_mut();
+            current.offline = !online;
             (current.schedulers.clone(), current.push.clone())
         };
         for scheduler in &schedulers {
@@ -148,6 +267,9 @@ impl WatcherTargets {
         };
         let schedulers = targets.borrow().schedulers.clone();
         let metered = probe.as_ref().map(|probe| probe.is_metered());
+        if let Some(metered) = metered {
+            targets.borrow_mut().metered = metered;
+        }
         for scheduler in &schedulers {
             scheduler.set_skip_metered(skip_metered);
             scheduler.set_allowed_ssids(allowed_ssids.clone());
@@ -163,6 +285,7 @@ impl WatcherTargets {
             return;
         }
         // Forget the old name so nothing starts on it while the new one is read.
+        targets.borrow_mut().active_ssid = None;
         for scheduler in &schedulers {
             scheduler.set_active_ssid(None);
         }
@@ -214,7 +337,11 @@ impl WatcherTargets {
                 WatcherTargets::arm_ssid_retry(&targets);
                 return;
             };
-            let schedulers = targets.borrow().schedulers.clone();
+            let schedulers = {
+                let mut current = targets.borrow_mut();
+                current.active_ssid = ssid.clone();
+                current.schedulers.clone()
+            };
             for scheduler in &schedulers {
                 scheduler.set_active_ssid(ssid.clone());
             }
@@ -320,6 +447,7 @@ impl WatcherTargets {
             // silently dead with no way for the client to tell, so there the
             // poll stays armed and the stream only makes it faster.
             let ready = replaces_interval_poll && state == PushState::Connected;
+            current.remote_push_ready = ready;
             for scheduler in &current.schedulers {
                 scheduler.set_remote_push_ready(ready);
             }
@@ -644,6 +772,7 @@ impl FolderRuntime {
     /// sync settings.
     pub fn reconfigure(&mut self, account: &AccountConfig) {
         self.scheduler.update_sync_config(&account.sync);
+        self.scheduler.update_login_name(&account.login_name);
         self.timers
             .configure(&crate::core::triggers::TriggerSettings::from(&account.sync));
     }
@@ -819,6 +948,10 @@ pub struct AccountRuntime {
     glue_connected: bool,
     /// What [`Self::connect_logger`] was given, for folders added later.
     activity: Option<ActivitySink>,
+    /// What [`Self::set_delete_review_handler`] was given, for the same.
+    delete_review: Option<DeleteReviewHandler>,
+    /// Poller of the notifications the server keeps for this account.
+    server_notifications: Option<Rc<ServerNotificationWatcher>>,
 }
 
 /// Where finished runs are reported: the activity log and, when enabled, a
@@ -827,7 +960,8 @@ pub struct AccountRuntime {
 pub struct ActivitySink {
     pub logger: crate::core::log::LogBuffer,
     pub notifier: Option<Rc<dyn crate::core::notifications::DesktopNotifier>>,
-    pub notifications_enabled: bool,
+    /// Shared, so that a change in Settings reaches every folder (#399).
+    pub notifications_enabled: Rc<Cell<bool>>,
 }
 
 /// One activity-log line for a finished run: a human readable account label
@@ -845,7 +979,14 @@ pub fn activity_line(
         login_name,
         crate::util::url::server_host(server_url),
         local_root,
-        outcome_log_line(&result.outcome)
+        match result.server_failure {
+            Some(failure) if result.outcome == crate::core::scheduler::SyncOutcome::Failed =>
+                crate::core::scheduler::server_failure_message(failure),
+            cause @ Some(_)
+                if result.outcome == crate::core::scheduler::SyncOutcome::NetworkError =>
+                crate::core::scheduler::unavailable_message(cause),
+            _ => outcome_log_line(&result.outcome).to_string(),
+        }
     );
     if let Some(error) = &result.error {
         line.push(' ');
@@ -891,6 +1032,8 @@ impl AccountRuntime {
             watcher_factory: default_watcher_factory(),
             glue_connected: false,
             activity: None,
+            delete_review: None,
+            server_notifications: None,
         }
     }
 
@@ -944,12 +1087,83 @@ impl AccountRuntime {
         self.push.clone()
     }
 
-    /// Install the app-layer hook invoked when the push client reports a
-    /// `notify_notification` server hint (issue #31). Set once at startup;
-    /// the push client routes through the shared [`WatcherTargets`], so the
-    /// hook keeps working even if the channel reconnects.
-    pub fn set_on_server_notification(&self, callback: Rc<dyn Fn()>) {
-        self.targets.borrow_mut().on_server_notification = Some(callback);
+    /// Show the server's own notifications (shares, comments, mentions) on the
+    /// desktop (issue #31). Nextcloud only: OpenCloud has no such API, even if
+    /// it has a push channel (issue #346). A push hint asks at once, and the
+    /// poller covers the rest. Reads what [`Self::connect_logger`] was given.
+    fn connect_server_notifications(&mut self, store: &ConfigStore) {
+        if !server_notifications_supported(self.account.provider) {
+            return;
+        }
+        let Some((logger, notifier)) = self
+            .activity
+            .as_ref()
+            .and_then(|sink| Some((sink.logger.clone(), sink.notifier.clone()?)))
+        else {
+            return;
+        };
+        self.stop_server_notifications();
+        let watcher = Rc::new(ServerNotificationWatcher::new(
+            store.clone(),
+            self.account.id.clone(),
+            self.account.server_url.clone(),
+            self.account.login_name.clone(),
+            notifier,
+            logger,
+        ));
+        self.targets.borrow_mut().on_server_notification = Some(Rc::new({
+            let watcher = Rc::clone(&watcher);
+            move || watcher.poke()
+        }));
+        watcher.start();
+        self.server_notifications = Some(watcher);
+    }
+
+    fn stop_server_notifications(&mut self) {
+        if let Some(watcher) = self.server_notifications.take() {
+            watcher.stop();
+        }
+        self.targets.borrow_mut().on_server_notification = None;
+    }
+
+    /// Sign the push client in with the password `password` finds, now and
+    /// whenever the credentials change.
+    fn connect_push(&self, password: PasswordLookup) {
+        self.targets.borrow_mut().push_setup = Some(PushSetup {
+            password,
+            account: self.account.clone(),
+            configured: false,
+            asking: false,
+            lookup: 0,
+        });
+        WatcherTargets::configure_push(&self.targets);
+    }
+
+    /// Report the deletion reviews of every folder, including later ones.
+    fn set_delete_review_handler(&mut self, handler: DeleteReviewHandler) {
+        for runtime in self.folders.values() {
+            self.connect_folder_review(runtime, &handler);
+        }
+        self.delete_review = Some(handler);
+    }
+
+    fn connect_folder_review(&self, runtime: &FolderRuntime, handler: &DeleteReviewHandler) {
+        let account_id = self.account.id.clone();
+        let folder_id = runtime.folder.id.clone();
+        let handler = handler.clone();
+        runtime
+            .scheduler()
+            .set_on_delete_review(Some(Rc::new(move |raised, alert| {
+                handler(&account_id, &folder_id, raised, alert)
+            })));
+    }
+
+    /// Pause or resume every folder, and keep it for the ones added later.
+    fn set_all_paused(&self, paused: bool) {
+        self.targets.borrow_mut().all_paused = paused;
+        for runtime in self.folders.values() {
+            runtime.set_paused(paused);
+        }
     }
 
     /// Connect an activity logger to every folder scheduler: one line per
@@ -962,6 +1176,16 @@ impl AccountRuntime {
             self.connect_folder_logger(runtime, &activity);
         }
         self.activity = Some(activity);
+        self.connect_push_logger();
+    }
+
+    /// Log when the push channel stops working and when it is back. The client
+    /// and the logger arrive in either order.
+    fn connect_push_logger(&self) {
+        if let (Some(push), Some(activity)) = (&self.push, &self.activity) {
+            let logger = activity.logger.clone();
+            push.set_on_log(move |line| logger.append(line));
+        }
     }
 
     fn connect_folder_logger(&self, runtime: &FolderRuntime, activity: &ActivitySink) {
@@ -972,21 +1196,37 @@ impl AccountRuntime {
         let server_url = self.account.server_url.clone();
         let folder_path = runtime.folder.local_root.clone();
         let activity = activity.clone();
+        let targets = Rc::downgrade(&self.targets);
+        // A server error is retried for as long as it lasts: one notification
+        // until a run ends well (#478).
+        let server_failure_notified = Cell::new(false);
         runtime
             .scheduler()
             .set_on_completed(Some(Box::new(move |result| {
+                if matches!(result.outcome, SyncOutcome::Success | SyncOutcome::Conflict) {
+                    server_failure_notified.set(false);
+                    if let Some(targets) = targets.upgrade() {
+                        WatcherTargets::configure_push_if_missing(&targets);
+                    }
+                }
                 activity.logger.append(&activity_line(
                     &login_name,
                     &server_url,
                     &folder_path,
                     result,
                 ));
-                if let Some(notifier) = activity.notifier.as_ref() {
-                    crate::core::notifications::notify_for_outcome(
+                let enabled = activity.notifications_enabled.get();
+                // An unavailable server is not notified, so it does not count.
+                let repeated = enabled
+                    && result.outcome == SyncOutcome::Failed
+                    && result.server_failure.is_some()
+                    && server_failure_notified.replace(true);
+                if let Some(notifier) = activity.notifier.as_ref().filter(|_| !repeated) {
+                    crate::core::notifications::notify_for_result(
                         notifier,
-                        activity.notifications_enabled,
+                        enabled,
                         &folder_path,
-                        &result.outcome,
+                        result,
                     );
                 }
             })));
@@ -1037,11 +1277,6 @@ impl AccountRuntime {
         ));
     }
 
-    /// Replace the network config used by future engine runs (issue #56).
-    pub fn set_network(&mut self, network: NetworkConfig) {
-        self.network = network;
-    }
-
     /// Start runtimes for every configured folder and wire the system watchers
     /// (network/power/suspend) and the notify_push client.
     /// Apply the global environment gates (metered networks, Wi-Fi allowlist,
@@ -1059,6 +1294,7 @@ impl AccountRuntime {
             targets.skip_metered = skip_metered;
             targets.allowed_ssids = allowed_ssids;
             targets.quiet_hours = quiet_hours;
+            targets.environment_known = true;
             if targets.network_probe.is_none() {
                 targets.network_probe = Some(Rc::new(crate::core::network::GioNetworkProbe::new()));
             }
@@ -1181,6 +1417,7 @@ impl AccountRuntime {
         self.power_watcher = Some(power);
         self.suspend_watcher = Some(suspend);
         self.push = push;
+        self.connect_push_logger();
         self.poll_power();
     }
 
@@ -1233,7 +1470,15 @@ impl AccountRuntime {
     /// stop the push channel when its preference changed (issue #287).
     fn apply_account(&mut self, account: &AccountConfig) {
         let push_was_enabled = self.account.sync.remote_push_enabled;
-        self.account = account.clone();
+        let renamed = self.account.login_name != account.login_name;
+        // The proxy and the certificate switch wait for a restart, also for a
+        // folder added meanwhile: the folders of an account connect alike.
+        let started = std::mem::replace(&mut self.account, account.clone());
+        self.account.custom_proxy = started.custom_proxy;
+        self.account.trust_invalid_certificates = started.trust_invalid_certificates;
+        if let Some(setup) = self.targets.borrow_mut().push_setup.as_mut() {
+            setup.account = account.clone();
+        }
         for runtime in self.folders.values_mut() {
             runtime.reconfigure(account);
             // Reconcile the filesystem watcher with the new settings ("Monitor
@@ -1246,6 +1491,12 @@ impl AccountRuntime {
                     .as_ref()
                     .map(|activity| activity.logger.clone());
                 runtime.reconcile_watcher(account, logger);
+            }
+        }
+        // The log lines name the user.
+        if let Some(activity) = self.activity.as_ref().filter(|_| renamed) {
+            for runtime in self.folders.values() {
+                self.connect_folder_logger(runtime, activity);
             }
         }
         self.sync_folders();
@@ -1291,8 +1542,10 @@ impl AccountRuntime {
     }
 
     /// Lift the credential-rejection gate on every folder (issue #72):
-    /// called after the user re-enters credentials for this account.
+    /// called after the user re-enters credentials for this account. The push
+    /// client takes the new password too.
     pub fn credentials_renewed(&self) {
+        WatcherTargets::configure_push(&self.targets);
         for runtime in self.folders.values() {
             runtime.credentials_renewed();
         }
@@ -1346,6 +1599,10 @@ impl AccountRuntime {
         if let Some(activity) = &self.activity {
             self.connect_folder_logger(&runtime, activity);
         }
+        if let Some(handler) = &self.delete_review {
+            self.connect_folder_review(&runtime, handler);
+        }
+        self.targets.borrow().inherit(&runtime.scheduler());
         // A folder added while the app runs starts synchronizing right away
         // (in production; tests mount their own watchers and triggers).
         if self.network_watcher.is_some() {
@@ -1378,10 +1635,12 @@ impl AccountRuntime {
         if let Some(mut suspend) = self.suspend_watcher.take() {
             suspend.stop();
         }
+        // Forget the client first, so a password still being read finds none.
+        self.targets.borrow_mut().push = None;
         if let Some(push) = self.push.take() {
             push.disconnect(false);
         }
-        self.targets.borrow_mut().push = None;
+        self.stop_server_notifications();
     }
 }
 
@@ -1406,6 +1665,45 @@ pub struct AccountManager {
     glue_connected: bool,
     /// What [`Self::connect_logger`] was given, for accounts added later.
     activity: Option<ActivitySink>,
+    /// The rest of what the launcher sets up once, for the same reason.
+    push_password: Option<PasswordLookup>,
+    notifications_store: Option<ConfigStore>,
+    delete_review: Option<DeleteReviewHandler>,
+    /// Everything is paused: what is added now starts paused too (#400).
+    all_paused: bool,
+    /// What [`Self::apply_environment`] last applied.
+    gates: Option<Gates>,
+}
+
+/// Metered networks, Wi-Fi allow-list and quiet hours, as the settings have them.
+#[derive(Clone)]
+struct Gates {
+    skip_metered: bool,
+    allowed_ssids: Vec<String>,
+    quiet_hours: Option<(String, String)>,
+}
+
+impl Gates {
+    fn from_config(config: &Config) -> Self {
+        Self {
+            skip_metered: true,
+            allowed_ssids: config
+                .network
+                .allowed_ssids
+                .as_deref()
+                .map(crate::core::network::parse_allowed_ssids)
+                .unwrap_or_default(),
+            quiet_hours: config.general.quiet_hours.clone(),
+        }
+    }
+
+    fn apply(&self, runtime: &AccountRuntime) {
+        runtime.set_environment(
+            self.skip_metered,
+            self.allowed_ssids.clone(),
+            self.quiet_hours.clone(),
+        );
+    }
 }
 
 /// The network config an account's engine runs with: the account's proxy and
@@ -1440,6 +1738,11 @@ impl AccountManager {
             watcher_factory: default_watcher_factory(),
             glue_connected: false,
             activity: None,
+            push_password: None,
+            notifications_store: None,
+            delete_review: None,
+            all_paused: false,
+            gates: None,
         }
     }
 
@@ -1453,27 +1756,21 @@ impl AccountManager {
     pub fn start(&mut self, config: &Config) {
         self.pause_on_battery = config.general.pause_on_battery;
         self.network = config.network.clone();
+        self.gates = Some(Gates::from_config(config));
         for account in config.accounts.clone() {
             self.ensure_runtime(account);
         }
-        self.apply_environment(config);
     }
 
     /// Push the global environment gates (metered networks, Wi-Fi allowlist,
     /// quiet hours) to every runtime (issues #40, #41, #45). Called on start
     /// and whenever the settings change.
     pub fn apply_environment(&mut self, config: &Config) {
-        let skip_metered = true;
-        let allowed_ssids = config
-            .network
-            .allowed_ssids
-            .as_deref()
-            .map(crate::core::network::parse_allowed_ssids)
-            .unwrap_or_default();
-        let quiet_hours = config.general.quiet_hours.clone();
+        let gates = Gates::from_config(config);
         for runtime in self.runtimes.values() {
-            runtime.set_environment(skip_metered, allowed_ssids.clone(), quiet_hours.clone());
+            gates.apply(runtime);
         }
+        self.gates = Some(gates);
     }
 
     /// Start the per-folder GLib main-loop consumers (filesystem watchers and
@@ -1493,6 +1790,51 @@ impl AccountManager {
             runtime.connect_logger(activity.clone());
         }
         self.activity = Some(activity);
+    }
+
+    /// Turn the desktop notifications about finished runs on or off.
+    pub fn set_notifications_enabled(&self, enabled: bool) {
+        if let Some(activity) = &self.activity {
+            activity.notifications_enabled.set(enabled);
+        }
+    }
+
+    /// Sign in the push client of every account, including the ones added later.
+    pub fn connect_push(&mut self, password: PasswordLookup) {
+        for runtime in self.runtimes.values() {
+            runtime.connect_push(password.clone());
+        }
+        self.push_password = Some(password);
+    }
+
+    /// Show the server notifications of every account, including the ones added
+    /// later. Call it after [`Self::connect_logger`], whose notifier it uses.
+    pub fn connect_server_notifications(&mut self, store: ConfigStore) {
+        for runtime in self.runtimes.values_mut() {
+            runtime.connect_server_notifications(&store);
+        }
+        self.notifications_store = Some(store);
+    }
+
+    /// Report the deletion reviews of every folder, including later ones.
+    pub fn set_delete_review_handler(&mut self, handler: DeleteReviewHandler) {
+        for runtime in self.runtimes.values_mut() {
+            runtime.set_delete_review_handler(handler.clone());
+        }
+        self.delete_review = Some(handler);
+    }
+
+    /// Pause or resume every folder of every account (issue #42), including the
+    /// ones added while it lasts.
+    pub fn set_all_paused(&mut self, paused: bool) {
+        self.all_paused = paused;
+        for runtime in self.runtimes.values() {
+            runtime.set_all_paused(paused);
+        }
+    }
+
+    pub fn all_paused(&self) -> bool {
+        self.all_paused
     }
 
     /// The account runtimes keyed by account id.
@@ -1590,30 +1932,31 @@ impl AccountManager {
             self.pause_on_battery,
         );
         runtime.watcher_factory = self.watcher_factory.clone();
+        // Everything that can hold a run back goes before `start`, which asks
+        // for the first one (#400).
+        runtime.set_all_paused(self.all_paused);
+        if let Some(gates) = &self.gates {
+            gates.apply(&runtime);
+        }
         runtime.start();
+        if let Some(activity) = &self.activity {
+            runtime.connect_logger(activity.clone());
+        }
         if self.glue_connected {
             runtime.connect_glue();
         }
-        if let Some(activity) = &self.activity {
-            runtime.connect_logger(activity.clone());
+        if let Some(handler) = &self.delete_review {
+            runtime.set_delete_review_handler(handler.clone());
+        }
+        if let Some(store) = &self.notifications_store {
+            runtime.connect_server_notifications(store);
+        }
+        if let Some(password) = &self.push_password {
+            runtime.connect_push(password.clone());
         }
         let sources = runtime.state_sources();
         self.replace_sources(&runtime.account.id, sources);
         self.runtimes.insert(runtime.account.id.clone(), runtime);
-    }
-
-    /// Refresh the effective network config of every runtime after the
-    /// global or per-account network settings changed (issue #56). Applies
-    /// to engine runs started after the call.
-    pub fn refresh_network(&mut self, config: &Config) {
-        self.network = config.network.clone();
-        let accounts: Vec<AccountConfig> = config.accounts.clone();
-        for (account_id, runtime) in self.runtimes.iter_mut() {
-            let Some(account) = accounts.iter().find(|account| &account.id == account_id) else {
-                continue;
-            };
-            runtime.set_network(effective_network(account, &self.network));
-        }
     }
 
     /// Apply the deletion-guard setting of every account to its folder
@@ -1650,8 +1993,12 @@ impl AccountManager {
     /// Lift the credential-rejection gate on every folder of one account
     /// (issue #72). No-op for unknown accounts.
     pub fn credentials_renewed(&mut self, account_id: &str) {
-        if let Some(runtime) = self.runtimes.get(account_id) {
+        if let Some(runtime) = self.runtimes.get_mut(account_id) {
             runtime.credentials_renewed();
+            // The poller keeps the user name it was created with.
+            if let Some(store) = &self.notifications_store {
+                runtime.connect_server_notifications(store);
+            }
         }
     }
 }
@@ -2039,6 +2386,314 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    // ---- issue #400: what is added while the app runs ----------------------
+
+    fn running_manager() -> AccountManager {
+        let mut manager = AccountManager::new(fake_source());
+        manager.watcher_factory = inert_watcher_factory();
+        manager
+    }
+
+    fn folder_scheduler(manager: &AccountManager) -> Scheduler {
+        manager.runtimes["acc-1"].folders["folder-1"].scheduler()
+    }
+
+    fn assert_held_until_resumed(manager: &mut AccountManager) {
+        let scheduler = folder_scheduler(manager);
+        assert_eq!(scheduler.state().snapshot().state, AppState::PausedUser);
+        assert!(!scheduler.queue_contains(Trigger::Startup));
+
+        manager.set_all_paused(false);
+        assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
+        assert!(scheduler.queue_contains(Trigger::Resume));
+    }
+
+    #[test]
+    fn a_folder_added_while_all_is_paused_waits_for_the_resume() {
+        let mut manager = running_manager();
+        manager.ensure_runtime(sample_account(false));
+        manager.set_all_paused(true);
+
+        manager.sync_folders(&sample_account(true));
+
+        assert_held_until_resumed(&mut manager);
+    }
+
+    #[test]
+    fn an_account_added_while_all_is_paused_waits_for_the_resume() {
+        let mut manager = running_manager();
+        manager.set_all_paused(true);
+
+        manager.ensure_runtime(sample_account(true));
+
+        assert_held_until_resumed(&mut manager);
+    }
+
+    #[test]
+    fn a_folder_added_after_the_resume_starts() {
+        let mut manager = running_manager();
+        manager.ensure_runtime(sample_account(false));
+        manager.set_all_paused(true);
+        manager.set_all_paused(false);
+
+        manager.sync_folders(&sample_account(true));
+
+        assert!(folder_scheduler(&manager).queue_contains(Trigger::Startup));
+    }
+
+    #[test]
+    fn an_account_added_later_follows_the_saved_restrictions() {
+        let mut config = Config::default();
+        config.network.allowed_ssids = Some("HomeNet".to_string());
+        config.general.quiet_hours = Some(("22:00".to_string(), "07:00".to_string()));
+        // Its watcher must not end up in the context the GTK tests run.
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let mut manager = running_manager();
+                manager.start(&config);
+
+                manager.ensure_runtime(sample_account(true));
+
+                let targets = manager.runtimes["acc-1"].targets.borrow();
+                assert!(targets.skip_metered);
+                assert_eq!(targets.allowed_ssids, ["HomeNet"]);
+                assert_eq!(targets.quiet_hours, config.general.quiet_hours);
+            })
+            .unwrap();
+    }
+
+    /// On the GTK thread, because the poller uses a timer of its context.
+    #[test]
+    fn an_account_added_later_shows_its_server_notifications() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut manager = running_manager();
+            manager.connect_logger(ActivitySink {
+                logger: offline_logger(),
+                notifier: Some(Rc::new(CountingNotifier::default())),
+                notifications_enabled: Rc::new(Cell::new(true)),
+            });
+            manager.connect_server_notifications(ConfigStore::with_path(
+                dir.path().join("settings.json"),
+            ));
+
+            manager.ensure_runtime(sample_account(false));
+
+            let runtime = manager.runtimes.get_mut("acc-1").unwrap();
+            assert!(runtime.server_notifications.is_some());
+            runtime.stop_server_notifications();
+        });
+    }
+
+    /// The proxy and the certificate switch apply after a restart. Until then
+    /// every folder of the account connects as the first ones do.
+    #[test]
+    fn a_folder_added_later_connects_like_the_first_ones() {
+        let mut account = sample_account(false);
+        account.custom_proxy = Some("http://old.invalid:1".to_string());
+        let mut manager = running_manager();
+        manager.ensure_runtime(account);
+
+        let mut saved = sample_account(true);
+        saved.custom_proxy = Some("http://new.invalid:1".to_string());
+        saved.trust_invalid_certificates = true;
+        saved.login_name = "bob".to_string();
+        manager.sync_folders(&saved);
+
+        let runtime = &manager.runtimes["acc-1"];
+        assert_eq!(runtime.folders.len(), 1);
+        assert_eq!(runtime.account.login_name, "bob");
+        for proxy in [&runtime.account.custom_proxy, &runtime.network.custom_proxy] {
+            assert_eq!(proxy.as_deref(), Some("http://old.invalid:1"));
+        }
+        assert!(!runtime.account.trust_invalid_certificates);
+        assert!(!runtime.network.trust_invalid_certificates);
+    }
+
+    /// A runtime without folders whose system state the test drives.
+    fn empty_runtime(net: &FakeNetProbe, power: &FakePowerProbe) -> AccountRuntime {
+        net.inner.borrow_mut().available = true;
+        let mut runtime = AccountRuntime::new(
+            sample_account(false),
+            NetworkConfig::default(),
+            fake_source(),
+            None,
+            true,
+        );
+        runtime.start_without_watchers();
+        runtime.mount_test(
+            NetworkWatcher::new(Box::new(net.clone())),
+            PowerWatcher::new(Box::new(power.clone())),
+            SuspendWatcher::new(Box::new(FakeSuspendProbe::default())),
+            None,
+        );
+        runtime
+    }
+
+    #[test]
+    fn a_folder_added_later_inherits_the_network_and_the_battery() {
+        let (net, power) = (FakeNetProbe::default(), FakePowerProbe::default());
+        let mut runtime = empty_runtime(&net, &power);
+        net.set(false);
+        runtime.apply_account(&sample_account(true));
+        let scheduler = runtime.folders["folder-1"].scheduler();
+        assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
+        net.set(true);
+        assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
+
+        let (net, power) = (FakeNetProbe::default(), FakePowerProbe::default());
+        let mut runtime = empty_runtime(&net, &power);
+        power.set(true);
+        runtime.apply_account(&sample_account(true));
+        let scheduler = runtime.folders["folder-1"].scheduler();
+        assert_eq!(scheduler.state().snapshot().state, AppState::PausedBattery);
+        power.set(false);
+        assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
+    }
+
+    #[test]
+    fn a_folder_added_later_inherits_the_metered_gate_and_the_push_channel() {
+        struct Metered;
+        impl NetworkProbe for Metered {
+            fn is_available(&self) -> bool {
+                true
+            }
+            fn is_metered(&self) -> bool {
+                true
+            }
+            fn wifi_ssid(&self) -> WifiName {
+                Ok(None)
+            }
+            fn subscribe(&self, _callback: Rc<dyn Fn(bool)>) -> u64 {
+                1
+            }
+            fn unsubscribe(&self, _id: u64) {}
+        }
+        let mut runtime = empty_runtime(&FakeNetProbe::default(), &FakePowerProbe::default());
+        runtime.targets.borrow_mut().network_probe = Some(Rc::new(Metered));
+        runtime.set_environment(true, Vec::new(), None);
+        WatcherTargets::store_push_state(
+            &runtime.targets,
+            PushState::Connected,
+            "Connected".to_string(),
+            true,
+        );
+
+        runtime.apply_account(&sample_account(true));
+
+        let scheduler = runtime.folders["folder-1"].scheduler();
+        assert_eq!(
+            scheduler.state().snapshot().message,
+            "Waiting for an unmetered network connection"
+        );
+        scheduler.request(Trigger::RemoteInterval);
+        assert!(
+            !scheduler.queue_contains(Trigger::RemoteInterval),
+            "push already covers the remote poll"
+        );
+    }
+
+    #[test]
+    fn a_folder_added_later_inherits_the_allowed_networks() {
+        let probe = SlowSsidProbe::default();
+        let mut runtime = empty_runtime(&FakeNetProbe::default(), &FakePowerProbe::default());
+        runtime.targets.borrow_mut().network_probe = Some(Rc::new(probe.clone()));
+        allow(&runtime, &["HomeNet"]);
+        answer(&probe, Ok(Some("Cafe".to_owned())));
+
+        runtime.apply_account(&sample_account(true));
+        let scheduler = runtime.folders["folder-1"].scheduler();
+        assert_eq!(scheduler.state().snapshot().state, AppState::Offline);
+
+        allow(&runtime, &["HomeNet"]);
+        answer(&probe, Ok(Some("HomeNet".to_owned())));
+        assert_eq!(scheduler.state().snapshot().state, AppState::SyncQueued);
+    }
+
+    #[test]
+    fn deletion_reviews_of_later_folders_and_accounts_are_reported() {
+        let mut manager = running_manager();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        manager.set_delete_review_handler(Rc::new({
+            let seen = seen.clone();
+            move |account: &str, folder: &str, raised, _alert| {
+                seen.borrow_mut()
+                    .push((account.to_string(), folder.to_string(), raised));
+            }
+        }));
+        manager.ensure_runtime(sample_account(true));
+        let mut account = sample_account(true);
+        let mut second = account.folders[0].clone();
+        second.id = "folder-2".to_string();
+        second.local_root = "/tmp/nsync-folder-2".to_string();
+        account.folders.push(second);
+        manager.sync_folders(&account);
+
+        for folder in ["folder-1", "folder-2"] {
+            manager.runtimes["acc-1"].folders[folder]
+                .scheduler()
+                .set_delete_alert(DeleteAlert::default());
+        }
+
+        assert_eq!(
+            seen.borrow().as_slice(),
+            &[
+                ("acc-1".to_string(), "folder-1".to_string(), true),
+                ("acc-1".to_string(), "folder-2".to_string(), true),
+            ]
+        );
+    }
+
+    type PasswordReply = Box<dyn FnOnce(Option<String>)>;
+
+    /// The push client of an account added later signs in, tries again when the
+    /// keyring was locked, and takes a new password.
+    #[test]
+    fn push_of_a_later_account_signs_in_when_the_password_can_be_read() {
+        let mut manager = running_manager();
+        let asked: Rc<RefCell<Vec<(String, PasswordReply)>>> = Rc::default();
+        manager.connect_push(Rc::new({
+            let asked = asked.clone();
+            move |account: &AccountConfig, reply: PasswordReply| {
+                asked.borrow_mut().push((account.login_name.clone(), reply));
+            }
+        }));
+        let mut account = sample_account(true);
+        // No server: the client keeps the switch and opens no socket.
+        account.server_url = String::new();
+        manager.ensure_runtime(account.clone());
+        let client = manager.runtimes["acc-1"].push_client().expect("client");
+        assert!(!client.is_enabled());
+        let next = || asked.borrow_mut().remove(0);
+
+        let (login, locked) = next();
+        assert_eq!(login, "alice");
+        locked(None);
+        assert!(!client.is_enabled());
+
+        let targets = manager.runtimes["acc-1"].targets.clone();
+        WatcherTargets::configure_push_if_missing(&targets);
+        WatcherTargets::configure_push_if_missing(&targets);
+        assert_eq!(asked.borrow().len(), 1, "one lookup at a time");
+        next().1(Some("secret".to_string()));
+        assert!(client.is_enabled());
+        WatcherTargets::configure_push_if_missing(&targets);
+        assert!(asked.borrow().is_empty(), "already signed in");
+
+        account.login_name = "bob".to_string();
+        manager.sync_folders(&account);
+        manager.credentials_renewed("acc-1");
+        assert_eq!(asked.borrow()[0].0, "bob");
+
+        manager.remove("acc-1");
+        asked.borrow_mut().clear();
+        manager.ensure_runtime(account);
+        let client = manager.runtimes["acc-1"].push_client().expect("client");
+        manager.remove("acc-1");
+        next().1(Some("secret".to_string()));
+        assert!(!client.is_enabled(), "a removed account opens no channel");
     }
 
     /// Issue #154: the startup fan-out must follow the configured folder
@@ -2895,6 +3550,147 @@ mod tests {
         assert_eq!(recorder.hidden_files_updates.borrow().as_slice(), &[true]);
     }
 
+    // ---- issue #399: settings changed while the app runs -------------------
+
+    #[derive(Default)]
+    struct CountingNotifier(Cell<usize>);
+
+    impl crate::core::notifications::DesktopNotifier for CountingNotifier {
+        fn send(&self, _summary: &str, _body: &str) {
+            self.0.set(self.0.get() + 1);
+        }
+        fn send_delete_review(
+            &self,
+            _summary: &str,
+            _body: &str,
+            _on_review: Box<dyn Fn(&str) + Send + 'static>,
+        ) {
+        }
+    }
+
+    #[test]
+    fn notifications_and_the_user_name_change_without_a_restart() {
+        let (mut manager, source, engines) = syncing_manager(&[("acc", &["a"])]);
+        let logger = offline_logger();
+        let notifier = Rc::new(CountingNotifier::default());
+        manager.connect_logger(ActivitySink {
+            logger: logger.clone(),
+            notifier: Some(notifier.clone()),
+            notifications_enabled: Rc::new(Cell::new(false)),
+        });
+        let fail = |manager: &AccountManager| {
+            engines.end_with(
+                "a",
+                crate::core::scheduler::SyncResult {
+                    outcome: crate::core::scheduler::SyncOutcome::NoCredentials,
+                    ..Default::default()
+                },
+            );
+            manager.runtimes["acc"].folders["a"].sync_now();
+            run_pending(&source);
+        };
+        fail(&manager);
+        assert_eq!(notifier.0.get(), 0);
+
+        manager.set_notifications_enabled(true);
+        let mut account = manager.runtimes["acc"].account.clone();
+        account.login_name = "bob".to_string();
+        manager.sync_folders(&account);
+        fail(&manager);
+        assert_eq!(notifier.0.get(), 1);
+        let lines = logger.recent_lines(2);
+        assert!(lines[0].contains("alice@"), "{lines:?}");
+        assert!(lines[1].contains("bob@"), "{lines:?}");
+
+        manager.set_notifications_enabled(false);
+        fail(&manager);
+        assert_eq!(notifier.0.get(), 1);
+    }
+
+    /// Issue #478: a server error is logged on every run, in words, and
+    /// notified once until a run ends well.
+    #[test]
+    fn a_lasting_server_error_notifies_once() {
+        use crate::core::scheduler::{ServerFailure, SyncOutcome, SyncResult};
+        let (mut manager, source, engines) = syncing_manager(&[("acc", &["a"])]);
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let logger = offline_logger();
+        let notifier = Rc::new(CountingNotifier::default());
+        manager.connect_logger(ActivitySink {
+            logger: logger.clone(),
+            notifier: Some(notifier.clone()),
+            notifications_enabled: Rc::new(Cell::new(true)),
+        });
+        let end = |result: SyncResult| {
+            engines.end_with("a", result);
+            manager.runtimes["acc"].folders["a"].sync_now();
+            run_pending(&source);
+        };
+        let failure = || SyncResult {
+            outcome: SyncOutcome::Failed,
+            server_failure: Some(ServerFailure {
+                status: 500,
+                saving: true,
+            }),
+            ..SyncResult::default()
+        };
+        for expected in [1, 1, 1] {
+            end(failure());
+            assert_eq!(notifier.0.get(), expected);
+            let line = logger.recent_lines(1).remove(0);
+            assert!(
+                line.ends_with(": The server could not save the changes (HTTP 500)"),
+                "{line}"
+            );
+        }
+        end(SyncResult::default());
+        end(failure());
+        assert_eq!(notifier.0.get(), 2);
+        crate::util::i18n::reset_locale();
+    }
+
+    /// An unavailable server (502 to 504) is logged with its code but not
+    /// notified, so the error that follows still is.
+    #[test]
+    fn a_server_error_after_an_unavailable_server_notifies() {
+        use crate::core::scheduler::{ServerFailure, SyncOutcome, SyncResult};
+        let (mut manager, source, engines) = syncing_manager(&[("acc", &["a"])]);
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let logger = offline_logger();
+        let notifier = Rc::new(CountingNotifier::default());
+        manager.connect_logger(ActivitySink {
+            logger: logger.clone(),
+            notifier: Some(notifier.clone()),
+            notifications_enabled: Rc::new(Cell::new(true)),
+        });
+        let unavailable = "The server is not available right now (HTTP 503)";
+        let refused = "The server could not save the changes (HTTP 500)";
+        for (outcome, status, notified, text) in [
+            (SyncOutcome::NetworkError, 503, 0, unavailable),
+            (SyncOutcome::Failed, 500, 1, refused),
+            (SyncOutcome::Failed, 500, 1, refused),
+        ] {
+            let server_failure = Some(ServerFailure {
+                status,
+                saving: true,
+            });
+            engines.end_with(
+                "a",
+                SyncResult {
+                    outcome,
+                    server_failure,
+                    ..SyncResult::default()
+                },
+            );
+            assert_eq!(notifier.0.get(), notified);
+            let line = logger.recent_lines(1).remove(0);
+            assert!(line.ends_with(text), "{line}");
+            manager.runtimes["acc"].folders["a"].sync_now();
+            run_pending(&source);
+        }
+        crate::util::i18n::reset_locale();
+    }
+
     // ---- issue #372: removing folders and accounts during a sync ----------
 
     /// Engines alive at the same time across every folder. Like the real one,
@@ -2917,17 +3713,17 @@ mod tests {
         }
 
         fn end(&self, name: &str) {
+            // Success: these tests exercise permit turn-passing, not the
+            // failure retry, so a clean end must not queue a self-retry (#373).
+            self.end_with(name, crate::core::scheduler::SyncResult::default());
+        }
+
+        fn end_with(&self, name: &str, result: crate::core::scheduler::SyncResult) {
             let mut state = self.0.borrow_mut();
             let index = state.alive.iter().position(|(id, _)| id == name);
             let (_, on_finished) = state.alive.remove(index.expect("engine alive"));
             drop(state);
-            // Success: these tests exercise permit turn-passing, not the
-            // failure retry, so a clean end must not queue a self-retry (#373).
-            on_finished(crate::core::scheduler::SyncResult {
-                outcome: crate::core::scheduler::SyncOutcome::Success,
-                deleted_local: 0,
-                error: None,
-            });
+            on_finished(result);
         }
     }
 
