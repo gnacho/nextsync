@@ -1267,11 +1267,6 @@ impl AccountRuntime {
         ));
     }
 
-    /// Replace the network config used by future engine runs (issue #56).
-    pub fn set_network(&mut self, network: NetworkConfig) {
-        self.network = network;
-    }
-
     /// Start runtimes for every configured folder and wire the system watchers
     /// (network/power/suspend) and the notify_push client.
     /// Apply the global environment gates (metered networks, Wi-Fi allowlist,
@@ -1465,7 +1460,11 @@ impl AccountRuntime {
     fn apply_account(&mut self, account: &AccountConfig) {
         let push_was_enabled = self.account.sync.remote_push_enabled;
         let renamed = self.account.login_name != account.login_name;
-        self.account = account.clone();
+        // The proxy and the certificate switch wait for a restart, also for a
+        // folder added meanwhile: the folders of an account connect alike.
+        let started = std::mem::replace(&mut self.account, account.clone());
+        self.account.custom_proxy = started.custom_proxy;
+        self.account.trust_invalid_certificates = started.trust_invalid_certificates;
         if let Some(setup) = self.targets.borrow_mut().push_setup.as_mut() {
             setup.account = account.clone();
         }
@@ -1947,20 +1946,6 @@ impl AccountManager {
         let sources = runtime.state_sources();
         self.replace_sources(&runtime.account.id, sources);
         self.runtimes.insert(runtime.account.id.clone(), runtime);
-    }
-
-    /// Refresh the effective network config of every runtime after the
-    /// global or per-account network settings changed (issue #56). Applies
-    /// to engine runs started after the call.
-    pub fn refresh_network(&mut self, config: &Config) {
-        self.network = config.network.clone();
-        let accounts: Vec<AccountConfig> = config.accounts.clone();
-        for (account_id, runtime) in self.runtimes.iter_mut() {
-            let Some(account) = accounts.iter().find(|account| &account.id == account_id) else {
-                continue;
-            };
-            runtime.set_network(effective_network(account, &self.network));
-        }
     }
 
     /// Apply the deletion-guard setting of every account to its folder
@@ -2445,6 +2430,72 @@ mod tests {
         manager.sync_folders(&sample_account(true));
 
         assert!(folder_scheduler(&manager).queue_contains(Trigger::Startup));
+    }
+
+    #[test]
+    fn an_account_added_later_follows_the_saved_restrictions() {
+        let mut config = Config::default();
+        config.network.allowed_ssids = Some("HomeNet".to_string());
+        config.general.quiet_hours = Some(("22:00".to_string(), "07:00".to_string()));
+        let mut manager = running_manager();
+        manager.start(&config);
+
+        manager.ensure_runtime(sample_account(true));
+
+        let targets = manager.runtimes["acc-1"].targets.borrow();
+        assert!(targets.skip_metered);
+        assert_eq!(targets.allowed_ssids, ["HomeNet"]);
+        assert_eq!(targets.quiet_hours, config.general.quiet_hours);
+    }
+
+    #[test]
+    fn an_account_added_later_shows_its_server_notifications() {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let dir = tempfile::tempdir().unwrap();
+                let mut manager = running_manager();
+                manager.connect_logger(ActivitySink {
+                    logger: offline_logger(),
+                    notifier: Some(Rc::new(CountingNotifier::default())),
+                    notifications_enabled: Rc::new(Cell::new(true)),
+                });
+                manager.connect_server_notifications(ConfigStore::with_path(
+                    dir.path().join("settings.json"),
+                ));
+
+                manager.ensure_runtime(sample_account(false));
+
+                let runtime = manager.runtimes.get_mut("acc-1").unwrap();
+                assert!(runtime.server_notifications.is_some());
+                runtime.stop_server_notifications();
+            })
+            .unwrap();
+    }
+
+    /// The proxy and the certificate switch apply after a restart. Until then
+    /// every folder of the account connects as the first ones do.
+    #[test]
+    fn a_folder_added_later_connects_like_the_first_ones() {
+        let mut account = sample_account(false);
+        account.custom_proxy = Some("http://old.invalid:1".to_string());
+        let mut manager = running_manager();
+        manager.ensure_runtime(account);
+
+        let mut saved = sample_account(true);
+        saved.custom_proxy = Some("http://new.invalid:1".to_string());
+        saved.trust_invalid_certificates = true;
+        saved.login_name = "bob".to_string();
+        manager.sync_folders(&saved);
+
+        let runtime = &manager.runtimes["acc-1"];
+        assert_eq!(runtime.folders.len(), 1);
+        assert_eq!(runtime.account.login_name, "bob");
+        for proxy in [&runtime.account.custom_proxy, &runtime.network.custom_proxy] {
+            assert_eq!(proxy.as_deref(), Some("http://old.invalid:1"));
+        }
+        assert!(!runtime.account.trust_invalid_certificates);
+        assert!(!runtime.network.trust_invalid_certificates);
     }
 
     /// A runtime without folders whose system state the test drives.

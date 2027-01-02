@@ -1389,9 +1389,6 @@ impl MainWindow {
         // may have changed in Settings; push the fresh values to the
         // schedulers.
         self.account_manager.apply_environment(&self.config);
-        // Network overrides (proxy/trust, per-account or global) also feed
-        // future engine runs.
-        self.account_manager.refresh_network(&self.config);
         // Deletion-guard toggles (issue #104): re-install or remove the guard
         // in place; disabling also clears a pending deletion alert.
         self.account_manager.apply_guard_config(&self.config);
@@ -3614,6 +3611,43 @@ mod tests {
     }
 
     /// Issue #398: every account follows an import, not only the active one.
+    #[test]
+    fn saved_log_preferences_reach_the_running_logger() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            use crate::core::log::{LogBuffer, LogBufferOptions};
+            let dir = tempfile::tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let logs = dir.path().join("logs");
+            let logger = LogBuffer::with_options(LogBufferOptions {
+                directory: logs.clone(),
+                ..Default::default()
+            });
+            let app = libadwaita::Application::builder()
+                .application_id("io.github.gnacho.nextsync")
+                .build();
+            let mut config = store.load().unwrap();
+            let window = MainWindow::new(
+                &app,
+                config.clone(),
+                store.clone(),
+                AccountManager::new(Rc::new(RefCell::new(
+                    crate::core::debounce::FakeTimeoutSource::default(),
+                ))),
+                logger.clone(),
+                None,
+                Weak::new(),
+            );
+            for (save, files) in [(false, 0), (true, 1)] {
+                config.logging.save_logs = save;
+                store.save(&config).unwrap();
+                window.apply_saved_preferences();
+                logger.append("a line");
+                let written = std::fs::read_dir(&logs).map_or(0, |found| found.count());
+                assert_eq!(written, files);
+            }
+        });
+    }
+
     #[test]
     fn an_import_refreshes_every_account_in_place() {
         crate::ui::test_helpers::gtk_smoke(|| {

@@ -3331,6 +3331,35 @@ mod tests {
     }
 
     #[test]
+    fn the_autostart_switch_writes_and_removes_the_entry() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let _guard = crate::util::test_env::lock();
+            let dir = tempdir().unwrap();
+            let previous = std::env::var_os("XDG_CONFIG_HOME");
+            std::env::set_var("XDG_CONFIG_HOME", dir.path());
+            set_locale(Locale::English);
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let general = GeneralConfig {
+                autostart: false,
+                ..GeneralConfig::default()
+            };
+            let page = build_general_page(&store, &general, &SettingsCallbacks::default());
+            let switch = find_switch(page.upcast_ref(), "Start NextSync when I sign in");
+            let entry = paths::autostart_dir().join(format!("{}.desktop", autostart::APP_ID));
+            let written = [true, false].map(|on| {
+                switch.as_ref().unwrap().set_active(on);
+                entry.exists()
+            });
+            reset_locale();
+            match previous {
+                Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+            assert_eq!(written, [true, false]);
+        });
+    }
+
+    #[test]
     fn notification_and_log_preferences_are_announced_once_saved() {
         crate::ui::test_helpers::gtk_smoke(|| {
             set_locale(Locale::English);
