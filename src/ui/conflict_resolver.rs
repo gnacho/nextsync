@@ -1147,6 +1147,32 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_row_does_not_act_on_a_copy_it_never_showed() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            for label in ["Keep Local", "Keep Remote"] {
+                let dir = conflicted(1);
+                let bin = tempfile::tempdir().unwrap();
+                let (window, target) = conflicts_window(dir.path(), trash_into(bin.path()));
+                std::fs::write(dir.path().join(copy_name(1)), "unseen").unwrap();
+                let before = contents(dir.path());
+
+                let mut shown = Vec::new();
+                buttons(target.list.first_child().unwrap().upcast_ref(), &mut shown);
+                shown
+                    .iter()
+                    .find(|button| button.label().as_deref() == Some(label))
+                    .unwrap()
+                    .emit_clicked();
+
+                assert_eq!(contents(dir.path()), before, "{label}");
+                window.close();
+            }
+            reset_locale();
+        });
+    }
+
     /// Issue #424: what was confirmed is what gets deleted.
     #[test]
     fn a_file_that_changes_while_asking_is_not_deleted() {
