@@ -962,12 +962,12 @@ impl AccountRuntime {
         self.connect_push_logger();
     }
 
-    /// Log why the push channel fails. The client and the logger arrive in
-    /// either order.
+    /// Log when the push channel stops working and when it is back. The client
+    /// and the logger arrive in either order.
     fn connect_push_logger(&self) {
         if let (Some(push), Some(activity)) = (&self.push, &self.activity) {
             let logger = activity.logger.clone();
-            push.set_on_failure(move |reason| logger.append(&format!("push channel: {reason}")));
+            push.set_on_log(move |line| logger.append(line));
         }
     }
 

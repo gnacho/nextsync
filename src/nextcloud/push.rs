@@ -60,7 +60,7 @@ use crate::util::redact::Redactor;
 /// The stream a push connection runs over: plain TCP or rustls TLS.
 type PushStream = MaybeTlsStream<TcpStream>;
 
-type FailureCallback = Rc<dyn Fn(&str)>;
+type LogCallback = Rc<dyn Fn(&str)>;
 
 /// Reconnect delays in seconds, mirroring `NotifyPushClient.BACKOFF_SECONDS`.
 pub const BACKOFF_SECONDS: [u64; 6] = [2, 5, 10, 30, 60, 300];
@@ -91,10 +91,17 @@ const WEBSOCKET_CATCH_UP_INTERVAL: Duration = Duration::from_secs(60);
 /// The same for SSE, where a proxy may cut the stream every minute.
 const SSE_CATCH_UP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
-/// How long a channel has to last before its end restarts the backoff. Short
-/// enough for a proxy that cuts idle streams every minute, long enough for a
+/// How long a channel has to last to count as working. Short enough for a proxy that cuts idle streams every minute, long enough for a
 /// server that authenticates and closes at once.
 const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+
+/// Failures in a row that make the channel unavailable for the activity log.
+/// A cut that the next attempt repairs is routine: a proxy may cause one every
+/// minute.
+const UNAVAILABLE_AFTER: u32 = 3;
+
+/// Longest reason written to the activity log. It may quote the server.
+const MAX_REASON_CHARS: usize = 300;
 
 /// Seconds before asking again a server that has no push channel or rejects
 /// the credentials (issue #401). The administrator may install notify_push
@@ -307,8 +314,8 @@ struct PushInner {
     force_password_auth: bool,
     /// Consecutive rejected logins; see [`MAX_PUSH_AUTH_ATTEMPTS`].
     auth_failure_count: u32,
-    /// When the current connection authenticated.
-    connected_at: Option<Instant>,
+    /// Counts the current connection as working once it has lasted.
+    stable: Option<glib::JoinHandle<()>>,
     stable_connection: Duration,
     connection: Option<PushConnection>,
     reconnect: Option<glib::JoinHandle<()>>,
@@ -319,10 +326,12 @@ struct PushInner {
     tls: Option<Arc<ClientConfig>>,
     timing: PushTiming,
     backoff_scale: f64,
-    /// Receives why the channel failed, for the activity log.
-    on_failure: Option<FailureCallback>,
-    /// The last reason reported, so a server that stays down is logged once.
-    last_failure: Option<String>,
+    /// Receives the lines for the activity log.
+    on_log: Option<LogCallback>,
+    /// Failures since the channel last worked.
+    failures: u32,
+    /// Whether the log says that the channel is unavailable.
+    logged_unavailable: bool,
     on_file_notification: Rc<dyn Fn(Vec<i64>)>,
     on_notification: Rc<dyn Fn()>,
     on_state: Rc<dyn Fn(PushState, String)>,
@@ -365,7 +374,7 @@ impl NotifyPushClient {
                 backoff_index: 0,
                 force_password_auth: false,
                 auth_failure_count: 0,
-                connected_at: None,
+                stable: None,
                 stable_connection: STABLE_CONNECTION,
                 connection: None,
                 reconnect: None,
@@ -378,8 +387,9 @@ impl NotifyPushClient {
                 tls: None,
                 timing: PushTiming::default(),
                 backoff_scale: 1.0,
-                on_failure: None,
-                last_failure: None,
+                on_log: None,
+                failures: 0,
+                logged_unavailable: false,
                 on_file_notification: Rc::new(on_file_notification),
                 on_notification: Rc::new(on_notification),
                 on_state: Rc::new(on_state),
@@ -387,9 +397,10 @@ impl NotifyPushClient {
         }
     }
 
-    /// Receive the reason of every channel failure, without secrets.
-    pub fn set_on_failure(&self, callback: impl Fn(&str) + 'static) {
-        self.inner.borrow_mut().on_failure = Some(Rc::new(callback));
+    /// Receive a line when the channel becomes unavailable and another when it
+    /// works again, without secrets.
+    pub fn set_on_log(&self, callback: impl Fn(&str) + 'static) {
+        self.inner.borrow_mut().on_log = Some(Rc::new(callback));
     }
 
     /// Configure the account and (re)start the push channel as needed.
@@ -486,7 +497,7 @@ impl NotifyPushClient {
             inner.generation += 1;
             let generation = inner.generation;
             inner.cancel_reconnect();
-            inner.connected_at = None;
+            inner.cancel_stable();
             if inner.tls.is_none() {
                 inner.tls = Some(build_tls_config());
             }
@@ -518,6 +529,11 @@ impl NotifyPushClient {
             let mut inner = self.inner.borrow_mut();
             inner.generation += 1;
             inner.cancel_reconnect();
+            inner.cancel_stable();
+            inner.failures = 0;
+            if !keep_enabled {
+                inner.logged_unavailable = false;
+            }
             let connection = inner.connection.take();
             if let Some(connection) = &connection {
                 connection.stop.store(true, Ordering::SeqCst);
@@ -610,31 +626,20 @@ impl NotifyPushClient {
             }
             PushEventKind::AuthRequired => {
                 self.clear_connection();
-                self.report_failure("The server rejected the credentials (HTTP 401).");
+                self.note_failure("The server rejected the credentials (HTTP 401).");
                 self.on_state(PushState::AuthRequired, t("Push authentication failed."));
                 self.schedule_recheck();
             }
             PushEventKind::LoginRejected { auth_mode } => {
                 self.clear_connection();
-                let exhausted = {
-                    let mut inner = self.inner.borrow_mut();
-                    // A rejected token says nothing about the app password.
-                    inner.force_password_auth = auth_mode == AuthMode::PreAuth;
-                    if auth_mode == AuthMode::Password {
-                        inner.auth_failure_count += 1;
-                    }
-                    inner.auth_failure_count >= MAX_PUSH_AUTH_ATTEMPTS
-                };
                 let reason = "The push server rejected the login.";
-                if exhausted {
-                    self.report_failure(reason);
-                    self.on_state(
-                        PushState::AuthRequired,
-                        t("Push authentication failed after several attempts."),
-                    );
-                    self.schedule_recheck();
-                } else {
+                // A rejected token says nothing about the app password.
+                let token = auth_mode == AuthMode::PreAuth;
+                self.inner.borrow_mut().force_password_auth = token;
+                if token {
                     self.schedule_reconnect(reason.to_string());
+                } else {
+                    self.credentials_rejected(reason);
                 }
             }
             PushEventKind::Unsupported => {
@@ -649,8 +654,8 @@ impl NotifyPushClient {
                 let mut inner = self.inner.borrow_mut();
                 inner.force_password_auth = false;
                 inner.auth_failure_count = 0;
-                inner.connected_at = Some(Instant::now());
                 drop(inner);
+                self.watch_stability();
                 self.on_state(PushState::Connected, t("Connected"));
                 self.request_catch_up();
             }
@@ -670,24 +675,35 @@ impl NotifyPushClient {
                 authenticated,
             } => {
                 self.clear_connection();
-                let lasted = {
-                    let mut inner = self.inner.borrow_mut();
-                    if !authenticated {
-                        // Closed before the answer to a pre-auth token: try the
-                        // app password next.
-                        inner.force_password_auth = auth_mode == AuthMode::PreAuth;
-                    }
-                    inner
-                        .connected_at
-                        .take()
-                        .is_some_and(|at| at.elapsed() >= inner.stable_connection)
-                };
-                if lasted {
-                    self.channel_works();
+                if !authenticated {
+                    // Closed before the answer to a pre-auth token: try the
+                    // app password next.
+                    self.inner.borrow_mut().force_password_auth = auth_mode == AuthMode::PreAuth;
                 }
                 self.schedule_reconnect(reason);
             }
         }
+    }
+
+    /// The server said that the credentials are wrong. One answer is not
+    /// enough to set the channel aside for an hour: a proxy or a server that is
+    /// starting may give it too.
+    fn credentials_rejected(&self, reason: &str) {
+        let exhausted = {
+            let mut inner = self.inner.borrow_mut();
+            inner.auth_failure_count += 1;
+            inner.auth_failure_count >= MAX_PUSH_AUTH_ATTEMPTS
+        };
+        if !exhausted {
+            self.schedule_reconnect(reason.to_string());
+            return;
+        }
+        self.note_failure(reason);
+        self.on_state(
+            PushState::AuthRequired,
+            t("Push authentication failed after several attempts."),
+        );
+        self.schedule_recheck();
     }
 
     /// The channel delivered something or lasted, so the next failure is a new
@@ -695,9 +711,28 @@ impl NotifyPushClient {
     /// on a user over the connection limit, and a proxy may cut a stream right
     /// after its headers.
     fn channel_works(&self) {
+        let recovered = {
+            let mut inner = self.inner.borrow_mut();
+            inner.backoff_index = 0;
+            inner.failures = 0;
+            std::mem::take(&mut inner.logged_unavailable)
+        };
+        if recovered {
+            self.log("push channel works again");
+        }
+    }
+
+    fn watch_stability(&self) {
+        let wait = self.inner.borrow().stable_connection;
+        let client = self.clone();
+        let handle = glib::MainContext::ref_thread_default().spawn_local(async move {
+            glib::timeout_future(wait).await;
+            client.inner.borrow_mut().stable = None;
+            client.channel_works();
+        });
         let mut inner = self.inner.borrow_mut();
-        inner.backoff_index = 0;
-        inner.last_failure = None;
+        inner.cancel_stable();
+        inner.stable = Some(handle);
     }
 
     /// The server does not repeat the notices sent while nobody was listening,
@@ -753,7 +788,7 @@ impl NotifyPushClient {
             inner.backoff_index += 1;
             delay
         };
-        self.report_failure(&reason);
+        self.note_failure(&reason);
         self.on_state(
             PushState::Reconnecting,
             t("Reconnecting in {seconds} seconds")
@@ -779,20 +814,30 @@ impl NotifyPushClient {
         self.inner.borrow_mut().reconnect = Some(handle);
     }
 
-    fn report_failure(&self, reason: &str) {
-        let (callback, reason) = {
+    /// Log the failure that makes the channel unavailable, not each attempt.
+    fn note_failure(&self, reason: &str) {
+        let reason = {
             let mut inner = self.inner.borrow_mut();
-            if inner.last_failure.as_deref() == Some(reason) {
+            inner.failures += 1;
+            if inner.logged_unavailable || inner.failures < UNAVAILABLE_AFTER {
                 return;
             }
-            inner.last_failure = Some(reason.to_string());
-            let Some(callback) = inner.on_failure.clone() else {
-                return;
-            };
-            let secrets = Redactor::from_secrets([inner.password.as_str()]);
-            (callback, secrets.redact(reason))
+            inner.logged_unavailable = true;
+            Redactor::from_secrets([inner.password.as_str()]).redact(reason)
         };
-        callback(&reason);
+        let reason: String = reason
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(MAX_REASON_CHARS)
+            .collect();
+        self.log(&format!("push channel unavailable, retrying: {reason}"));
+    }
+
+    fn log(&self, line: &str) {
+        let callback = self.inner.borrow().on_log.clone();
+        if let Some(callback) = callback {
+            callback(line);
+        }
     }
 
     fn reconnect(&self) {
@@ -808,7 +853,9 @@ impl NotifyPushClient {
     }
 
     fn clear_connection(&self) {
-        self.inner.borrow_mut().connection = None;
+        let mut inner = self.inner.borrow_mut();
+        inner.connection = None;
+        inner.cancel_stable();
     }
 
     fn on_state(&self, state: PushState, message: impl Into<String>) {
@@ -828,6 +875,12 @@ impl NotifyPushClient {
 }
 
 impl PushInner {
+    fn cancel_stable(&mut self) {
+        if let Some(handle) = self.stable.take() {
+            handle.abort();
+        }
+    }
+
     fn cancel_reconnect(&mut self) {
         if let Some(handle) = self.reconnect.take() {
             handle.abort();
@@ -3388,7 +3441,7 @@ mod tests {
                 let (client, states, _) = test_client(provider);
                 let failures = Rc::new(RefCell::new(Vec::new()));
                 let sink = Rc::clone(&failures);
-                client.set_on_failure(move |reason| sink.borrow_mut().push(reason.to_string()));
+                client.set_on_log(move |reason| sink.borrow_mut().push(reason.to_string()));
                 client.set_backoff_scale(0.0001);
                 body(&client, &states, &failures);
                 client.disconnect(false);
@@ -3609,8 +3662,7 @@ mod tests {
             assert_eq!(server.requests(), MAX_PUSH_AUTH_ATTEMPTS as usize);
             assert_eq!(
                 *failures.borrow(),
-                ["The push server rejected the login."],
-                "the same reason is reported once"
+                ["push channel unavailable, retrying: The push server rejected the login."]
             );
         });
     }
@@ -3638,14 +3690,64 @@ mod tests {
             assert!(pump_until(|| has_state(states, PushState::Connected)));
             assert!(!has_state(states, PushState::AuthRequired));
             assert_eq!(server.requests(), 11);
-            let failures = failures.borrow();
-            assert!(
-                failures
-                    .iter()
-                    .any(|reason| reason.contains("The server said: err: Error while sending")),
-                "{failures:?}"
-            );
-            assert!(failures.iter().any(|reason| reason.contains("503")));
+            assert_eq!(failures.borrow().len(), 1, "{failures:?}");
+        });
+    }
+
+    #[test]
+    fn the_reason_of_a_close_quotes_the_server() {
+        let server = ScriptedServer::websocket(|peer| {
+            peer.answer_login(&["err: Error while sending authentication request to nextcloud"]);
+        });
+        let events = run_worker(&server, long_timing());
+        assert!(
+            matches!(&events[..], [PushEventKind::Closed { reason, .. }]
+                if reason.contains("The server said: err: Error while sending")),
+            "{events:?}"
+        );
+    }
+
+    /// A proxy that cuts idle streams every minute must not fill the log.
+    #[test]
+    fn the_log_has_a_line_per_change_and_not_per_cut() {
+        const CUTS: usize = 12;
+        let server = ScriptedServer::event_stream(|peer| match peer.nth {
+            0..CUTS => {
+                peer.send(SSE_HEAD);
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            CUTS..20 => peer.send("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"),
+            _ => {
+                peer.send(SSE_HEAD);
+                peer.hold();
+            }
+        });
+        with_client(Provider::OpenCloud, |client, states, lines| {
+            client.inner.borrow_mut().stable_connection = Duration::from_millis(30);
+            client.configure(&server.url(), "alice", "secret", true);
+            assert!(pump_until(|| server.requests() > CUTS));
+            assert_eq!(connected_count(states), CUTS);
+            assert!(lines.borrow().is_empty(), "{lines:?}");
+
+            assert!(pump_until(|| server.requests() > 20));
+            assert!(pump_until(|| lines.borrow().len() >= 2));
+            let lines = lines.borrow();
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            assert!(lines[0].starts_with("push channel unavailable, retrying: "));
+            assert!(lines[0].contains("503"), "{lines:?}");
+            assert_eq!(lines[1], "push channel works again");
+        });
+    }
+
+    /// Authenticating and closing at once is a failure, so it must not
+    /// alternate the two lines.
+    #[test]
+    fn a_flapping_channel_is_logged_once() {
+        let server = ScriptedServer::websocket(|peer| peer.answer_login(&["authenticated"]));
+        with_client(Provider::Nextcloud, |client, states, lines| {
+            client.configure(&server.url(), "alice", "secret", true);
+            assert!(pump_until(|| connected_count(states) >= 10));
+            assert_eq!(lines.borrow().len(), 1, "{lines:?}");
         });
     }
 
@@ -3772,6 +3874,8 @@ mod tests {
             assert_eq!(close_after(client, vec![Authenticated, notice]), 1);
             assert_eq!(close_after(client, vec![Authenticated]), 2);
             client.inner.borrow_mut().stable_connection = Duration::ZERO;
+            client.watch_stability();
+            assert!(pump_until(|| client.inner.borrow().stable.is_none()));
             assert_eq!(close_after(client, vec![Authenticated]), 1);
         });
     }
