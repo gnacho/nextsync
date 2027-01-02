@@ -313,6 +313,19 @@ mod tests {
     }
 
     #[test]
+    fn only_an_unnamed_remote_folder_is_refused_for_overlapping() {
+        let configured = vec![("/Docs".to_string(), None)];
+        for typed in ["/", "Docs", "Docs/Sub"] {
+            let default = typed.trim_matches('/');
+            assert!(
+                check_default_remote(typed, default, &configured, None).is_ok(),
+                "{typed:?}"
+            );
+        }
+        assert!(check_default_remote("  ", "", &configured, None).is_err());
+    }
+
+    #[test]
     fn nothing_left_counts_folders_around_and_inside_synced_ones() {
         crate::ui::test_helpers::gtk_smoke(|| {
             libadwaita::init().unwrap();

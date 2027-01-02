@@ -3168,22 +3168,27 @@ mod tests {
     /// Press "Add" with an empty remote folder for `alice`, next to folders
     /// `alice` and `bob` (same server) already synchronize. Returns the errors
     /// said at once and alice's remote paths once she gained a folder.
-    fn add_with_empty_remote(alice: &[&str], bob: &[&str]) -> (Vec<String>, Vec<String>) {
+    fn add_with_empty_remote(
+        provider: Provider,
+        alice: &[(&str, Option<&str>)],
+        bob: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
         use crate::ui::test_helpers::{dav_server, descendants, entry_row, pump_until};
         libadwaita::init().unwrap();
         set_locale(Locale::English);
         let server = dav_server(&["Docs"]);
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::with_path(dir.path().join("settings.json"));
-        let add = |login: &str, remotes: &[&str]| {
+        let add = |login: &str, remotes: &[(&str, Option<&str>)]| {
             let mut account = sample_account();
+            account.provider = provider;
             account.login_name = login.to_string();
             account.server_url = server.clone();
             account.id = crate::storage::config::account_id(&server, login);
             account.folders = remotes
                 .iter()
                 .enumerate()
-                .map(|(index, remote)| FolderConfig {
+                .map(|(index, (remote, space))| FolderConfig {
                     id: String::new(),
                     local_root: dir
                         .path()
@@ -3191,7 +3196,7 @@ mod tests {
                         .display()
                         .to_string(),
                     remote_path: remote.to_string(),
-                    space_id: None,
+                    space_id: space.map(str::to_string),
                     size_confirmed: false,
                 })
                 .collect();
@@ -3199,7 +3204,8 @@ mod tests {
             crate::nextcloud::credentials::seed_cache_for_tests(&id, "secret");
             id
         };
-        add("bob", bob);
+        let bob: Vec<_> = bob.iter().map(|remote| (*remote, None)).collect();
+        add("bob", &bob);
         let id = add("alice", alice);
         let window = libadwaita::Window::new();
         let errors = Rc::new(RefCell::new(Vec::new()));
@@ -3243,7 +3249,7 @@ mod tests {
             let context = glib::MainContext::default();
             let _guard = context.acquire().unwrap();
             // Empty means "/NextCloud", inside the synchronized root.
-            let (said, remotes) = add_with_empty_remote(&[""], &[]);
+            let (said, remotes) = add_with_empty_remote(Provider::Nextcloud, &[("", None)], &[]);
             assert!(said.iter().any(|m| m.contains("would overlap")), "{said:?}");
             assert_eq!(remotes, [""]);
         });
@@ -3254,9 +3260,23 @@ mod tests {
         crate::ui::test_helpers::gtk_smoke(|| {
             let context = glib::MainContext::default();
             let _guard = context.acquire().unwrap();
-            let (said, remotes) = add_with_empty_remote(&[], &[""]);
+            let (said, remotes) = add_with_empty_remote(Provider::Nextcloud, &[], &[""]);
             assert!(said.is_empty(), "{said:?}");
             assert_eq!(remotes, ["/NextCloud"]);
+        });
+    }
+
+    #[test]
+    fn folders_of_another_space_do_not_block_an_empty_remote() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            // The dialog opens on the space of the first folder, "one". The
+            // root synchronized in "two" has nothing to do with it.
+            let alice = [("/Docs", Some("one")), ("", Some("two"))];
+            let (said, remotes) = add_with_empty_remote(Provider::OpenCloud, &alice, &[]);
+            assert!(said.is_empty(), "{said:?}");
+            assert_eq!(remotes, ["/Docs", "", "/NextCloud"]);
         });
     }
 

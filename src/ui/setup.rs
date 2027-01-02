@@ -2481,9 +2481,12 @@ mod tests {
 
     /// Press "Add" in the wizard with an empty remote folder, after `added`,
     /// and return the remote paths the wizard holds then.
-    fn wizard_add_with_empty_remote(added: &[(&str, Option<&str>)]) -> (Vec<String>, String) {
+    fn wizard_add_with_empty_remote(
+        provider: Provider,
+        added: &[(&str, Option<&str>)],
+    ) -> (Vec<String>, String) {
         use crate::ui::test_helpers::{descendants, label_texts};
-        let (parent, wizard, remote) = open_wizard_add_folder(Provider::Nextcloud, added, None);
+        let (parent, wizard, remote) = open_wizard_add_folder(provider, added, None);
         remote.set_text("");
         set_locale(Locale::English);
         descendants(parent.upcast_ref())
@@ -2503,7 +2506,8 @@ mod tests {
         crate::ui::test_helpers::gtk_smoke(|| {
             let context = glib::MainContext::default();
             let _guard = context.acquire().unwrap();
-            let (remotes, said) = wizard_add_with_empty_remote(&[("/Docs", None)]);
+            let (remotes, said) =
+                wizard_add_with_empty_remote(Provider::Nextcloud, &[("/Docs", None)]);
             assert_eq!(remotes, ["/Docs"]);
             assert!(said.contains("would overlap"), "{said}");
         });
@@ -2514,7 +2518,22 @@ mod tests {
         crate::ui::test_helpers::gtk_smoke(|| {
             let context = glib::MainContext::default();
             let _guard = context.acquire().unwrap();
-            assert_eq!(wizard_add_with_empty_remote(&[]).0, [""]);
+            assert_eq!(
+                wizard_add_with_empty_remote(Provider::Nextcloud, &[]).0,
+                [""]
+            );
+        });
+    }
+
+    #[test]
+    fn wizard_ignores_folders_of_another_space_for_an_empty_remote() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let context = glib::MainContext::default();
+            let _guard = context.acquire().unwrap();
+            // The dialog opens on space "one".
+            let added = [("/Docs", Some("two"))];
+            let (remotes, _) = wizard_add_with_empty_remote(Provider::OpenCloud, &added);
+            assert_eq!(remotes, ["/Docs", ""]);
         });
     }
 
