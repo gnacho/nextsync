@@ -339,9 +339,12 @@ fn hidden_files_group(
         if let Err(error) = persist_account(&store, &account_id, |account| {
             account.sync.sync_hidden_files = row.is_active();
         }) {
-            save_failed(row, &error, || {
-                if let Some(saved) = saved_account(&store, &account_id) {
-                    row.set_active(saved.sync.sync_hidden_files);
+            save_failed(row, &error, {
+                let (row, store, account_id) = (row.clone(), store.clone(), account_id.to_string());
+                move || {
+                    if let Some(saved) = saved_account(&store, &account_id) {
+                        row.set_active(saved.sync.sync_hidden_files);
+                    }
                 }
             });
             return;
@@ -496,9 +499,8 @@ fn build_general_page(
                 let previous = !row.is_active();
                 // The switch and the file go back to what the entry says.
                 let _ = persist_config(&store, |config| config.general.autostart = previous);
-                settling.set(true);
-                row.set_active(previous);
-                settling.set(false);
+                let row = row.clone();
+                put_back(move || row.set_active(previous));
             }
         });
     }
@@ -938,9 +940,12 @@ pub(crate) fn size_confirmation_group(store: &ConfigStore) -> libadwaita::Prefer
         if let Err(error) = persist_config(&store, |config| {
             config.general.size_confirm_threshold_mb = megabytes;
         }) {
-            save_failed(row, &error, || {
-                if let Ok(saved) = store.load() {
-                    row.set_value(saved.general.size_confirm_threshold_mb as f64);
+            save_failed(row, &error, {
+                let (row, store) = (row.clone(), store.clone());
+                move || {
+                    if let Ok(saved) = store.load() {
+                        row.set_value(saved.general.size_confirm_threshold_mb as f64);
+                    }
                 }
             });
         }
@@ -1185,12 +1190,16 @@ pub(crate) fn conflict_policy_row(
         if let Err(error) = persist_account(&store, &account_id, |account| {
             account.sync.conflict_policy = policy;
         }) {
-            save_failed(&guard, &error, || {
-                if let Some(saved) = saved_account(&store, &account_id) {
-                    guard.set_selected(match saved.sync.conflict_policy {
-                        crate::storage::config::ConflictPolicy::KeepBoth => 0,
-                        crate::storage::config::ConflictPolicy::KeepNewest => 1,
-                    });
+            save_failed(&guard, &error, {
+                let (guard, store, account_id) =
+                    (guard.clone(), store.clone(), account_id.to_string());
+                move || {
+                    if let Some(saved) = saved_account(&store, &account_id) {
+                        guard.set_selected(match saved.sync.conflict_policy {
+                            crate::storage::config::ConflictPolicy::KeepBoth => 0,
+                            crate::storage::config::ConflictPolicy::KeepNewest => 1,
+                        });
+                    }
                 }
             });
             return;
@@ -1222,9 +1231,16 @@ pub(crate) fn detailed_output_row(
         if let Err(error) = persist_account(&store, &account_id, |account| {
             account.sync.detailed_output = detailed_guard.is_active();
         }) {
-            save_failed(&detailed_guard, &error, || {
-                if let Some(saved) = saved_account(&store, &account_id) {
-                    detailed_guard.set_active(saved.sync.detailed_output);
+            save_failed(&detailed_guard, &error, {
+                let (detailed_guard, store, account_id) = (
+                    detailed_guard.clone(),
+                    store.clone(),
+                    account_id.to_string(),
+                );
+                move || {
+                    if let Some(saved) = saved_account(&store, &account_id) {
+                        detailed_guard.set_active(saved.sync.detailed_output);
+                    }
                 }
             });
             return;
@@ -1423,12 +1439,25 @@ fn restoring() -> bool {
 }
 
 /// A change could not be saved: say so and put the controls back.
-fn save_failed(widget: &impl IsA<gtk4::Widget>, error: &ConfigError, restore: impl FnOnce()) {
+fn save_failed(
+    widget: &impl IsA<gtk4::Widget>,
+    error: &ConfigError,
+    restore: impl FnOnce() + 'static,
+) {
     eprintln!("Settings: {error}");
     show_failure(overlay_of(widget).as_ref(), &error.localized());
-    RESTORING.set(true);
-    restore();
-    RESTORING.set(false);
+    put_back(restore);
+}
+
+/// Move controls back without their handlers saving again. It waits for the
+/// main loop: a control changed inside its own handler is only notified once
+/// that handler has returned, too late for the flag.
+fn put_back(restore: impl FnOnce() + 'static) {
+    glib::idle_add_local_once(move || {
+        RESTORING.set(true);
+        restore();
+        RESTORING.set(false);
+    });
 }
 
 fn saved_account(store: &ConfigStore, account_id: &str) -> Option<AccountConfig> {
@@ -1442,7 +1471,15 @@ fn overlay_of(widget: &impl IsA<gtk4::Widget>) -> Option<libadwaita::ToastOverla
         .and_downcast()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Failures reported so far: the overlay shows one toast and queues the rest.
+    static REPORTED: Cell<u32> = const { Cell::new(0) };
+}
+
 fn show_failure(overlay: Option<&libadwaita::ToastOverlay>, message: &str) {
+    #[cfg(test)]
+    REPORTED.set(REPORTED.get() + 1);
     if let Some(overlay) = overlay {
         overlay.add_toast(crate::ui::plain_toast(message));
     }
@@ -1480,10 +1517,18 @@ fn save_account_network(
         };
         account.trust_invalid_certificates = trust.is_active();
     }) {
-        save_failed(trust, &error, || {
-            if let Some(saved) = saved_account(store, account_id) {
-                proxy.set_text(saved.custom_proxy.as_deref().unwrap_or(""));
-                trust.set_active(saved.trust_invalid_certificates);
+        save_failed(trust, &error, {
+            let (store, account_id, proxy, trust) = (
+                store.clone(),
+                account_id.to_string(),
+                proxy.clone(),
+                trust.clone(),
+            );
+            move || {
+                if let Some(saved) = saved_account(&store, &account_id) {
+                    proxy.set_text(saved.custom_proxy.as_deref().unwrap_or(""));
+                    trust.set_active(saved.trust_invalid_certificates);
+                }
             }
         });
         return;
@@ -1528,18 +1573,37 @@ fn save_general(
         config.general.show_server_notifications = server_notifications.is_active();
         config.general.quiet_hours = hours.clone();
     }) {
-        save_failed(autostart, &error, || {
-            if let Ok(saved) = store.load() {
-                let saved = saved.general;
-                autostart.set_active(saved.autostart);
-                notifications.set_active(saved.show_notifications);
-                server_notifications.set_active(saved.show_server_notifications);
-                quiet.set_active(saved.quiet_hours.is_some());
-                let (start, end) = saved.quiet_hours.unwrap_or_default();
-                quiet_start.set_text(&start);
-                quiet_end.set_text(&end);
-                quiet_start.remove_css_class("error");
-                quiet_end.remove_css_class("error");
+        save_failed(autostart, &error, {
+            let (
+                store,
+                autostart,
+                notifications,
+                server_notifications,
+                quiet,
+                quiet_start,
+                quiet_end,
+            ) = (
+                store.clone(),
+                autostart.clone(),
+                notifications.clone(),
+                server_notifications.clone(),
+                quiet.clone(),
+                quiet_start.clone(),
+                quiet_end.clone(),
+            );
+            move || {
+                if let Ok(saved) = store.load() {
+                    let saved = saved.general;
+                    autostart.set_active(saved.autostart);
+                    notifications.set_active(saved.show_notifications);
+                    server_notifications.set_active(saved.show_server_notifications);
+                    quiet.set_active(saved.quiet_hours.is_some());
+                    let (start, end) = saved.quiet_hours.unwrap_or_default();
+                    quiet_start.set_text(&start);
+                    quiet_end.set_text(&end);
+                    quiet_start.remove_css_class("error");
+                    quiet_end.remove_css_class("error");
+                }
             }
         });
         return false;
@@ -1611,36 +1675,40 @@ fn save_sync(
         account.sync.exclude_patterns_enabled = widgets.exclusions_enabled.is_active();
         account.sync.max_sync_retries = retries;
     }) {
-        save_failed(&widgets.inotify, &error, || {
-            if let Some(saved) = saved_account(store, account_id) {
-                let sync = &saved.sync;
-                widgets.inotify.set_active(sync.local_inotify_enabled);
-                widgets.local_timer.set_active(sync.local_interval_enabled);
-                widgets
-                    .local_minutes
-                    .set_value(sync.local_interval_minutes as f64);
-                widgets
-                    .local_minutes
-                    .set_visible(sync.local_interval_enabled);
-                widgets.push.set_active(sync.remote_push_enabled);
-                widgets
-                    .remote_timer
-                    .set_active(sync.remote_interval_enabled);
-                widgets
-                    .remote_minutes
-                    .set_value(sync.remote_interval_minutes as f64);
-                widgets
-                    .remote_minutes
-                    .set_visible(sync.remote_interval_enabled);
-                widgets
-                    .exclusions_enabled
-                    .set_active(sync.exclude_patterns_enabled);
-                widgets.retries.set_value(sync.max_sync_retries as f64);
-                widgets
-                    .banner
-                    .set_revealed(crate::core::triggers::manual_only(&TriggerSettings::from(
-                        sync,
-                    )));
+        save_failed(&widgets.inotify, &error, {
+            let (store, account_id, widgets) =
+                (store.clone(), account_id.to_string(), widgets.clone());
+            move || {
+                if let Some(saved) = saved_account(&store, &account_id) {
+                    let sync = &saved.sync;
+                    widgets.inotify.set_active(sync.local_inotify_enabled);
+                    widgets.local_timer.set_active(sync.local_interval_enabled);
+                    widgets
+                        .local_minutes
+                        .set_value(sync.local_interval_minutes as f64);
+                    widgets
+                        .local_minutes
+                        .set_visible(sync.local_interval_enabled);
+                    widgets.push.set_active(sync.remote_push_enabled);
+                    widgets
+                        .remote_timer
+                        .set_active(sync.remote_interval_enabled);
+                    widgets
+                        .remote_minutes
+                        .set_value(sync.remote_interval_minutes as f64);
+                    widgets
+                        .remote_minutes
+                        .set_visible(sync.remote_interval_enabled);
+                    widgets
+                        .exclusions_enabled
+                        .set_active(sync.exclude_patterns_enabled);
+                    widgets.retries.set_value(sync.max_sync_retries as f64);
+                    widgets
+                        .banner
+                        .set_revealed(crate::core::triggers::manual_only(&TriggerSettings::from(
+                            sync,
+                        )));
+                }
             }
         });
         return;
@@ -1672,11 +1740,15 @@ fn save_logging(
         config.logging.save_logs = enabled;
         config.logging.retention_days = days;
     }) {
-        save_failed(save_logs, &error, || {
-            if let Ok(saved) = store.load() {
-                save_logs.set_active(saved.logging.save_logs);
-                retention.set_value(saved.logging.retention_days as f64);
-                retention.set_sensitive(saved.logging.save_logs);
+        save_failed(save_logs, &error, {
+            let (store, save_logs, retention) =
+                (store.clone(), save_logs.clone(), retention.clone());
+            move || {
+                if let Ok(saved) = store.load() {
+                    save_logs.set_active(saved.logging.save_logs);
+                    retention.set_value(saved.logging.retention_days as f64);
+                    retention.set_sensitive(saved.logging.save_logs);
+                }
             }
         });
     }
@@ -1698,11 +1770,20 @@ fn save_delete_guard(
         account.delete_guard.count_threshold = count.value() as i64;
         account.delete_guard.percent_threshold = percent.value() as i64;
     }) {
-        save_failed(enabled, &error, || {
-            if let Some(saved) = saved_account(store, account_id) {
-                enabled.set_active(saved.delete_guard.enabled);
-                count.set_value(saved.delete_guard.count_threshold as f64);
-                percent.set_value(saved.delete_guard.percent_threshold as f64);
+        save_failed(enabled, &error, {
+            let (store, account_id, enabled, count, percent) = (
+                store.clone(),
+                account_id.to_string(),
+                enabled.clone(),
+                count.clone(),
+                percent.clone(),
+            );
+            move || {
+                if let Some(saved) = saved_account(&store, &account_id) {
+                    enabled.set_active(saved.delete_guard.enabled);
+                    count.set_value(saved.delete_guard.count_threshold as f64);
+                    percent.set_value(saved.delete_guard.percent_threshold as f64);
+                }
             }
         });
         return;
@@ -1723,10 +1804,13 @@ fn save_network(store: &ConfigStore, impact: &libadwaita::SwitchRow, ssids: &lib
             Some(ssid_value.clone())
         };
     }) {
-        save_failed(impact, &error, || {
-            if let Ok(saved) = store.load() {
-                impact.set_active(saved.network.reduce_transfer_impact);
-                ssids.set_text(saved.network.allowed_ssids.as_deref().unwrap_or(""));
+        save_failed(impact, &error, {
+            let (store, impact, ssids) = (store.clone(), impact.clone(), ssids.clone());
+            move || {
+                if let Ok(saved) = store.load() {
+                    impact.set_active(saved.network.reduce_transfer_impact);
+                    ssids.set_text(saved.network.allowed_ssids.as_deref().unwrap_or(""));
+                }
             }
         });
     }
@@ -4164,6 +4248,97 @@ mod tests {
         }
     }
 
+    /// Run what the change left for the main loop, without hanging on a loop
+    /// that never empties it.
+    fn run_pending() {
+        let context = glib::MainContext::default();
+        for _ in 0..1000 {
+            if !context.iteration(false) {
+                break;
+            }
+        }
+    }
+
+    /// Turn the autostart switch with an autostart directory that takes no
+    /// writes: (switch, saved setting, entry there, failures, changes seen).
+    fn turn_autostart_without_permission(start: bool) -> (bool, bool, bool, u32, u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let _guard = crate::util::test_env::lock();
+        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", dir.path().join("config"));
+        let directory = paths::autostart_dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        let entry = directory.join(format!("{}.desktop", autostart::APP_ID));
+        if start {
+            std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
+        }
+        let mode = |mode| {
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o500);
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let general = GeneralConfig {
+            autostart: start,
+            ..GeneralConfig::default()
+        };
+        let config = Config {
+            general: general.clone(),
+            ..Config::default()
+        };
+        store.save(&config).unwrap();
+        let page = build_general_page(&store, &general, &SettingsCallbacks::default());
+        let switch = find_switch(page.upcast_ref(), "Start NextSync when I sign in").unwrap();
+        // Should the switch start bouncing, let the writes through after a few
+        // rounds, so that the test fails instead of never ending.
+        let changes = Rc::new(Cell::new(0));
+        switch.connect_active_notify({
+            let (changes, directory) = (changes.clone(), directory.clone());
+            let started = std::time::Instant::now();
+            move |_| {
+                changes.set(changes.get() + 1);
+                if changes.get() > 10 || started.elapsed().as_secs() > 5 {
+                    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+                        .unwrap();
+                }
+            }
+        });
+        REPORTED.set(0);
+        switch.set_active(!start);
+        run_pending();
+        let result = (
+            switch.is_active(),
+            store.load().unwrap().general.autostart,
+            entry.exists(),
+            REPORTED.get(),
+            changes.get(),
+        );
+        mode(0o700);
+        match previous {
+            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        result
+    }
+
+    /// The switch goes back once, says so once and stays there.
+    #[test]
+    fn an_autostart_entry_that_cannot_change_does_not_bounce_the_switch() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            for start in [true, false] {
+                // Moved by the user, then moved back.
+                assert_eq!(
+                    turn_autostart_without_permission(start),
+                    (start, start, start, 1, 2),
+                    "from {start}"
+                );
+            }
+            reset_locale();
+        });
+    }
+
     /// Issue #406: a control never stays on a value that was not saved.
     #[test]
     fn a_change_that_cannot_be_saved_is_said_and_undone() {
@@ -4195,8 +4370,11 @@ mod tests {
                     .map(|row| row.title().to_string())
                     .unwrap();
                 let saved = control_value(control);
+                REPORTED.set(0);
                 change_control(control);
+                run_pending();
                 assert_eq!(control_value(control), saved, "{title}");
+                assert_eq!(REPORTED.get(), 1, "{title}");
                 let shown = crate::ui::test_helpers::label_texts(overlay.upcast_ref());
                 assert!(
                     shown.iter().any(|text| text.starts_with("Could not save ")),
