@@ -1699,9 +1699,15 @@ impl SchedulerInner {
                 "The local folder does not exist. Check that its disk is mounted and try again.",
             ),
             // The journal is in use, or damaged and being repaired (#467).
-            // A file that is no journal at all stays as it is.
             native_engine::Error::Db(e)
-                if e.sqlite_error_code() != Some(rusqlite::ErrorCode::NotADatabase) =>
+                if matches!(
+                    e.sqlite_error_code(),
+                    Some(
+                        rusqlite::ErrorCode::DatabaseBusy
+                            | rusqlite::ErrorCode::DatabaseLocked
+                            | rusqlite::ErrorCode::DatabaseCorrupt
+                    )
+                ) =>
             {
                 t("The missing files could not be restored. Nothing was changed. Try again in a moment.")
             }
