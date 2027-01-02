@@ -509,6 +509,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The file is locked on the server. Try again later.", "Het bestand is vergrendeld op de server. Probeer het later opnieuw."),
     ("The folder could not be moved to the trash.", "De map kon niet naar de prullenbak worden verplaatst."),
     ("The independent Settings window is released after closing to preserve the low-memory interface lifecycle.", "Het onafhankelijke venster Instellingen wordt na sluiten vrijgegeven om de interface-levenscyclus met laag geheugengebruik te behouden."),
+    ("The keyring did not answer in time.", "De sleutelbos heeft niet op tijd geantwoord."),
     ("The local folder and all files inside it will remain untouched.", "De lokale map en alle bestanden erin blijven onaangetast."),
     ("The local folder does not exist. Check that its disk is mounted and try again.", "De lokale map bestaat niet. Controleer of de schijf is aangekoppeld en probeer het opnieuw."),
     ("The local synchronization folder is missing or unavailable.", "De lokale synchronisatiemap ontbreekt of is niet beschikbaar."),

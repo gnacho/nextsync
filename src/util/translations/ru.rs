@@ -544,6 +544,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The file is locked on the server. Try again later.", "Файл заблокирован на сервере. Повторите попытку позже."),
     ("The folder could not be moved to the trash.", "Не удалось переместить папку в корзину."),
     ("The independent Settings window is released after closing to preserve the low-memory interface lifecycle.", "Отдельное окно настроек освобождается после закрытия, чтобы сохранить экономичный жизненный цикл интерфейса."),
+    ("The keyring did not answer in time.", "Связка ключей не ответила вовремя."),
     ("The local folder and all files inside it will remain untouched.", "Локальная папка и все файлы в ней останутся без изменений."),
     ("The local folder does not exist. Check that its disk is mounted and try again.", "Локальная папка не существует. Проверьте, смонтирован ли её диск, и повторите попытку."),
     ("The local synchronization folder is missing or unavailable.", "Локальная папка синхронизации отсутствует или недоступна."),

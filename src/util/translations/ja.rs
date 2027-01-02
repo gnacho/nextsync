@@ -544,6 +544,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The file is locked on the server. Try again later.", "ファイルはサーバー上でロックされています。後でもう一度お試しください。"),
     ("The folder could not be moved to the trash.", "フォルダーをゴミ箱へ移動できませんでした。"),
     ("The independent Settings window is released after closing to preserve the low-memory interface lifecycle.", "独立した設定ウィンドウは閉じると解放され、低メモリのインターフェースライフサイクルを維持します。"),
+    ("The keyring did not answer in time.", "キーリングが時間内に応答しませんでした。"),
     ("The local folder and all files inside it will remain untouched.", "ローカルフォルダーとその中のファイルはすべてそのまま残ります。"),
     ("The local folder does not exist. Check that its disk is mounted and try again.", "ローカルフォルダーが存在しません。ディスクがマウントされているか確認して、もう一度お試しください。"),
     ("The local synchronization folder is missing or unavailable.", "ローカルの同期フォルダーが存在しないか、利用できません。"),

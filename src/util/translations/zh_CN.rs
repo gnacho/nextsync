@@ -509,6 +509,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The file is locked on the server. Try again later.", "文件在服务器上已被锁定。请稍后重试。"),
     ("The folder could not be moved to the trash.", "无法将文件夹移到回收站。"),
     ("The independent Settings window is released after closing to preserve the low-memory interface lifecycle.", "独立的设置窗口在关闭后会被释放，以保持低内存的界面生命周期。"),
+    ("The keyring did not answer in time.", "密钥环未及时响应。"),
     ("The local folder and all files inside it will remain untouched.", "本地文件夹及其中的所有文件将保持不变。"),
     ("The local folder does not exist. Check that its disk is mounted and try again.", "本地文件夹不存在。请检查其磁盘是否已挂载，然后重试。"),
     ("The local synchronization folder is missing or unavailable.", "本地同步文件夹缺失或不可用。"),

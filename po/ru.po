@@ -2061,6 +2061,10 @@ msgid "Could not save credentials."
 msgstr "Не удалось сохранить учётные данные."
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "Связка ключей не ответила вовремя."
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Вход выполнен."
 

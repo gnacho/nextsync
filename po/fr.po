@@ -2093,6 +2093,10 @@ msgid "Could not save credentials."
 msgstr "Impossible d'enregistrer les identifiants."
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "Le trousseau n'a pas répondu à temps."
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Connecté."
 

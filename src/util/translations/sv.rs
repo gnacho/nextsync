@@ -509,6 +509,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The file is locked on the server. Try again later.", "Filen är låst på servern. Försök igen senare."),
     ("The folder could not be moved to the trash.", "Det gick inte att flytta mappen till papperskorgen."),
     ("The independent Settings window is released after closing to preserve the low-memory interface lifecycle.", "Det fristående Inställningar-fönstret frigörs efter stängning för att bevara gränssnittets livscykel med låg minnesanvändning."),
+    ("The keyring did not answer in time.", "Nyckelringen svarade inte i tid."),
     ("The local folder and all files inside it will remain untouched.", "Den lokala mappen och alla filer i den lämnas orörda."),
     ("The local folder does not exist. Check that its disk is mounted and try again.", "Den lokala mappen finns inte. Kontrollera att disken är monterad och försök igen."),
     ("The local synchronization folder is missing or unavailable.", "Den lokala synkroniseringsmappen saknas eller är inte tillgänglig."),

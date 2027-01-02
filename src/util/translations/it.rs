@@ -509,6 +509,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The file is locked on the server. Try again later.", "Il file è bloccato sul server. Riprova più tardi."),
     ("The folder could not be moved to the trash.", "Impossibile spostare la cartella nel cestino."),
     ("The independent Settings window is released after closing to preserve the low-memory interface lifecycle.", "La finestra indipendente delle impostazioni viene rilasciata alla chiusuraper mantenere il ciclo di vita dell'interfaccia a basso consumo dimemoria."),
+    ("The keyring did not answer in time.", "Il portachiavi non ha risposto in tempo."),
     ("The local folder and all files inside it will remain untouched.", "La cartella locale e tutti i file al suo interno resteranno intatti."),
     ("The local folder does not exist. Check that its disk is mounted and try again.", "La cartella locale non esiste. Controlla che il disco sia montato eriprova."),
     ("The local synchronization folder is missing or unavailable.", "La cartella locale di sincronizzazione manca o non è disponibile."),

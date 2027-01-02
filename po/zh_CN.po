@@ -1891,6 +1891,10 @@ msgid "Could not save credentials."
 msgstr "无法保存凭据。"
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "密钥环未及时响应。"
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "已登录。"
 

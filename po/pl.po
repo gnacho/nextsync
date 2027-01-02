@@ -1810,6 +1810,10 @@ msgid "Could not save credentials."
 msgstr "Nie można zapisać danych logowania."
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "Pęk kluczy nie odpowiedział na czas."
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Zalogowano."
 

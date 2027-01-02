@@ -1996,6 +1996,10 @@ msgid "Could not save credentials."
 msgstr "Impossibile salvare le credenziali."
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "Il portachiavi non ha risposto in tempo."
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Accesso effettuato."
 

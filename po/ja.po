@@ -1961,6 +1961,10 @@ msgid "Could not save credentials."
 msgstr "認証情報を保存できませんでした。"
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "キーリングが時間内に応答しませんでした。"
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "ログインしました。"
 

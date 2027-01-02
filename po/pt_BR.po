@@ -1979,6 +1979,10 @@ msgid "Could not save credentials."
 msgstr "Não foi possível salvar as credenciais."
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "O chaveiro não respondeu a tempo."
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Login realizado."
 

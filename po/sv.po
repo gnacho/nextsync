@@ -1810,6 +1810,10 @@ msgid "Could not save credentials."
 msgstr "Det gick inte att spara inloggningsuppgifterna."
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "Nyckelringen svarade inte i tid."
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Inloggad."
 

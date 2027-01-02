@@ -2021,6 +2021,10 @@ msgid "Could not save credentials."
 msgstr "Anmeldedaten konnten nicht gespeichert werden."
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "Der Schlüsselbund hat nicht rechtzeitig geantwortet."
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Angemeldet."
 

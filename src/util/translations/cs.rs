@@ -544,6 +544,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The file is locked on the server. Try again later.", "Soubor je na serveru uzamčen. Zkuste to znovu později."),
     ("The folder could not be moved to the trash.", "Složku se nepodařilo přesunout do koše."),
     ("The independent Settings window is released after closing to preserve the low-memory interface lifecycle.", "Nezávislé okno Nastavení se po zavření uvolní, aby se zachoval nízkoodběrový životní cyklus rozhraní."),
+    ("The keyring did not answer in time.", "Klíčenka neodpověděla včas."),
     ("The local folder and all files inside it will remain untouched.", "Místní složka a všechny soubory v ní zůstanou nedotčeny."),
     ("The local folder does not exist. Check that its disk is mounted and try again.", "Místní složka neexistuje. Zkontrolujte, zda je její disk připojen, a zkuste to znovu."),
     ("The local synchronization folder is missing or unavailable.", "Místní synchronizovaná složka chybí nebo není dostupná."),
