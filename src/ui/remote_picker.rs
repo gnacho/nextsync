@@ -313,6 +313,19 @@ mod tests {
     }
 
     #[test]
+    fn nothing_left_counts_folders_around_and_inside_synced_ones() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let configured = vec![("/a/x".to_string(), None), ("/b".to_string(), None)];
+            let picker = RemotePicker::new(&libadwaita::EntryRow::new(), configured, false);
+            let message = picker.fill(&owned(&["/a", "/b/c"]), None);
+            assert_eq!(message, "No remote folder is left unsynced.");
+            reset_locale();
+        });
+    }
+
+    #[test]
     fn picker_keeps_what_the_user_typed_and_follows_the_space() {
         crate::ui::test_helpers::gtk_smoke(|| {
             libadwaita::init().unwrap();
