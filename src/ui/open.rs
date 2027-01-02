@@ -118,6 +118,19 @@ mod tests {
                 assert!(!text.contains(name), "{} uses {name}", file.display());
             }
         }
+        // Nor may a caller of this module leave the window out.
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            let text: String = text.split_whitespace().collect();
+            for call in ["open_path", "open_url"] {
+                let without = format!("{call}(None,");
+                assert!(
+                    file.ends_with(&this) || !text.contains(&without),
+                    "{} calls {call} without a window",
+                    file.display()
+                );
+            }
+        }
         // The real launches are compiled out of tests, so pin that they
         // hand the window over.
         let own =

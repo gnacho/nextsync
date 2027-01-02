@@ -415,6 +415,22 @@ mod tests {
     const TEST_ID: &str = "io.github.gnacho.nextsync.LaunchTest";
     const TEST_NAME: &str = "tests::a_later_launch_presents_the_window_unless_in_background";
     const CHECKED: &str = "launch behaviour checked";
+    const DEADLINE: Duration = Duration::from_secs(60);
+
+    /// A failed check inside the main loop would leave it running for good,
+    /// so a process of this test ends on the first panic or after `DEADLINE`.
+    fn never_hang() {
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            report(info);
+            std::process::exit(101);
+        }));
+        std::thread::spawn(|| {
+            std::thread::sleep(DEADLINE);
+            eprintln!("the launch test did not finish within {DEADLINE:?}");
+            std::process::exit(101);
+        });
+    }
 
     /// This test binary again, running only the two-process test in `role`.
     fn test_command(mut command: Command, role: &str) -> Command {
@@ -489,7 +505,11 @@ mod tests {
     /// Issue #408, with real processes on a private session bus.
     #[test]
     fn a_later_launch_presents_the_window_unless_in_background() {
-        match std::env::var(ROLE).as_deref() {
+        let role = std::env::var(ROLE);
+        if role.is_ok() {
+            never_hang();
+        }
+        match role.as_deref() {
             Ok("primary") => running_instance(),
             Ok(role) => {
                 let application = libadwaita::Application::builder()
