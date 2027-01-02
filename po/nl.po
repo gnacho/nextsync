@@ -2749,6 +2749,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "Je accounts, mappen en voorkeuren worden vervangen door die uit het bestand. De huidige configuratie wordt opgeslagen als {file}."
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Deze accounts worden verwijderd: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "Bij het importeren worden geen bestanden verwijderd."
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "Vervangen"
 

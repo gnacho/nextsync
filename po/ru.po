@@ -3042,6 +3042,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "Ваши учётные записи, папки и настройки будут заменены данными из файла. Текущая конфигурация будет сохранена в {file}."
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Эти учётные записи будут удалены: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "При импорте файлы не удаляются."
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "Заменить"
 

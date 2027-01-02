@@ -2782,13 +2782,29 @@ fn import_confirmation(
     callbacks: &SettingsCallbacks,
     parent: Option<gtk4::Widget>,
 ) -> libadwaita::AlertDialog {
-    let dialog = libadwaita::AlertDialog::new(
-        Some(t("Replace the current configuration?")),
-        Some(
-            &t("Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}.")
-                .replacen("{file}", &store.backup_path().to_string_lossy(), 1),
-        ),
-    );
+    let mut body = t("Your accounts, folders and preferences will be replaced by those in the file. The current configuration will be saved as {file}.")
+        .replacen("{file}", &store.backup_path().to_string_lossy(), 1);
+    // Settings that do not load have no account to name.
+    let removed: Vec<String> = store
+        .load()
+        .unwrap_or_default()
+        .accounts
+        .iter()
+        .filter(|old| !config.accounts.iter().any(|new| new.id == old.id))
+        .map(|account| format!("{} ({})", account.login_name, account.server_url))
+        .collect();
+    if !removed.is_empty() {
+        body.push_str("\n\n");
+        body.push_str(&t("These accounts will be removed: {accounts}").replacen(
+            "{accounts}",
+            &removed.join(", "),
+            1,
+        ));
+    }
+    body.push_str("\n\n");
+    body.push_str(t("Importing does not delete any file."));
+    let dialog =
+        libadwaita::AlertDialog::new(Some(t("Replace the current configuration?")), Some(&body));
     dialog.add_response("cancel", t("Cancel"));
     dialog.add_response("replace", t("Replace"));
     dialog.set_response_appearance("replace", libadwaita::ResponseAppearance::Destructive);
@@ -3086,6 +3102,10 @@ mod tests {
             let dialog = import_confirmation(&store, imported.clone(), &callbacks, None);
             let backup = store.backup_path().to_string_lossy().into_owned();
             assert!(dialog.body().contains(&backup));
+            assert!(dialog.body().contains("alice (https://cloud.example.com)"));
+            assert!(dialog.body().contains("does not delete any file"));
+            let same = import_confirmation(&store, before.clone(), &callbacks, None);
+            assert!(!same.body().contains("alice"), "{}", same.body());
 
             dialog.emit_by_name::<()>("response", &[&"cancel"]);
             assert_eq!(store.load().unwrap(), before);

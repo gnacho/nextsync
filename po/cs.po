@@ -2749,6 +2749,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "Vaše účty, složky a předvolby budou nahrazeny těmi ze souboru. Aktuální konfigurace se uloží jako {file}."
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "Tyto účty budou odebrány: {accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "Import nesmaže žádné soubory."
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "Nahradit"
 

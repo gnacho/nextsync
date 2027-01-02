@@ -2831,6 +2831,14 @@ msgid "Your accounts, folders and preferences will be replaced by those in the f
 msgstr "您的账户、文件夹和偏好设置将被文件中的内容替换。当前配置将保存为 {file}。"
 
 #: src/ui/settings.rs
+msgid "These accounts will be removed: {accounts}"
+msgstr "将移除以下账户：{accounts}"
+
+#: src/ui/settings.rs
+msgid "Importing does not delete any file."
+msgstr "导入不会删除任何文件。"
+
+#: src/ui/settings.rs
 msgid "Replace"
 msgstr "替换"
 
