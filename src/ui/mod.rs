@@ -54,19 +54,7 @@ mod test_helpers {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let entries: String = folders
-            .iter()
-            .map(|name| {
-                format!(
-                    "<d:response><d:href>/remote.php/dav/files/alice/{name}/</d:href>\
-                     <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>\
-                     </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
-                )
-            })
-            .collect();
-        let listing = format!(
-            "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">{entries}</d:multistatus>"
-        );
+        let folders: Vec<String> = folders.iter().map(|name| name.to_string()).collect();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 // The whole request: closing with part of the body unread
@@ -79,7 +67,9 @@ mod test_helpers {
                         Ok(read) => request.extend_from_slice(&chunk[..read]),
                     }
                 }
+                let listing;
                 let (status, body) = if request.starts_with(b"PROPFIND") {
+                    listing = listing_of(&request, &folders);
                     ("207 Multi-Status", listing.as_str())
                 } else if request.starts_with(b"GET /graph/v1.0/me ") {
                     ("200 OK", r#"{"id":"alice"}"#)
@@ -98,6 +88,23 @@ mod test_helpers {
             }
         });
         url
+    }
+
+    /// The multistatus of `folders` under the path the PROPFIND asked for.
+    fn listing_of(request: &[u8], folders: &[String]) -> String {
+        let text = String::from_utf8_lossy(request);
+        let root = text.split_whitespace().nth(1).unwrap_or("/");
+        let entries: String = folders
+            .iter()
+            .map(|name| {
+                format!(
+                    "<d:response><d:href>{root}{name}/</d:href>\
+                     <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>\
+                     </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                )
+            })
+            .collect();
+        format!("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">{entries}</d:multistatus>")
     }
 
     fn is_complete(request: &[u8]) -> bool {
