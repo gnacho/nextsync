@@ -3072,3 +3072,27 @@ msgstr "Zachowaj wersję serwera. Wszystkie kopie w konflikcie z Twoimi zmianami
 #: src/ui/conflict_resolver.rs
 msgid "These files changed. Check the list and try again."
 msgstr "Te pliki uległy zmianie. Sprawdź listę i spróbuj ponownie."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "Nie można użyć kosza dla {name}. Aby zachować swoją wersję, te pliki ({count}) trzeba usunąć trwale. Tej operacji nie można cofnąć."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "Nie można użyć kosza dla {name}. Aby zachować wersję serwera, te kopie w konflikcie ({count}), zawierające Twoje zmiany, trzeba usunąć trwale. Tej operacji nie można cofnąć."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (wersja serwera)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Usunąć trwale?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Usuń trwale"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Nie udało się usunąć niektórych plików. Sprawdź listę."

@@ -3316,3 +3316,27 @@ msgstr "Mantieni la versione del server. Tutte le copie in conflitto, con le tue
 #: src/ui/conflict_resolver.rs
 msgid "These files changed. Check the list and try again."
 msgstr "Questi file sono cambiati. Controlla l’elenco e riprova."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "Il cestino non può essere usato per {name}. Per mantenere la tua versione, questi file ({count}) devono essere eliminati definitivamente. L’operazione non può essere annullata."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "Il cestino non può essere usato per {name}. Per mantenere la versione del server, queste copie in conflitto ({count}), che contengono le tue modifiche, devono essere eliminate definitivamente. L’operazione non può essere annullata."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (versione del server)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Eliminare definitivamente?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Elimina definitivamente"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Non è stato possibile eliminare alcuni file. Controlla l’elenco."

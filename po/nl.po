@@ -3072,3 +3072,27 @@ msgstr "Behoud de serverversie. Alle conflicterende kopieën, met je wijzigingen
 #: src/ui/conflict_resolver.rs
 msgid "These files changed. Check the list and try again."
 msgstr "Deze bestanden zijn gewijzigd. Controleer de lijst en probeer het opnieuw."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "De prullenbak kan niet worden gebruikt voor {name}. Om je versie te behouden, moeten deze bestanden ({count}) definitief worden verwijderd. Dit kan niet ongedaan worden gemaakt."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "De prullenbak kan niet worden gebruikt voor {name}. Om de serverversie te behouden, moeten deze conflicterende kopieën ({count}), met je wijzigingen, definitief worden verwijderd. Dit kan niet ongedaan worden gemaakt."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (serverversie)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Definitief verwijderen?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Definitief verwijderen"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Sommige bestanden konden niet worden verwijderd. Controleer de lijst."

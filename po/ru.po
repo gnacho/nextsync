@@ -3362,3 +3362,27 @@ msgstr "Оставить версию сервера. Все конфликтн�
 #: src/ui/conflict_resolver.rs
 msgid "These files changed. Check the list and try again."
 msgstr "Эти файлы изменились. Проверьте список и повторите попытку."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "Корзину нельзя использовать для {name}. Чтобы оставить вашу версию, эти файлы ({count}) нужно удалить безвозвратно. Это действие нельзя отменить."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "Корзину нельзя использовать для {name}. Чтобы оставить версию сервера, эти конфликтные копии ({count}) с вашими изменениями нужно удалить безвозвратно. Это действие нельзя отменить."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (версия сервера)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Удалить безвозвратно?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Удалить безвозвратно"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Не удалось удалить некоторые файлы. Проверьте список."

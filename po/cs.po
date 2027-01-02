@@ -3072,3 +3072,27 @@ msgstr "Ponechte verzi na serveru. Všechny konfliktní kopie s vašimi změnami
 #: src/ui/conflict_resolver.rs
 msgid "These files changed. Check the list and try again."
 msgstr "Tyto soubory se změnily. Zkontrolujte seznam a zkuste to znovu."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "Pro {name} nelze použít koš. Chcete-li ponechat svou verzi, je nutné tyto soubory ({count}) trvale smazat. Tuto akci nelze vrátit zpět."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "Pro {name} nelze použít koš. Chcete-li ponechat verzi na serveru, je nutné tyto konfliktní kopie ({count}) s vašimi změnami trvale smazat. Tuto akci nelze vrátit zpět."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (verze na serveru)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Trvale smazat?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Trvale smazat"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Některé soubory se nepodařilo smazat. Zkontrolujte seznam."

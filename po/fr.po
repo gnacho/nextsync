@@ -3408,3 +3408,27 @@ msgstr "Conserver la version du serveur. Toutes les copies en conflit, avec vos 
 #: src/ui/conflict_resolver.rs
 msgid "These files changed. Check the list and try again."
 msgstr "Ces fichiers ont changé. Vérifiez la liste et réessayez."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "La corbeille ne peut pas être utilisée pour {name}. Pour conserver votre version, ces fichiers ({count}) doivent être supprimés définitivement. Cette action est irréversible."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "La corbeille ne peut pas être utilisée pour {name}. Pour conserver la version du serveur, ces copies en conflit ({count}), qui contiennent vos modifications, doivent être supprimées définitivement. Cette action est irréversible."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (version du serveur)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Supprimer définitivement ?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Supprimer définitivement"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Certains fichiers n’ont pas pu être supprimés. Vérifiez la liste."

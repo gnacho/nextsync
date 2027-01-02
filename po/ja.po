@@ -3224,3 +3224,27 @@ msgstr "サーバーのバージョンを保持します。自分の変更を含
 #: src/ui/conflict_resolver.rs
 msgid "These files changed. Check the list and try again."
 msgstr "ファイルが変更されました。一覧を確認して、もう一度お試しください。"
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "{name} にはゴミ箱を使用できません。自分のバージョンを保持するには、次の {count} 件のファイルを完全に削除する必要があります。この操作は元に戻せません。"
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "{name} にはゴミ箱を使用できません。サーバーのバージョンを保持するには、自分の変更を含む次の {count} 件の競合コピーを完全に削除する必要があります。この操作は元に戻せません。"
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name}（サーバーのバージョン）"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "完全に削除しますか？"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "完全に削除"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "一部のファイルを削除できませんでした。一覧を確認してください。"

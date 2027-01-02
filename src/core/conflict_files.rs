@@ -10,7 +10,8 @@
 //! <date>)<ext>`) are listed too.
 //!
 //! The working file keeps the server version and the conflicted copy holds the
-//! local one. Whatever a resolution discards goes to the trash.
+//! local one. Whatever a resolution discards goes to the trash. When the trash
+//! cannot be used, the window may delete it after asking.
 //!
 //! # Deviations from `conflict_files.py` (motivated)
 //!
@@ -435,6 +436,22 @@ pub fn group_by_file(conflicts: &[ConflictFile]) -> Vec<Vec<ConflictFile>> {
     files
 }
 
+/// The files that keeping `side` throws away, among the copies of one working
+/// file, newest first.
+pub fn discarded(side: Side, copies: &[ConflictFile]) -> Vec<PathBuf> {
+    let skipped = match side {
+        Side::Local => 1,
+        Side::Remote => 0,
+    };
+    let older = copies.iter().skip(skipped).map(|copy| copy.path.clone());
+    let working = copies
+        .first()
+        .filter(|_| side == Side::Local)
+        .map(|copy| copy.original_path.clone())
+        .filter(|path| fs::symlink_metadata(path).is_ok());
+    working.into_iter().chain(older).collect()
+}
+
 /// Keep one side of every conflict in `conflicts`, returning how many working
 /// files were resolved and how many could not be.
 ///
@@ -504,13 +521,20 @@ pub fn promote_copy(conflict: &ConflictFile, trash: &dyn Fn(&Path) -> io::Result
             Ok(current) => {
                 // The engine tells a change by size and modification second. A
                 // copy matching the working file in both would never be sent.
-                if current.len() == copy.len()
-                    && modified_seconds(&current).floor() == modified_seconds(&copy).floor()
-                {
+                let modified = copy.modified()?;
+                let bumped = current.len() == copy.len()
+                    && modified_seconds(&current).floor() == modified_seconds(&copy).floor();
+                if bumped {
                     fs::File::open(&conflict.path)?
-                        .set_modified(copy.modified()? + Duration::from_secs(1))?;
+                        .set_modified(modified + Duration::from_secs(1))?;
                 }
-                trash(&conflict.original_path)?;
+                if let Err(error) = trash(&conflict.original_path) {
+                    // Nothing was resolved, so the copy is left as it was.
+                    if bumped {
+                        fs::File::open(&conflict.path)?.set_modified(modified)?;
+                    }
+                    return Err(error);
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -863,6 +887,28 @@ mod tests {
             fs::read_to_string(&conflict.original_path).unwrap(),
             "server-content"
         );
+    }
+
+    /// A copy that looks like the working file gets its time moved so it is
+    /// sent, and only when it does replace it.
+    #[test]
+    fn a_failing_trash_leaves_the_copy_time_alone() {
+        let dir = root();
+        let name = "a (Nextcloud conflicted copy 2026-08-11).txt";
+        let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for file in [name, "a.txt"] {
+            fs::write(dir.path().join(file), "same size").expect("write");
+            fs::File::options()
+                .write(true)
+                .open(dir.path().join(file))
+                .and_then(|file| file.set_modified(modified))
+                .expect("set time");
+        }
+        let conflict = find_conflicts(dir.path(), &empty_matcher()).remove(0);
+        let broken = |_: &Path| Err(io::ErrorKind::Unsupported.into());
+        assert!(!promote_copy(&conflict, &broken));
+        let after = fs::metadata(&conflict.path).unwrap().modified().unwrap();
+        assert_eq!(after, modified);
     }
 
     #[test]

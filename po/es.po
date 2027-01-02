@@ -3235,3 +3235,27 @@ msgstr "Conservar la versión del servidor. Todas las copias en conflicto, con t
 #: src/ui/conflict_resolver.rs
 msgid "These files changed. Check the list and try again."
 msgstr "Estos archivos han cambiado. Revisa la lista y vuelve a intentarlo."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "No se puede usar la papelera para {name}. Para conservar tu versión hay que eliminar definitivamente estos {count} archivo(s). No se puede deshacer."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "No se puede usar la papelera para {name}. Para conservar la versión del servidor hay que eliminar definitivamente estas {count} copia(s) en conflicto, que contienen tus cambios. No se puede deshacer."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (versión del servidor)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "¿Eliminar definitivamente?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Eliminar definitivamente"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "No se han podido eliminar algunos archivos. Revisa la lista."

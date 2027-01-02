@@ -50,7 +50,8 @@ use gio::prelude::*;
 use libadwaita::prelude::*;
 
 use crate::core::conflict_files::{
-    describe_modified, find_conflicts, group_by_file, keep, system_trash, ConflictFile, Side,
+    describe_modified, discarded, find_conflicts, group_by_file, keep, system_trash, ConflictFile,
+    Side,
 };
 use crate::core::exclusions::ExclusionMatcher;
 use crate::ui::activity::{parse_activity_line, ActivityEntry};
@@ -699,11 +700,18 @@ fn resolve_file(side: Side, shown: &[ConflictFile], target: &ReloadTarget) {
         target.reload();
         return;
     };
-    let (_, failed) = resolve(side, &copies, &*target.trash);
+    let trash_failed = Cell::new(false);
+    let watched = |path: &Path| (target.trash)(path).inspect_err(|_| trash_failed.set(true));
+    let (_, failed) = keep(side, &copies, &watched);
     target.reload();
-    match failed {
-        None => target.toast(kept_message(side, &copies[0].original_name)),
-        Some(message) => target.toast(message),
+    if failed == 0 {
+        target.toast(kept_message(side, &copies[0].original_name));
+    } else if trash_failed.get() {
+        offer_deletion(side, &copies[0].original_path, target);
+    } else {
+        target.toast(t(
+            "Some conflicts could not be resolved. No file was permanently deleted.",
+        ));
     }
 }
 
@@ -713,6 +721,113 @@ fn kept_message(side: Side, name: &str) -> String {
         Side::Remote => t("Kept remote version of {name}"),
     }
     .replace("{name}", name)
+}
+
+/// A file about to be deleted, as it was when the person was asked.
+type Doomed = (PathBuf, u64, Option<std::time::SystemTime>);
+
+fn doomed(side: Side, copies: &[ConflictFile]) -> Vec<Doomed> {
+    discarded(side, copies)
+        .into_iter()
+        .filter_map(|path| {
+            let metadata = std::fs::symlink_metadata(&path).ok()?;
+            Some((path, metadata.len(), metadata.modified().ok()))
+        })
+        .collect()
+}
+
+/// The trash is not available (issue #424): ask before deleting what keeping
+/// `side` throws away. Cancel is the default and what Escape does.
+fn offer_deletion(side: Side, original: &Path, target: &ReloadTarget) {
+    let mut found = find_conflicts(&target.local_root, &target.matcher);
+    found.retain(|conflict| conflict.original_path == original);
+    let Some(copies) = group_by_file(&found).pop() else {
+        return;
+    };
+    let asked = doomed(side, &copies);
+    let question = match side {
+        Side::Local => t("The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."),
+        Side::Remote => t("The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."),
+    };
+    let mut body = question
+        .replace("{count}", &asked.len().to_string())
+        .replace("{name}", &copies[0].original_name);
+    body.push('\n');
+    for (path, ..) in &asked {
+        let name = path
+            .strip_prefix(&target.local_root)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        body.push('\n');
+        if path == original {
+            body.push_str(&t("{name} (server version)").replace("{name}", &name));
+        } else {
+            body.push_str(&name);
+        }
+    }
+
+    let dialog = libadwaita::AlertDialog::new(Some(t("Delete Permanently?")), Some(&body));
+    dialog.add_response("cancel", t("Cancel"));
+    dialog.add_response("delete", t("Delete Permanently"));
+    dialog.set_response_appearance("delete", libadwaita::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    let target_for_answer = target.clone();
+    dialog.connect_response(None, move |_, response| {
+        if response == "delete" {
+            delete_and_keep(side, &copies, &asked, &target_for_answer);
+        }
+    });
+    dialog.present(Some(&target.parent));
+    // A narrow dialog stacks the buttons with Delete on top and focuses that
+    // one, so Enter would delete.
+    if let Some(cancel) = button_labelled(dialog.upcast_ref(), t("Cancel")) {
+        dialog.set_focus(Some(&cancel));
+    }
+}
+
+fn button_labelled(widget: &gtk4::Widget, label: &str) -> Option<gtk4::Button> {
+    if let Some(button) = widget.downcast_ref::<gtk4::Button>() {
+        if button.label().as_deref() == Some(label) {
+            return Some(button.clone());
+        }
+    }
+    std::iter::successors(widget.first_child(), |child| child.next_sibling())
+        .find_map(|child| button_labelled(&child, label))
+}
+
+/// The confirmed deletion. Nothing happens unless the files are still the ones
+/// the person was asked about.
+fn delete_and_keep(side: Side, shown: &[ConflictFile], asked: &[Doomed], target: &ReloadTarget) {
+    let Some(copies) = still_shown(shown, target).filter(|now| doomed(side, now) == asked) else {
+        target.toast(t("These files changed. Check the list and try again."));
+        target.reload();
+        return;
+    };
+    let original = &copies[0].original_path;
+    let delete = |path: &Path| {
+        (target.trash)(path).or_else(|error| {
+            if !asked.iter().any(|(confirmed, ..)| confirmed == path) {
+                return Err(error);
+            }
+            // Keeping the local side renames the copy over the working file,
+            // which replaces it in one step.
+            if side == Side::Local && path == original {
+                return Ok(());
+            }
+            std::fs::remove_file(path)?;
+            eprintln!("conflicts: permanently deleted {}", path.display());
+            Ok(())
+        })
+    };
+    let (_, failed) = keep(side, &copies, &delete);
+    target.reload();
+    if failed == 0 {
+        target.toast(kept_message(side, &copies[0].original_name));
+    } else {
+        target.toast(t("Some files could not be deleted. Check the list."));
+    }
 }
 
 /// Render the Recent list only when the underlying log content changed.
@@ -777,6 +892,7 @@ fn recent_row(entry: &ActivityEntry) -> gtk4::ListBoxRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::test_helpers::pump_until;
     use crate::util::i18n::{reset_locale, set_locale, Locale};
 
     #[test]
@@ -846,6 +962,10 @@ mod tests {
         Rc::new(move |path: &Path| std::fs::rename(path, bin.join(path.file_name().unwrap())))
     }
 
+    fn no_trash() -> Trash {
+        Rc::new(|_: &Path| Err(std::io::ErrorKind::Unsupported.into()))
+    }
+
     /// The Conflicts list of `root`, in a window of its own.
     fn conflicts_window(root: &Path, trash: Trash) -> (libadwaita::Window, ReloadTarget) {
         let window = libadwaita::Window::new();
@@ -895,6 +1015,15 @@ mod tests {
             .find(|button| button.label().as_deref() == Some(label))
             .expect(label)
             .emit_clicked();
+    }
+
+    fn asked(window: &libadwaita::Window) -> Option<libadwaita::AlertDialog> {
+        window.visible_dialog()?.downcast().ok()
+    }
+
+    fn answer(dialog: &libadwaita::AlertDialog, response: &str) {
+        dialog.emit_by_name::<()>("response", &[&response]);
+        dialog.force_close();
     }
 
     /// Issue #480.
@@ -956,6 +1085,94 @@ mod tests {
                 sorted(&["server", "newest", "oldest"])
             );
             window.close();
+            reset_locale();
+        });
+    }
+
+    /// Issue #424.
+    #[test]
+    fn without_a_trash_deleting_for_good_is_asked_first() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            for copies in [1, 3] {
+                for (label, kept) in [("Keep Local", "newest"), ("Keep Remote", "server")] {
+                    let dir = conflicted(copies);
+                    let (window, target) = conflicts_window(dir.path(), no_trash());
+                    let before = contents(dir.path());
+
+                    press(&target, label);
+
+                    let dialog = asked(&window).expect("a confirmation");
+                    assert_eq!(contents(dir.path()), before, "nothing before the answer");
+                    assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+                    assert_eq!(dialog.close_response(), "cancel");
+                    assert_eq!(
+                        dialog.response_appearance("delete"),
+                        libadwaita::ResponseAppearance::Destructive
+                    );
+                    let body = dialog.body().to_string();
+                    let local = label == "Keep Local";
+                    assert_eq!(body.contains("notes.txt (server version)"), local, "{body}");
+                    assert!(body.contains("notes.txt"), "{body}");
+                    for age in 0..copies {
+                        let discarded = !local || age > 0;
+                        assert_eq!(body.contains(&copy_name(age)), discarded, "{body}");
+                    }
+                    assert!(body.contains(&format!("these {copies} ")), "{body}");
+
+                    // Enter presses the focused button.
+                    pump_until(|| gtk4::prelude::RootExt::focus(&window).is_some());
+                    let focused = gtk4::prelude::RootExt::focus(&window)
+                        .and_then(|widget| widget.downcast::<gtk4::Button>().ok())
+                        .expect("a focused button");
+                    assert_eq!(focused.label().as_deref(), Some("Cancel"));
+                    focused.emit_clicked();
+                    assert_eq!(contents(dir.path()), before, "Enter");
+
+                    press(&target, label);
+                    let dialog = asked(&window).expect("asked again");
+                    // Escape.
+                    assert!(dialog.close());
+                    assert_eq!(contents(dir.path()), before, "cancelled");
+                    assert_eq!(row_count(&target), 1);
+
+                    press(&target, label);
+                    answer(&asked(&window).expect("asked again"), "delete");
+                    assert_eq!(contents(dir.path()), [kept], "{copies} copies, {label}");
+                    assert_eq!(row_count(&target), 0);
+                    window.close();
+                }
+            }
+            reset_locale();
+        });
+    }
+
+    /// Issue #424: what was confirmed is what gets deleted.
+    #[test]
+    fn a_file_that_changes_while_asking_is_not_deleted() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            for (label, changed) in [
+                ("Keep Local", "notes.txt".to_string()),
+                ("Keep Local", copy_name(1)),
+                ("Keep Remote", copy_name(0)),
+                (
+                    "Keep Remote",
+                    "notes (Nextcloud conflicted copy 2026-08-20).txt".to_string(),
+                ),
+            ] {
+                let dir = conflicted(2);
+                let (window, target) = conflicts_window(dir.path(), no_trash());
+                press(&target, label);
+                let dialog = asked(&window).expect("a confirmation");
+                std::fs::write(dir.path().join(&changed), "edited meanwhile").unwrap();
+                let before = contents(dir.path());
+
+                answer(&dialog, "delete");
+
+                assert_eq!(contents(dir.path()), before, "{label}, {changed}");
+                window.close();
+            }
             reset_locale();
         });
     }

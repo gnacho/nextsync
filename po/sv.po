@@ -3072,3 +3072,27 @@ msgstr "Behåll serverversionen. Alla konfliktkopior, med dina ändringar, flytt
 #: src/ui/conflict_resolver.rs
 msgid "These files changed. Check the list and try again."
 msgstr "Filerna har ändrats. Kontrollera listan och försök igen."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "Papperskorgen kan inte användas för {name}. För att behålla din version måste dessa filer ({count}) tas bort permanent. Detta kan inte ångras."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "Papperskorgen kan inte användas för {name}. För att behålla serverversionen måste dessa konfliktkopior ({count}), med dina ändringar, tas bort permanent. Detta kan inte ångras."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (serverversion)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Ta bort permanent?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Ta bort permanent"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Vissa filer kunde inte tas bort. Kontrollera listan."

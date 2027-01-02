@@ -3154,3 +3154,27 @@ msgstr "保留服务器版本。包含您更改的所有冲突副本将被移到
 #: src/ui/conflict_resolver.rs
 msgid "These files changed. Check the list and try again."
 msgstr "这些文件已发生变化。请检查列表后重试。"
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "无法对 {name} 使用回收站。要保留您的版本，必须永久删除以下 {count} 个文件。此操作无法撤销。"
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "无法对 {name} 使用回收站。要保留服务器版本，必须永久删除以下 {count} 个包含您更改的冲突副本。此操作无法撤销。"
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name}（服务器版本）"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "永久删除？"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "永久删除"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "部分文件无法删除。请检查列表。"

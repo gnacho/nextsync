@@ -3352,3 +3352,27 @@ msgstr "Die Serverversion behalten. Alle Konfliktkopien mit Ihren Änderungen ko
 #: src/ui/conflict_resolver.rs
 msgid "These files changed. Check the list and try again."
 msgstr "Diese Dateien haben sich geändert. Prüfen Sie die Liste und versuchen Sie es erneut."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."
+msgstr "Der Papierkorb kann für {name} nicht verwendet werden. Um Ihre Version zu behalten, müssen diese Dateien ({count}) endgültig gelöscht werden. Dies kann nicht rückgängig gemacht werden."
+
+#: src/ui/conflict_resolver.rs
+msgid "The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."
+msgstr "Der Papierkorb kann für {name} nicht verwendet werden. Um die Serverversion zu behalten, müssen diese Konfliktkopien ({count}), die Ihre Änderungen enthalten, endgültig gelöscht werden. Dies kann nicht rückgängig gemacht werden."
+
+#: src/ui/conflict_resolver.rs
+msgid "{name} (server version)"
+msgstr "{name} (Serverversion)"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently?"
+msgstr "Endgültig löschen?"
+
+#: src/ui/conflict_resolver.rs
+msgid "Delete Permanently"
+msgstr "Endgültig löschen"
+
+#: src/ui/conflict_resolver.rs
+msgid "Some files could not be deleted. Check the list."
+msgstr "Einige Dateien konnten nicht gelöscht werden. Prüfen Sie die Liste."
