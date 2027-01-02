@@ -1370,15 +1370,22 @@ fn deletions_the_server_refused_still_count() {
     });
 }
 
-/// Issue #436, second case: one deletion reaches the server in a run that
-/// fails for lack of space, and files are removed while it is going.
-#[test]
-fn files_removed_during_a_failed_run_with_a_deletion_are_reviewed() {
+/// Issue #436, second case: a run fails for lack of space, and 30 files are
+/// removed while it is going. Before it, one file was deleted or, if `renamed`,
+/// became the new one that does not fit.
+fn files_removed_during_a_failed_run(renamed: bool) {
     with_context(|context| {
         let folder =
             Fixture::with_files(context, Provider::Nextcloud, ConflictPolicy::KeepBoth, 200);
-        folder.remove(0..1);
+        if renamed {
+            std::fs::rename(folder.path(&name(0)), folder.path("new.txt")).unwrap();
+        }
+        // Before the deletion, or the new file could get the inode that it
+        // frees and look like the same file renamed.
         std::fs::write(folder.path("new.txt"), "new").unwrap();
+        if !renamed {
+            folder.remove(0..1);
+        }
         folder.server.fail("PUT", "docs/new.txt", 507, usize::MAX);
         let root = folder.root.path().to_path_buf();
         folder.server.on("PUT", "docs/new.txt", move || {
@@ -1386,15 +1393,29 @@ fn files_removed_during_a_failed_run_with_a_deletion_are_reviewed() {
                 std::fs::remove_file(root.join(name(n))).unwrap();
             }
         });
+        // The old name stays on the server until the new one gets there.
+        let deleted = usize::from(!renamed);
 
-        assert_eq!(folder.answer(), (false, 1));
+        assert_eq!(folder.answer(), (false, deleted));
         assert_eq!(folder.scheduler.state().snapshot().state, AppState::Error);
         assert_eq!(folder.present_locally(), 200 - 31);
 
         assert_eq!(folder.answer(), (true, 0));
-        assert_eq!(missing_in_review(&folder), Some(30));
-        assert_eq!(folder.present_remotely(), 199);
+        assert_eq!(missing_in_review(&folder), Some(31 - deleted));
+        assert_eq!(folder.present_remotely(), 200 - deleted);
     });
+}
+
+/// The deletion reaches the server in the run that fails.
+#[test]
+fn files_removed_during_a_failed_run_with_a_deletion_are_reviewed() {
+    files_removed_during_a_failed_run(false);
+}
+
+/// The deletion is still pending (#421), so it adds up with the others.
+#[test]
+fn files_removed_during_a_failed_run_with_a_rename_are_reviewed() {
+    files_removed_during_a_failed_run(true);
 }
 
 /// Issue #375: files removed locally while a run is uploading must be noticed

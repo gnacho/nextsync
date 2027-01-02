@@ -85,6 +85,40 @@ fn signing_in_by_email_syncs_the_folder_of_the_user_id() {
     }
 }
 
+/// Both ends of the move are below the folder of the id (#421).
+#[test]
+fn a_rename_signed_in_by_email_moves_within_the_folder_of_the_user_id() {
+    for (user, encoded) in [("alice", "alice"), ("ana lopez", "ana%20lopez")] {
+        for remote in ["", "/docs"] {
+            let server = Server::start_for(user);
+            server.mkdir("docs");
+            let below = |name: &str| format!("{remote}/{name}").trim_matches('/').to_string();
+            server.write(&below("old.txt"), "the same file");
+            let id = server.id(&below("old.txt"));
+            let root = tempfile::tempdir().unwrap();
+            let run = || run(config(&server, EMAIL, root.path(), remote)).unwrap();
+            run();
+            run();
+            server.take_log();
+            std::fs::rename(root.path().join("old.txt"), root.path().join("new one.txt")).unwrap();
+
+            assert_eq!(counts(&run()), [0; 6], "{user} {remote}");
+
+            // The log only leaves out the folder of the user id.
+            let mut log = server.take_log();
+            log.retain(|l| !l.starts_with("PROPFIND"));
+            assert_eq!(log, [format!("MOVE {}", below("old.txt"))]);
+            let root_of_id = format!("{}/remote.php/dav/files/{encoded}", server.url);
+            assert_eq!(
+                server.destinations(),
+                [format!("{root_of_id}{remote}/new%20one.txt")]
+            );
+            assert_eq!(server.id(&below("new one.txt")), id);
+            assert_eq!(counts(&run()), [0; 6]);
+        }
+    }
+}
+
 /// The upgrade path: the folder was synced by a version that put the email in
 /// the path, which servers before 35.0.4 accepted. The journal goes on, and
 /// the first run with the id neither transfers nor deletes anything.
