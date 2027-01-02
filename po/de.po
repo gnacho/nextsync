@@ -2338,11 +2338,41 @@ msgstr "{count} Elemente wurden nicht versucht."
 msgid "Restore from the server trash?"
 msgstr "Aus dem Papierkorb des Servers wiederherstellen?"
 
-msgid "{count} item in the server trash will be restored."
-msgstr "{count} Element im Papierkorb des Servers wird wiederhergestellt."
+msgid "Not in a synced folder"
+msgstr "Nicht in einem synchronisierten Ordner"
 
-msgid "{count} items in the server trash will be restored."
-msgstr "{count} Elemente im Papierkorb des Servers werden wiederhergestellt."
+msgid "Original location unknown"
+msgstr "Ursprünglicher Speicherort unbekannt"
+
+msgid "No folder of this account is synced on this computer. Items can be restored from the Nextcloud web page."
+msgstr "Auf diesem Computer wird kein Ordner dieses Kontos synchronisiert. Elemente können über die Nextcloud-Webseite wiederhergestellt werden."
+
+msgid "None of these items comes from a folder synced on this computer. They can be restored from the Nextcloud web page."
+msgstr "Keines dieser Elemente stammt aus einem auf diesem Computer synchronisierten Ordner. Sie können über die Nextcloud-Webseite wiederhergestellt werden."
+
+msgid "Restore All covers only items from folders synced on this computer: {count} of {total}."
+msgstr "Alle wiederherstellen betrifft nur Elemente aus Ordnern, die auf diesem Computer synchronisiert werden: {count} von {total}."
+
+msgid "The other items can be restored from the Nextcloud web page."
+msgstr "Die übrigen Elemente können über die Nextcloud-Webseite wiederhergestellt werden."
+
+msgid "{count} item from a synced folder will be restored."
+msgstr "{count} Element aus einem synchronisierten Ordner wird wiederhergestellt."
+
+msgid "{count} items from synced folders will be restored."
+msgstr "{count} Elemente aus synchronisierten Ordnern werden wiederhergestellt."
+
+msgid "{count} item outside the synced folders will stay in the server trash."
+msgstr "{count} Element außerhalb der synchronisierten Ordner bleibt im Server-Papierkorb."
+
+msgid "{count} items outside the synced folders will stay in the server trash."
+msgstr "{count} Elemente außerhalb der synchronisierten Ordner bleiben im Server-Papierkorb."
+
+msgid "{count} item with an unknown original location will stay in the server trash."
+msgstr "{count} Element mit unbekanntem ursprünglichem Speicherort bleibt im Server-Papierkorb."
+
+msgid "{count} items with an unknown original location will stay in the server trash."
+msgstr "{count} Elemente mit unbekanntem ursprünglichem Speicherort bleiben im Server-Papierkorb."
 
 msgid "This includes items that are not shown in the list."
 msgstr "Dazu gehören auch Elemente, die nicht in der Liste angezeigt werden."

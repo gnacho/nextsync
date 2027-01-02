@@ -2112,11 +2112,41 @@ msgstr "{count} items zijn niet geprobeerd."
 msgid "Restore from the server trash?"
 msgstr "Herstellen uit de prullenbak op de server?"
 
-msgid "{count} item in the server trash will be restored."
-msgstr "{count} item in de prullenbak op de server wordt hersteld."
+msgid "Not in a synced folder"
+msgstr "Niet in een gesynchroniseerde map"
 
-msgid "{count} items in the server trash will be restored."
-msgstr "{count} items in de prullenbak op de server worden hersteld."
+msgid "Original location unknown"
+msgstr "Oorspronkelijke locatie onbekend"
+
+msgid "No folder of this account is synced on this computer. Items can be restored from the Nextcloud web page."
+msgstr "Op deze computer wordt geen map van dit account gesynchroniseerd. Items kunnen via de Nextcloud-webpagina worden hersteld."
+
+msgid "None of these items comes from a folder synced on this computer. They can be restored from the Nextcloud web page."
+msgstr "Geen van deze items komt uit een map die op deze computer wordt gesynchroniseerd. Ze kunnen via de Nextcloud-webpagina worden hersteld."
+
+msgid "Restore All covers only items from folders synced on this computer: {count} of {total}."
+msgstr "Alles herstellen geldt alleen voor items uit mappen die op deze computer worden gesynchroniseerd: {count} van {total}."
+
+msgid "The other items can be restored from the Nextcloud web page."
+msgstr "De overige items kunnen via de Nextcloud-webpagina worden hersteld."
+
+msgid "{count} item from a synced folder will be restored."
+msgstr "{count} item uit een gesynchroniseerde map wordt hersteld."
+
+msgid "{count} items from synced folders will be restored."
+msgstr "{count} items uit gesynchroniseerde mappen worden hersteld."
+
+msgid "{count} item outside the synced folders will stay in the server trash."
+msgstr "{count} item buiten de gesynchroniseerde mappen blijft in de prullenbak van de server."
+
+msgid "{count} items outside the synced folders will stay in the server trash."
+msgstr "{count} items buiten de gesynchroniseerde mappen blijven in de prullenbak van de server."
+
+msgid "{count} item with an unknown original location will stay in the server trash."
+msgstr "{count} item met onbekende oorspronkelijke locatie blijft in de prullenbak van de server."
+
+msgid "{count} items with an unknown original location will stay in the server trash."
+msgstr "{count} items met onbekende oorspronkelijke locatie blijven in de prullenbak van de server."
 
 msgid "This includes items that are not shown in the list."
 msgstr "Dit omvat ook items die niet in de lijst staan."

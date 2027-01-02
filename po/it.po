@@ -2306,11 +2306,41 @@ msgstr "{count} elementi non sono stati tentati."
 msgid "Restore from the server trash?"
 msgstr "Ripristinare dal cestino del server?"
 
-msgid "{count} item in the server trash will be restored."
-msgstr "Verrà ripristinato {count} elemento del cestino del server."
+msgid "Not in a synced folder"
+msgstr "Non è in una cartella sincronizzata"
 
-msgid "{count} items in the server trash will be restored."
-msgstr "Verranno ripristinati {count} elementi del cestino del server."
+msgid "Original location unknown"
+msgstr "Posizione originale sconosciuta"
+
+msgid "No folder of this account is synced on this computer. Items can be restored from the Nextcloud web page."
+msgstr "Nessuna cartella di questo account è sincronizzata su questo computer. Gli elementi si possono ripristinare dalla pagina web di Nextcloud."
+
+msgid "None of these items comes from a folder synced on this computer. They can be restored from the Nextcloud web page."
+msgstr "Nessuno di questi elementi proviene da una cartella sincronizzata su questo computer. Si possono ripristinare dalla pagina web di Nextcloud."
+
+msgid "Restore All covers only items from folders synced on this computer: {count} of {total}."
+msgstr "Ripristina tutto riguarda solo gli elementi delle cartelle sincronizzate su questo computer: {count} di {total}."
+
+msgid "The other items can be restored from the Nextcloud web page."
+msgstr "Gli altri elementi si possono ripristinare dalla pagina web di Nextcloud."
+
+msgid "{count} item from a synced folder will be restored."
+msgstr "Verrà ripristinato {count} elemento di una cartella sincronizzata."
+
+msgid "{count} items from synced folders will be restored."
+msgstr "Verranno ripristinati {count} elementi di cartelle sincronizzate."
+
+msgid "{count} item outside the synced folders will stay in the server trash."
+msgstr "{count} elemento fuori dalle cartelle sincronizzate resterà nel cestino del server."
+
+msgid "{count} items outside the synced folders will stay in the server trash."
+msgstr "{count} elementi fuori dalle cartelle sincronizzate resteranno nel cestino del server."
+
+msgid "{count} item with an unknown original location will stay in the server trash."
+msgstr "{count} elemento con posizione originale sconosciuta resterà nel cestino del server."
+
+msgid "{count} items with an unknown original location will stay in the server trash."
+msgstr "{count} elementi con posizione originale sconosciuta resteranno nel cestino del server."
 
 msgid "This includes items that are not shown in the list."
 msgstr "Sono inclusi elementi non mostrati nell'elenco."
