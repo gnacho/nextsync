@@ -3307,6 +3307,47 @@ mod tests {
         });
     }
 
+    #[test]
+    fn the_server_address_field_says_what_it_takes() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (parent, window, _dir) =
+                wizard_with_folders(Provider::Nextcloud, "https://unused.example.com", &[]);
+            let ctx = &window.context;
+            let page = ctx.stack.child_by_name("server").unwrap();
+            let submit = |typed: &str| {
+                ctx.stack.set_visible_child_name("server");
+                ctx.widgets.server_entry.set_text(typed);
+                find_button(&page, "Continue").unwrap().emit_clicked();
+                let moved = ctx.stack.visible_child_name().as_deref() == Some("authentication");
+                assert_eq!(moved, ctx.widgets.server_error.text().is_empty());
+                moved.then(|| ctx.state.borrow().server.clone())
+            };
+            for (typed, stored) in [
+                ("https://cloud.example.com", "https://cloud.example.com"),
+                ("http://cloud.example.com", "http://cloud.example.com"),
+                ("https://cloud.example.com/", "https://cloud.example.com"),
+                ("  https://cloud.example.com  ", "https://cloud.example.com"),
+                (
+                    "https://cloud.example.com:8443/nextcloud/",
+                    "https://cloud.example.com:8443/nextcloud",
+                ),
+            ] {
+                assert_eq!(submit(typed).as_deref(), Some(stored), "{typed}");
+            }
+            for typed in [
+                "",
+                "https://",
+                "cloud.example.com",
+                "ftp://cloud.example.com",
+                "https://alice:secret@cloud.example.com",
+            ] {
+                assert_eq!(submit(typed), None, "{typed}");
+            }
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
     /// A sign-in as `user` whose password is already stored.
     fn stored(ctx: &SetupContext, user: &str, browser: bool) -> StoredCredential {
         let server = ctx.state.borrow().server.clone();
