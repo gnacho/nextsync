@@ -638,6 +638,49 @@ fn a_journal_with_two_identities_stops_the_run() {
     assert!(matches!(synced.assert_stops(), Error::Journal(_)));
 }
 
+/// Adopted without its user, it could be the history of another one (#396).
+#[test]
+fn a_journal_that_lost_its_user_stops_the_run() {
+    let synced = Synced::new();
+    behind_the_index(&synced.journal(), "meta", |conn| {
+        conn.execute("DELETE FROM meta WHERE key = 'user_id'", [])
+            .unwrap();
+    });
+    synced.run().unwrap_err();
+    assert!(matches!(synced.assert_stops(), Error::Journal(_)));
+}
+
+/// A rebuilt journal is still of the same user, and one that never had any
+/// takes the current one.
+#[test]
+fn a_rebuilt_journal_keeps_its_user() {
+    for had_user in [true, false] {
+        let synced = Synced::new();
+        let journal = synced.journal();
+        if !had_user {
+            Connection::open(&journal)
+                .unwrap()
+                .execute("DELETE FROM meta WHERE key = 'user_id'", [])
+                .unwrap();
+        }
+        repeat(&journal, 0..3);
+        if had_user {
+            drop(StateDb::open(&journal).unwrap());
+        } else {
+            synced.sync();
+        }
+        let db = StateDb::open(&journal).unwrap();
+        assert_eq!(db.get_meta("user_id").unwrap().as_deref(), Some("user"));
+        drop(db);
+
+        synced.server.set_user("eve");
+        native_engine::user_id::forget(&synced.server.url, "user");
+        synced.server.take_log();
+        assert!(matches!(synced.run(), Err(Error::AnotherUser)));
+        assert_eq!(synced.server.take_log(), [""; 0]);
+    }
+}
+
 #[test]
 fn a_row_repeated_as_it_was_still_counts() {
     let synced = Synced::new();

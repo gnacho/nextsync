@@ -113,6 +113,9 @@ pub enum SyncOutcome {
     KeyringUnavailable,
     /// No credentials are stored for this account (issue #95).
     NoCredentials,
+    /// The server gives the login to another user than the one this folder was
+    /// synchronized with (issue #396).
+    AnotherUser,
     /// Another configured folder uses the same local folder (issue #371).
     ConfiguredTwice,
     /// The synchronization failed (any other error).
@@ -1316,6 +1319,15 @@ impl SchedulerInner {
                 );
                 (false, false)
             }
+            SyncOutcome::AnotherUser => {
+                self.keyring_locked = false;
+                self.auth_required = false;
+                self.server_unreachable = false;
+                self.consecutive_failing_syncs = 0;
+                self.last_outcome = Some(SyncOutcome::AnotherUser);
+                self.show_another_user();
+                (false, false)
+            }
             SyncOutcome::ConfiguredTwice => {
                 self.configured_twice = true;
                 self.keyring_locked = false;
@@ -1713,6 +1725,8 @@ impl SchedulerInner {
         } else if self.auth_required {
             self.state
                 .set(AppState::AuthRequired, self.credentials_rejected());
+        } else if self.last_outcome == Some(SyncOutcome::AnotherUser) {
+            self.show_another_user();
         } else if self.manual_only() {
             self.state.set(
                 AppState::IdleManualOnly,
@@ -1735,6 +1749,13 @@ impl SchedulerInner {
         } else {
             self.state.set(AppState::IdleOk, t("Synchronized"));
         }
+    }
+
+    fn show_another_user(&mut self) {
+        self.state.set(
+                AppState::AnotherUser,
+                t("This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."),
+            );
     }
 
     fn notify_delete_review(&self, raised: bool, alert: Option<&DeleteAlert>) {
@@ -4132,6 +4153,35 @@ mod tests {
         assert_eq!(runner.0.borrow().start_calls, 3);
         finish(&runner, SyncOutcome::Success);
         assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
+    }
+
+    /// Issue #396: neither a rejected password nor a network problem. Nothing
+    /// retries on its own, and the next run that goes well clears it.
+    #[test]
+    fn another_user_has_its_own_error_until_the_right_one_is_back() {
+        for back in [Some(Trigger::RemoteInterval), None] {
+            let (scheduler, source, runner) = make_scheduler(None);
+            scheduler.request(Trigger::Startup);
+            run_idle(&source);
+            finish(&runner, SyncOutcome::AnotherUser);
+            drain(&source);
+
+            assert_eq!(runner.0.borrow().start_calls, 1, "it does not retry");
+            let snapshot = scheduler.state().snapshot();
+            assert_eq!(snapshot.state, AppState::AnotherUser);
+            assert!(snapshot.message.contains("belongs to another user"));
+            assert!(!scheduler.auth_required());
+
+            match back {
+                Some(trigger) => scheduler.request(trigger),
+                None => scheduler.credentials_renewed(),
+            }
+            run_idle(&source);
+            assert_eq!(runner.0.borrow().start_calls, 2);
+            finish(&runner, SyncOutcome::Success);
+            drain(&source);
+            assert_eq!(scheduler.state().snapshot().state, AppState::IdleOk);
+        }
     }
 
     fn drain(source: &Rc<RefCell<FakeTimeoutSource>>) {

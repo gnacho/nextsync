@@ -58,6 +58,15 @@ impl FromStr for Provider {
     }
 }
 
+impl From<Provider> for native_engine::Provider {
+    fn from(provider: Provider) -> Self {
+        match provider {
+            Provider::Nextcloud => Self::Nextcloud,
+            Provider::OpenCloud => Self::OpenCloud,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

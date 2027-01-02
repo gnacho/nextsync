@@ -862,6 +862,9 @@ pub fn outcome_log_line(outcome: &crate::core::scheduler::SyncOutcome) -> &'stat
         crate::core::scheduler::SyncOutcome::KeyringUnavailable => {
             t("Synchronization blocked: password keyring is not available")
         }
+        crate::core::scheduler::SyncOutcome::AnotherUser => {
+            t("Synchronization blocked: the user name belongs to another user")
+        }
         crate::core::scheduler::SyncOutcome::ConfiguredTwice => {
             t("This local folder is configured twice. Remove one of them.")
         }
@@ -953,6 +956,31 @@ pub struct AccountRuntime {
     delete_review: Option<DeleteReviewHandler>,
     /// Poller of the notifications the server keeps for this account.
     server_notifications: Option<Rc<ServerNotificationWatcher>>,
+    /// Folders stopped because the login is of another user, which is told once
+    /// for the whole account (#396).
+    another_user: Rc<RefCell<HashSet<String>>>,
+}
+
+/// Whether the end of a run of `folder` may raise a notification. All the
+/// folders of an account stop for the same reason when its login is of another
+/// user, so only the first one tells. That is over when one of them (`stopped`)
+/// synchronizes again: a network error in between says nothing, and neither
+/// does a folder that never stopped.
+fn worth_telling(stopped: &mut HashSet<String>, folder: &str, outcome: &SyncOutcome) -> bool {
+    match outcome {
+        SyncOutcome::AnotherUser => {
+            let first = stopped.is_empty();
+            stopped.insert(folder.to_string());
+            first
+        }
+        SyncOutcome::Success | SyncOutcome::Conflict => {
+            if stopped.contains(folder) {
+                stopped.clear();
+            }
+            true
+        }
+        _ => true,
+    }
 }
 
 /// Where finished runs are reported: the activity log and, when enabled, a
@@ -1032,6 +1060,7 @@ impl AccountRuntime {
             targets: Rc::new(RefCell::new(targets)),
             watcher_factory: default_watcher_factory(),
             glue_connected: false,
+            another_user: Rc::default(),
             activity: None,
             delete_review: None,
             server_notifications: None,
@@ -1197,6 +1226,8 @@ impl AccountRuntime {
         let server_url = self.account.server_url.clone();
         let folder_path = runtime.folder.local_root.clone();
         let activity = activity.clone();
+        let folder_id = runtime.folder.id.clone();
+        let stopped = Rc::clone(&self.another_user);
         let targets = Rc::downgrade(&self.targets);
         // A server error is retried for as long as it lasts: one notification
         // until a run ends well (#478).
@@ -1216,7 +1247,15 @@ impl AccountRuntime {
                     &folder_path,
                     result,
                 ));
+                let tell = worth_telling(&mut stopped.borrow_mut(), &folder_id, &result.outcome);
                 let enabled = activity.notifications_enabled.get();
+                if !enabled {
+                    // Nothing was told.
+                    stopped.borrow_mut().clear();
+                }
+                if !tell {
+                    return;
+                }
                 // An unavailable server is not notified, so it does not count.
                 let repeated = enabled
                     && result.outcome == SyncOutcome::Failed
@@ -1524,6 +1563,7 @@ impl AccountRuntime {
         {
             if !wanted.contains(&(folder_id.clone(), space_id)) {
                 if let Some(mut runtime) = self.folders.remove(&folder_id) {
+                    self.another_user.borrow_mut().remove(&folder_id);
                     let state = runtime.state();
                     runtime.stop();
                     self.aggregate.remove(&state);
@@ -3854,6 +3894,78 @@ mod tests {
         assert!(!manager.runtimes[account_id].folders.contains_key(folder_id));
     }
 
+    fn ended(outcome: SyncOutcome) -> crate::core::scheduler::SyncResult {
+        crate::core::scheduler::SyncResult {
+            outcome,
+            ..Default::default()
+        }
+    }
+
+    /// Issue #396: every run checks it again, which must not raise a
+    /// notification each time.
+    #[test]
+    fn another_user_is_told_once_until_it_is_solved() {
+        let (mut manager, source, engines) = syncing_manager(&[("home", &["photos"])]);
+        let sent = Rc::new(crate::core::notifications::CountingNotifier::default());
+        let enabled = Rc::new(Cell::new(false));
+        manager.connect_logger(ActivitySink {
+            logger: offline_logger(),
+            notifier: Some(sent.clone()),
+            notifications_enabled: enabled.clone(),
+        });
+        for (outcome, total) in [
+            (SyncOutcome::AnotherUser, 0),
+            (SyncOutcome::AnotherUser, 1),
+            (SyncOutcome::AnotherUser, 1),
+            (SyncOutcome::NetworkError, 1),
+            (SyncOutcome::AnotherUser, 1),
+            (SyncOutcome::Success, 1),
+            (SyncOutcome::AnotherUser, 2),
+        ] {
+            engines.end_with("photos", ended(outcome));
+            assert_eq!(sent.sent.get(), total);
+            // Nothing told while they were off: the next run does.
+            enabled.set(true);
+            manager.runtimes["home"].folders["photos"].sync_now();
+            run_pending(&source);
+        }
+    }
+
+    /// Issue #396: the whole account has the same trouble, told once.
+    #[test]
+    fn another_user_is_told_once_for_all_the_folders() {
+        let names: Vec<String> = (0..10).map(|n| format!("f{n}")).collect();
+        let folders: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut manager, source, engines) =
+            syncing_manager(&[("home", &folders), ("work", &["music"])]);
+        let sent = Rc::new(crate::core::notifications::CountingNotifier::default());
+        manager.connect_logger(ActivitySink {
+            logger: offline_logger(),
+            notifier: Some(sent.clone()),
+            notifications_enabled: Rc::new(Cell::new(true)),
+        });
+        for _ in 0..11 {
+            let folder = engines.alive().remove(0);
+            engines.end_with(&folder, ended(SyncOutcome::AnotherUser));
+            run_pending(&source);
+        }
+        assert_eq!(sent.sent.get(), 2, "one in each account");
+    }
+
+    /// Issue #396: a folder that always works must not make another one tell
+    /// it again and again.
+    #[test]
+    fn a_folder_that_never_stopped_does_not_solve_it() {
+        let mut stopped = HashSet::new();
+        let mut tells = |folder, outcome| worth_telling(&mut stopped, folder, &outcome);
+        assert!(tells("old", SyncOutcome::AnotherUser));
+        assert!(tells("fine", SyncOutcome::Success));
+        assert!(!tells("old", SyncOutcome::AnotherUser));
+        assert!(!tells("paused", SyncOutcome::AnotherUser));
+        assert!(tells("old", SyncOutcome::Conflict));
+        assert!(tells("paused", SyncOutcome::AnotherUser));
+    }
+
     #[test]
     fn folder_removed_mid_sync_frees_the_others_when_its_engine_ends() {
         let (mut manager, source, engines) =
@@ -4090,6 +4202,7 @@ mod tests {
             SyncOutcome::NoCredentials,
             SyncOutcome::KeyringLocked,
             SyncOutcome::KeyringUnavailable,
+            SyncOutcome::AnotherUser,
             SyncOutcome::Failed,
             SyncOutcome::NetworkError,
             SyncOutcome::DeleteGuardBlocked,
