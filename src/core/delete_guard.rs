@@ -1290,6 +1290,45 @@ mod tests {
         assert!(!known.iter().any(|file| file.path.starts_with("away")));
     }
 
+    /// Issues #384 and #506: a file that is excluded, here by the folder above
+    /// it, is not what a folder lacks after its disk was removed.
+    #[test]
+    fn an_excluded_file_does_not_leave_its_folder_alone() {
+        let dir = root();
+        let base = dir.path();
+        fs::create_dir(base.join(".nextsync")).expect("mkdir");
+        fs::create_dir_all(base.join("disk/out")).expect("mkdir");
+        let db = native_engine::StateDb::open(&base.join(".nextsync/state.db")).expect("db");
+        for path in ["disk/a", "disk/out/b"] {
+            fs::write(base.join(path), "x").expect("write");
+            let meta = fs::metadata(base.join(path)).expect("meta");
+            db.upsert(&native_engine::db::DbEntry {
+                path: path.into(),
+                is_dir: false,
+                size: meta.len(),
+                mtime: meta.mtime(),
+                inode: meta.ino(),
+                etag: "e".into(),
+                fileid: None,
+            })
+            .expect("upsert");
+        }
+        db.set_meta("mounts", r#"{"folders":["disk"]}"#)
+            .expect("mounts");
+        fs::remove_dir_all(base.join("disk/out")).expect("remove");
+        fs::write(base.join("disk/new"), "x").expect("write");
+        let paths = |matcher: &ExclusionMatcher| {
+            let known = scan_known_files(base, matcher);
+            let mut paths: Vec<String> = known.into_iter().map(|file| file.path).collect();
+            paths.sort();
+            paths
+        };
+        let all = ExclusionMatcher::new(Vec::<String>::new(), true);
+        assert_eq!(paths(&all), ["disk/a", "disk/out/b"]);
+        let without = ExclusionMatcher::new(["out"], true);
+        assert_eq!(paths(&without), ["disk/a", "disk/new"]);
+    }
+
     /// Issue #506: the real question to the system, which tests cannot mount on.
     #[test]
     fn the_scan_sees_mount_points() {

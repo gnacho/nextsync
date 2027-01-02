@@ -657,6 +657,25 @@ mod tests {
         assert!(case.writes().is_empty());
     }
 
+    /// An excluded folder is not reported, not even when the server could not
+    /// be listed.
+    #[test]
+    fn an_excluded_folder_is_not_reported_as_left_alone() {
+        let case = Case::synced(&FILES, &["docs/sub"]);
+        case.swap("docs/sub");
+        case.mounts(&[]);
+        assert_eq!(case.run().mounts_changed, ["docs/sub"]);
+        let mut excluded = case.config();
+        excluded.exclude_patterns = vec!["sub".into()];
+        case.server.take_log();
+        case.server.fail("PROPFIND", "docs", 500, 1);
+        let run = case.try_run(&excluded).unwrap();
+        let log = case.server.take_log();
+        assert!(log.contains(&"PROPFIND docs".to_string()), "{log:?}");
+        assert!(run.mounts_changed.is_empty(), "{run:?}");
+        assert_eq!(case.run().mounts_changed, ["docs/sub"]);
+    }
+
     /// The disk is removed while its folder is excluded.
     #[test]
     fn a_disk_removed_while_its_folder_was_excluded_is_missed() {
