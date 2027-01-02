@@ -67,6 +67,7 @@ use std::time::Duration;
 
 use crate::nextcloud::provider::Provider;
 use crate::storage::config::AccountConfig;
+use crate::util::i18n::t;
 use data_encoding::BASE64;
 use native_engine::http::{parse_xml, read_listing, MAX_LISTING_BYTES};
 use roxmltree::Node;
@@ -126,14 +127,35 @@ impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AuthRejected => f.write_str("The server rejected these credentials."),
-            Self::Http { status } => write!(f, "Nextcloud returned HTTP {status}."),
-            Self::InvalidResponse => f.write_str("Invalid Nextcloud response."),
+            Self::Http { status } => write!(f, "The server returned HTTP {status}."),
+            Self::InvalidResponse => f.write_str("Invalid server response."),
             Self::Transport => f.write_str("Network error."),
             Self::Certificate => f.write_str(CERTIFICATE_MESSAGE),
             Self::TooLarge => write!(
                 f,
                 "The server listing is larger than {} MiB.",
                 MAX_LISTING_BYTES >> 20
+            ),
+        }
+    }
+}
+
+impl ApiError {
+    /// The user-visible sentence, translated. `Display` stays in English for
+    /// the log.
+    pub fn message(&self) -> String {
+        match self {
+            Self::AuthRejected => t("The server rejected these credentials.").to_string(),
+            Self::Certificate => t(CERTIFICATE_MESSAGE).to_string(),
+            Self::Http { status } => {
+                t("The server returned HTTP {status}.").replacen("{status}", &status.to_string(), 1)
+            }
+            Self::InvalidResponse => t("Invalid server response.").to_string(),
+            Self::Transport => t("Network error.").to_string(),
+            Self::TooLarge => t("The server listing is larger than {size} MiB.").replacen(
+                "{size}",
+                &(MAX_LISTING_BYTES >> 20).to_string(),
+                1,
             ),
         }
     }
@@ -869,7 +891,7 @@ impl NextcloudApi {
         let url = format!("{base}/");
         let root_path = href_path_of(&url).to_owned();
         let entries = self.propfind(&url, username, password)?;
-        Ok(folder_paths(&entries, &root_path))
+        folder_paths(&entries, &root_path)
     }
 
     /// List the top-level folders of one OpenCloud space: the account's own
@@ -892,7 +914,7 @@ impl NextcloudApi {
         let url = format!("{}/", opencloud_dav_root(server, space));
         let root_path = href_path_of(&url).to_owned();
         let entries = self.propfind(&url, username, token)?;
-        Ok(folder_paths(&entries, &root_path))
+        folder_paths(&entries, &root_path)
     }
 
     /// Validate OpenCloud credentials (username + app token) against the
@@ -1194,7 +1216,11 @@ impl NextcloudApi {
         let trash_path = comparable_href(href_path_of(&url));
         let text = std::str::from_utf8(&response.body).map_err(|_| ApiError::InvalidResponse)?;
         let doc = parse_xml(text).map_err(|_| ApiError::InvalidResponse)?;
+        if !doc.root_element().has_tag_name((DAV_NS, "multistatus")) {
+            return Err(ApiError::InvalidResponse);
+        }
         let mut items = Vec::new();
+        let mut listed_itself = false;
         for response in doc
             .descendants()
             .filter(|node| node.has_tag_name((DAV_NS, "response")))
@@ -1205,6 +1231,7 @@ impl NextcloudApi {
                 .and_then(|node| node.text())
                 .unwrap_or("");
             if comparable_href(href_path_of(href)) == trash_path {
+                listed_itself = true;
                 continue;
             }
             let Some(trash_name) = trash_item_name(href, &url) else {
@@ -1243,6 +1270,11 @@ impl NextcloudApi {
                 deletion_time,
                 is_collection,
             });
+        }
+        // A Depth-1 listing holds the trash itself: without it this is not the
+        // trash, and an empty list would pass for "nothing left in it".
+        if !listed_itself {
+            return Err(ApiError::InvalidResponse);
         }
         items.sort_by_key(|item| std::cmp::Reverse(item.deletion_time));
         Ok(items)
@@ -1462,23 +1494,31 @@ fn child_name(path: &str, root_path: &str) -> Option<String> {
 ///
 /// Files and special collections (hidden, trash, versions) are excluded; a
 /// root without subfolders yields an empty list. Paths are normalized
-/// (`/Documents`, `/Photos`) and sorted.
-fn folder_paths(entries: &[PropfindEntry], root_path: &str) -> Vec<String> {
+/// (`/Documents`, `/Photos`) and sorted. A listing with entries outside the
+/// root and none inside it (a proxy rewriting the `href`s, say) was not
+/// understood: that is an error, not an account without folders.
+fn folder_paths(entries: &[PropfindEntry], root_path: &str) -> Result<Vec<String>, ApiError> {
     let root = comparable_href(root_path);
     let mut folders = Vec::new();
+    let (mut inside, mut outside) = (false, false);
     for entry in entries {
-        if comparable_href(&entry.href_path) == root || !entry.is_collection {
+        if comparable_href(&entry.href_path) == root {
             continue;
         }
         // WebDAV hrefs arrive percent-encoded; the name comes out decoded so
         // pickers show and store the real one (issue #88).
         let Some(name) = child_name(&entry.href_path, root_path) else {
+            outside = true;
             eprintln!(
-                "nextsync: ignoring a listed folder outside the listed root: {:?}",
+                "nextsync: ignoring a listed entry outside the listed root: {:?}",
                 entry.href_path
             );
             continue;
         };
+        inside = true;
+        if !entry.is_collection {
+            continue;
+        }
         // Filter only the folder name: the rest of the path includes the
         // username and the fixed dav root, whose substrings must not hide
         // every folder (issue #128).
@@ -1491,8 +1531,11 @@ fn folder_paths(entries: &[PropfindEntry], root_path: &str) -> Vec<String> {
         }
         folders.push(format!("/{name}"));
     }
+    if outside && !inside {
+        return Err(ApiError::InvalidResponse);
+    }
     folders.sort();
-    folders
+    Ok(folders)
 }
 
 /// Root of the WebDAV tree of one OpenCloud space.
@@ -2879,8 +2922,12 @@ mod tests {
     /// The names listed from a trash whose entries have these hrefs.
     fn listed_trash_names(server: &str, hrefs: &[&str]) -> Vec<String> {
         native_engine::user_id::path_segment(server, "alice", || Some(USER_JSON.to_vec()));
-        let responses: String = hrefs
-            .iter()
+        let root = format!(
+            "{}/remote.php/dav/trashbin/alice/trash/",
+            href_path_of(server.trim_end_matches('/'))
+        );
+        let responses: String = std::iter::once(root.as_str())
+            .chain(hrefs.iter().copied())
             .map(|href| format!("<d:response><d:href>{href}</d:href></d:response>"))
             .collect();
         let body = format!(r#"<d:multistatus xmlns:d="DAV:">{responses}</d:multistatus>"#);
@@ -3059,6 +3106,81 @@ mod tests {
             .list_remote_folders("https://cloud.example.com", "alice", "secret")
             .unwrap();
         assert!(folders.is_empty());
+    }
+
+    /// The multistatus of collections at these hrefs.
+    fn collections(hrefs: &[&str]) -> Vec<u8> {
+        let entries: String = hrefs
+            .iter()
+            .map(|href| {
+                format!(
+                    "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:resourcetype>\
+                     <d:collection/></d:resourcetype></d:prop></d:propstat></d:response>"
+                )
+            })
+            .collect();
+        format!("<d:multistatus xmlns:d=\"DAV:\">{entries}</d:multistatus>").into_bytes()
+    }
+
+    fn folders_listed(hrefs: &[&str]) -> Result<Vec<String>, ApiError> {
+        let api = NextcloudApi::with_http(Box::new(FakeHttp::new(207, &collections(hrefs))));
+        api.list_remote_folders("https://cloud.example.com", "alice", "secret")
+    }
+
+    #[test]
+    fn a_listing_with_every_href_outside_the_root_is_an_error() {
+        let root = "/remote.php/dav/files/alice/";
+        // A proxy that strips or adds a path: the root does not match either.
+        for hrefs in [
+            &["/dav/files/alice/", "/dav/files/alice/Docs/"][..],
+            &["/dav/files/alice/"],
+            &[root, "/remote.php/dav/files/Alice/Docs/"],
+        ] {
+            assert_eq!(
+                folders_listed(hrefs),
+                Err(ApiError::InvalidResponse),
+                "{hrefs:?}"
+            );
+        }
+        // One stray entry among good ones is skipped.
+        assert_eq!(
+            folders_listed(&[root, "/remote.php/dav/files/alice/Docs/", "/elsewhere/x/"]),
+            Ok(vec!["/Docs".to_string()])
+        );
+    }
+
+    /// A user id with `@`, sent as `%40` and echoed literally by the server.
+    #[test]
+    fn a_literal_at_in_listing_hrefs_is_accepted() {
+        let server = "https://literal-at.example.com";
+        native_engine::user_id::path_segment(server, "a@b", || {
+            Some(br#"{"ocs":{"data":{"id":"a@b"}}}"#.to_vec())
+        });
+        let api = NextcloudApi::with_http(Box::new(FakeHttp::new(
+            207,
+            &collections(&[
+                "/remote.php/dav/files/a@b/",
+                "/remote.php/dav/files/a@b/Docs/",
+            ]),
+        )));
+        assert_eq!(
+            api.list_remote_folders(server, "a@b", "pw"),
+            Ok(vec!["/Docs".to_string()])
+        );
+        let api = NextcloudApi::with_http(Box::new(FakeHttp::new(
+            207,
+            &collections(&[
+                "/remote.php/dav/trashbin/a@b/trash/",
+                "/remote.php/dav/trashbin/a@b/trash/Docs.d1/",
+            ]),
+        )));
+        let names: Vec<String> = api
+            .list_trash(server, "a@b", "pw")
+            .unwrap()
+            .into_iter()
+            .map(|item| item.trash_name)
+            .collect();
+        assert_eq!(names, ["Docs.d1"]);
     }
 
     #[test]
@@ -3984,5 +4106,33 @@ mod tests {
         };
         assert_eq!(check("eve"), Ok(false));
         assert_eq!(check("ana"), Ok(true));
+    }
+
+    /// Issue #406: what reaches the window is translated and names no server.
+    #[test]
+    fn error_messages_are_translated() {
+        use crate::util::i18n::{reset_locale, set_locale, Locale};
+        set_locale(Locale::Spanish);
+        for (error, expected) in [
+            (
+                ApiError::AuthRejected,
+                "El servidor ha rechazado estas credenciales.",
+            ),
+            (
+                ApiError::InvalidResponse,
+                "Respuesta del servidor no válida.",
+            ),
+            (
+                ApiError::TooLarge,
+                "El listado del servidor supera los 256 MiB.",
+            ),
+        ] {
+            assert_eq!(error.message(), expected);
+        }
+        let http = ApiError::Http { status: 503 };
+        assert!(http.message().contains("503"));
+        assert_ne!(http.message(), http.to_string());
+        assert!(!http.to_string().contains("Nextcloud"));
+        reset_locale();
     }
 }
