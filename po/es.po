@@ -1971,6 +1971,10 @@ msgid "Could not save credentials."
 msgstr "No se han podido guardar las credenciales."
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "El depósito de claves no ha respondido a tiempo."
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "Sesión iniciada."
 
@@ -3053,12 +3057,12 @@ msgid "To use another user name, add it as a new account."
 msgstr "Para usar otro nombre de usuario, añádalo como cuenta nueva."
 
 #: src/ui/settings.rs
-msgid "This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person."
-msgstr "Este nombre de usuario pertenece ahora a otro usuario del servidor. No se ha guardado nada. Inicie sesión de nuevo como el usuario anterior, o elimine la cuenta y añádala de nuevo, con otra carpeta local si se trata de otra persona."
+msgid "This user name now belongs to another user of the server. Nothing was saved. Remove the account and add it again, with another local folder if it is another person."
+msgstr "Este nombre de usuario pertenece ahora a otro usuario del servidor. No se ha guardado nada. Elimine la cuenta y añádala de nuevo, con otra carpeta local si se trata de otra persona."
 
 #: src/core/scheduler.rs
-msgid "This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."
-msgstr "Este nombre de usuario pertenece ahora a otro usuario del servidor. No se ha sincronizado nada. Inicie sesión de nuevo como el usuario anterior, o elimine la cuenta y añádala de nuevo, con otra carpeta local si se trata de otra persona."
+msgid "This user name now belongs to another user of the server. Nothing was synchronized. Remove the account and add it again, with another local folder if it is another person."
+msgstr "Este nombre de usuario pertenece ahora a otro usuario del servidor. No se ha sincronizado nada. Elimine la cuenta y añádala de nuevo, con otra carpeta local si se trata de otra persona."
 
 #: src/ui/folder_status.rs
 msgid "User name belongs to another user"

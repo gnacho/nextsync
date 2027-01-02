@@ -1891,6 +1891,10 @@ msgid "Could not save credentials."
 msgstr "无法保存凭据。"
 
 #: src/ui/settings.rs
+msgid "The keyring did not answer in time."
+msgstr "密钥环未及时响应。"
+
+#: src/ui/settings.rs
 msgid "Signed in."
 msgstr "已登录。"
 
@@ -2972,12 +2976,12 @@ msgid "To use another user name, add it as a new account."
 msgstr "要使用其他用户名，请将其添加为新账户。"
 
 #: src/ui/settings.rs
-msgid "This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person."
-msgstr "此用户名现在属于服务器上的另一个用户。未保存任何内容。请以之前的用户重新登录，或删除该账户后重新添加；如果是另一个人，请使用其他本地文件夹。"
+msgid "This user name now belongs to another user of the server. Nothing was saved. Remove the account and add it again, with another local folder if it is another person."
+msgstr "此用户名现在属于服务器上的另一个用户。未保存任何内容。请删除该账户后重新添加；如果是另一个人，请使用其他本地文件夹。"
 
 #: src/core/scheduler.rs
-msgid "This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."
-msgstr "此用户名现在属于服务器上的另一个用户。未同步任何内容。请以之前的用户重新登录，或删除该账户后重新添加；如果是另一个人，请使用其他本地文件夹。"
+msgid "This user name now belongs to another user of the server. Nothing was synchronized. Remove the account and add it again, with another local folder if it is another person."
+msgstr "此用户名现在属于服务器上的另一个用户。未同步任何内容。请删除该账户后重新添加；如果是另一个人，请使用其他本地文件夹。"
 
 #: src/ui/folder_status.rs
 msgid "User name belongs to another user"
