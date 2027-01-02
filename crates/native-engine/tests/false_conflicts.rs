@@ -489,6 +489,64 @@ fn an_upload_without_an_etag_is_recognized_by_its_contents() {
     }
 }
 
+/// The run ends before it looks at the folders again, and the server tells
+/// only the nearest one about the upload. The others say nothing changed.
+#[test]
+fn a_cancelled_upload_is_looked_for_below_folders_that_did_not_change() {
+    let f = Folder::new();
+    std::fs::create_dir_all(f.dir.path().join("sub/deep")).unwrap();
+    f.edit("sub/deep/old.txt", "old", EDITED);
+    f.clean_sync();
+    f.clean_sync();
+    f.server.keep_etags_above();
+    f.edit("sub/deep/new.txt", "second", EDITED);
+    f.server.lose_the_next_upload_answer();
+    let cancel = CancelToken::new();
+    let stop = cancel.clone();
+    f.server
+        .on("PUT", "sub/deep/new.txt", move || stop.cancel());
+    let _ = Engine::new(f.config()).run(&NullSink, &cancel);
+    assert_eq!(f.on_server("sub/deep/new.txt").as_deref(), Some("second"));
+
+    f.edit("sub/deep/new.txt", "third, longer", EDITED + 60);
+    assert_eq!(f.clean_sync().uploaded, 1);
+    assert_eq!(
+        f.on_server("sub/deep/new.txt").as_deref(),
+        Some("third, longer")
+    );
+}
+
+/// A folder that could not be listed does not say that the file is missing.
+#[test]
+fn an_incomplete_listing_does_not_forget_what_was_sent() {
+    let f = Folder::new();
+    std::fs::create_dir(f.dir.path().join("sub")).unwrap();
+    f.edit("sub/old.txt", "old", EDITED);
+    f.clean_sync();
+    f.edit("sub/new.txt", "second", EDITED);
+    f.server.lose_the_next_upload_answer();
+    let _ = f.run(&NullSink);
+    f.server.fail("PROPFIND", "sub", 500, 1);
+    assert_eq!(f.sync().errors, 1);
+
+    f.edit("sub/new.txt", "third, longer", EDITED + 60);
+    assert_eq!(f.clean_sync().uploaded, 1);
+    assert_eq!(f.on_server("sub/new.txt").as_deref(), Some("third, longer"));
+}
+
+/// The ETag already says that the server still has the version before.
+#[test]
+fn an_upload_that_did_not_arrive_is_not_compared() {
+    let f = Folder::new();
+    f.edit("a.txt", "other", EDITED);
+    f.server.fail("PUT", "a.txt", 503, 1);
+    assert_eq!(f.sync().errors, 1);
+    f.server.take_log();
+    assert_eq!(f.clean_sync().uploaded, 1);
+    let log = f.server.take_log();
+    assert!(!log.iter().any(|line| line.starts_with("GET")), "{log:?}");
+}
+
 /// A date the server cannot store is not sent, so the one it gives the file
 /// never matches (#391). Nothing depends on it.
 #[test]

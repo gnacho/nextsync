@@ -455,6 +455,7 @@ fn held_names_and_uploads_survive_a_rebuild_together() {
     std::fs::write(synced.local(1), "edited here").unwrap();
     synced.server.lose_the_next_upload_answer();
     synced.sync();
+    std::fs::remove_file(synced.local(5)).unwrap();
     repeat(&synced.journal(), 0..1);
     synced.server.remove("docs/sub/new.txt");
     synced.server.set_processing(&path_on_server(1), false);
@@ -463,7 +464,9 @@ fn held_names_and_uploads_survive_a_rebuild_together() {
 
     assert!(summary.journal_rebuilt.is_some());
     assert_eq!((summary.deleted_local, summary.conflicts), (0, 0));
-    assert_eq!((summary.uploaded, summary.deleted_remote), (0, 0));
+    // Without the memory, no deletion could be told from the name.
+    assert_eq!((summary.uploaded, summary.deleted_remote), (0, 1));
+    assert!(!synced.server.exists(&path_on_server(5)));
     assert!(synced.holds("only here") && synced.holds("edited here"));
     assert!(synced.server.exists(&path_on_server(3)));
     // It was the name that kept it.

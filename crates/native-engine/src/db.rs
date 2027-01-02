@@ -282,7 +282,7 @@ impl StateDb {
     /// under its new name.
     pub fn rename(&self, from: &str, to: &str) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        for table in ["entries", "uploads", "sent"] {
+        for table in ["entries", "uploads"] {
             tx.execute(
                 &format!("UPDATE OR REPLACE {table} SET path = ?2 WHERE path = ?1"),
                 params![from, to],
