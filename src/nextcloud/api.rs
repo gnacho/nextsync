@@ -1395,8 +1395,14 @@ fn trash_item_name(href: &str, trash_url: &str) -> Option<String> {
     if authority(href).is_some_and(|host| Some(host) != authority(trash_url)) {
         return None;
     }
-    let (parent, name) = href_path_of(href).rsplit_once('/')?;
-    if comparable_href(parent) != comparable_href(href_path_of(trash_url)) {
+    child_name(href_path_of(href), href_path_of(trash_url))
+}
+
+/// The decoded name of the item at `path`, only when it sits directly in the
+/// collection at `root_path` and its name is one segment that cannot climb out.
+fn child_name(path: &str, root_path: &str) -> Option<String> {
+    let (parent, name) = path.rsplit_once('/')?;
+    if comparable_href(parent) != comparable_href(root_path) {
         return None;
     }
     let name = percent_decode_path(name);
@@ -1415,10 +1421,18 @@ fn folder_paths(entries: &[PropfindEntry], root_path: &str) -> Vec<String> {
         if comparable_href(&entry.href_path) == root || !entry.is_collection {
             continue;
         }
-        // Filter only the folder name (the last path segment): earlier
-        // segments include the username and the fixed dav root, whose
-        // substrings must not hide every folder (issue #128).
-        let name = entry.href_path.rsplit('/').next().unwrap_or_default();
+        // WebDAV hrefs arrive percent-encoded; the name comes out decoded so
+        // pickers show and store the real one (issue #88).
+        let Some(name) = child_name(&entry.href_path, root_path) else {
+            eprintln!(
+                "nextsync: ignoring a listed folder outside the listed root: {:?}",
+                entry.href_path
+            );
+            continue;
+        };
+        // Filter only the folder name: the rest of the path includes the
+        // username and the fixed dav root, whose substrings must not hide
+        // every folder (issue #128).
         if name.starts_with('.')
             || name.contains("trashbin")
             || name.contains("trash")
@@ -1426,10 +1440,6 @@ fn folder_paths(entries: &[PropfindEntry], root_path: &str) -> Vec<String> {
         {
             continue;
         }
-        // WebDAV hrefs arrive percent-encoded; decode so pickers show and
-        // store the real name (issue #88). The engine re-encodes when
-        // building URLs.
-        let name = percent_decode_path(name);
         folders.push(format!("/{name}"));
     }
     folders.sort();
@@ -1505,6 +1515,10 @@ fn parse_root_etag(body: &[u8]) -> Option<String> {
 fn parse_multistatus(body: &[u8]) -> Result<Vec<PropfindEntry>, ApiError> {
     let text = std::str::from_utf8(body).map_err(|_| ApiError::InvalidResponse)?;
     let doc = parse_xml(text).map_err(|_| ApiError::InvalidResponse)?;
+    // A captive portal or a maintenance page answers 2xx too.
+    if !doc.root_element().has_tag_name((DAV_NS, "multistatus")) {
+        return Err(ApiError::InvalidResponse);
+    }
     let mut entries = Vec::new();
     for response in doc
         .descendants()
@@ -1891,6 +1905,63 @@ mod tests {
     // ---- user id in the paths (issue #380) ---------------------------------
 
     /// Answers the user endpoint with `user` and anything else with `fallback`.
+    fn listed(server: &str, status: u16, body: &str) -> [Result<Vec<String>, ApiError>; 2] {
+        let api = || NextcloudApi::with_http(Box::new(FakeHttp::new(status, body.as_bytes())));
+        [
+            api().list_remote_folders(server, "alice", "pw"),
+            api().list_opencloud_space_folders(server, "alice", "pw", "one"),
+        ]
+    }
+
+    #[test]
+    fn a_page_answered_with_200_is_not_an_empty_listing() {
+        for body in [
+            "<html><body>login</body></html>",
+            "<!DOCTYPE html><html><body>maintenance</body></html>",
+        ] {
+            for result in listed("https://portal.example.com", 200, body) {
+                assert!(
+                    matches!(result, Err(ApiError::InvalidResponse)),
+                    "{result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn listing_offers_only_direct_children_of_the_root() {
+        let server = "https://hrefs.example.com";
+        for (root, result_index) in [
+            ("/remote.php/dav/files/alice", 0),
+            ("/remote.php/dav/spaces/one", 1),
+        ] {
+            let responses: String = [
+                format!("{root}/"),
+                format!("{root}/Docs/"),
+                format!("{root}/a/deep/"),
+                format!("{root}/%2E%2E/"),
+                format!("{root}/a%2Fb/"),
+                "/remote.php/dav/files/bob/Secret/".to_string(),
+                "/elsewhere/X/".to_string(),
+            ]
+            .iter()
+            .map(|href| {
+                format!(
+                    "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:resourcetype>\
+                     <d:collection/></d:resourcetype></d:prop></d:propstat></d:response>"
+                )
+            })
+            .collect();
+            let body = format!("<d:multistatus xmlns:d=\"DAV:\">{responses}</d:multistatus>");
+            let [nextcloud, opencloud] = listed(server, 207, &body);
+            let result = [nextcloud, opencloud]
+                .into_iter()
+                .nth(result_index)
+                .unwrap();
+            assert_eq!(result.unwrap(), ["/Docs"], "{root}");
+        }
+    }
+
     struct UserHttp {
         user: HttpResponse,
         fallback: HttpResponse,

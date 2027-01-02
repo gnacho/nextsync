@@ -2872,6 +2872,27 @@ msgstr "无法加载配置"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "当前没有进行任何同步。该文件未被更改：请修复或移走它，然后重新打开 NextSync。"
 
+msgid "Already synced"
+msgstr "已同步"
+
+msgid "Inside a synced folder"
+msgstr "位于已同步的文件夹内"
+
+msgid "Contains a synced folder"
+msgstr "包含已同步的文件夹"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "应用令牌会过期，请选择较长的有效期。"
+
+msgid "The App Token may have expired."
+msgstr "应用令牌可能已过期。"
+
+msgid "No remote folder is left unsynced."
+msgstr "没有未同步的远程文件夹了。"
+
+msgid "There are no remote folders."
+msgstr "没有远程文件夹。"
+
 #: src/nextcloud/push.rs
 msgid "Reconnecting in {seconds} seconds"
 msgstr "{seconds} 秒后重新连接"
@@ -2927,6 +2948,9 @@ msgstr "用户名属于另一个用户"
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: the user name belongs to another user"
 msgstr "同步受阻：用户名属于另一个用户"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "默认的远程文件夹会与您已同步的某个文件夹重叠。请选择一个远程文件夹。"
 
 #: src/ui/settings.rs
 msgid "Changes here apply after you restart NextSync."

@@ -2790,6 +2790,27 @@ msgstr "Det gick inte att läsa in konfigurationen"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Ingenting synkroniseras. Filen har inte ändrats: rätta eller flytta den och öppna sedan NextSync igen."
 
+msgid "Already synced"
+msgstr "Synkroniseras redan"
+
+msgid "Inside a synced folder"
+msgstr "Inuti en synkroniserad mapp"
+
+msgid "Contains a synced folder"
+msgstr "Innehåller en synkroniserad mapp"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "Apptoken går ut, så välj en lång giltighetstid."
+
+msgid "The App Token may have expired."
+msgstr "Apptoken kan ha gått ut."
+
+msgid "No remote folder is left unsynced."
+msgstr "Det finns ingen osynkroniserad fjärrmapp kvar."
+
+msgid "There are no remote folders."
+msgstr "Det finns inga fjärrmappar."
+
 #: src/nextcloud/push.rs
 msgid "Reconnecting in {seconds} seconds"
 msgstr "Återansluter om {seconds} sekunder"
@@ -2845,6 +2866,9 @@ msgstr "Användarnamnet tillhör en annan användare"
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: the user name belongs to another user"
 msgstr "Synkroniseringen blockerad: användarnamnet tillhör en annan användare"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "Standardmappen på servern skulle överlappa en mapp som du redan synkroniserar. Välj en fjärrmapp."
 
 #: src/ui/settings.rs
 msgid "Changes here apply after you restart NextSync."

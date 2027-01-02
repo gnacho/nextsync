@@ -2790,6 +2790,27 @@ msgstr "Nie udało się wczytać konfiguracji"
 msgid "Nothing is being synchronized. The file has not been changed: fix it or move it away, then open NextSync again."
 msgstr "Nic nie jest synchronizowane. Plik nie został zmieniony: popraw go lub przenieś, a potem ponownie otwórz NextSync."
 
+msgid "Already synced"
+msgstr "Już synchronizowany"
+
+msgid "Inside a synced folder"
+msgstr "W synchronizowanym folderze"
+
+msgid "Contains a synced folder"
+msgstr "Zawiera synchronizowany folder"
+
+msgid "App Tokens expire, so choose a long duration."
+msgstr "Tokeny aplikacji wygasają, więc wybierz długi okres ważności."
+
+msgid "The App Token may have expired."
+msgstr "Token aplikacji mógł wygasnąć."
+
+msgid "No remote folder is left unsynced."
+msgstr "Nie ma już niesynchronizowanych folderów zdalnych."
+
+msgid "There are no remote folders."
+msgstr "Brak folderów zdalnych."
+
 #: src/nextcloud/push.rs
 msgid "Reconnecting in {seconds} seconds"
 msgstr "Ponowne połączenie za {seconds} s"
@@ -2845,6 +2866,9 @@ msgstr "Nazwa użytkownika należy do innego użytkownika"
 #: src/core/account_runtime.rs
 msgid "Synchronization blocked: the user name belongs to another user"
 msgstr "Synchronizacja zablokowana: nazwa użytkownika należy do innego użytkownika"
+
+msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
+msgstr "Domyślny folder zdalny nakładałby się na już synchronizowany. Wybierz folder zdalny."
 
 #: src/ui/settings.rs
 msgid "Changes here apply after you restart NextSync."
