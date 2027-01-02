@@ -3546,6 +3546,22 @@ mod tests {
         }
     }
 
+    /// A healthy stream has no deadline of its own, so only the stop ends it.
+    #[test]
+    fn stopping_ends_a_healthy_event_stream() {
+        let server = ScriptedServer::event_stream(|peer| {
+            peer.send(SSE_HEAD);
+            peer.hold();
+        });
+        let worker = TestWorker::start(server.url(), long_timing());
+        let first = worker.rx.recv_blocking().expect("an event");
+        assert!(matches!(first.kind, PushEventKind::Authenticated));
+        let stopped = Instant::now();
+        worker.stop.store(true, Ordering::SeqCst);
+        assert!(worker.finish().is_empty());
+        assert!(stopped.elapsed() < Duration::from_secs(5));
+    }
+
     #[test]
     fn a_websocket_that_goes_silent_is_closed() {
         let unanswered = ScriptedServer::websocket(|peer| {
@@ -3806,6 +3822,28 @@ mod tests {
             // would wait for the second one until it gives up.
             assert_eq!(server.logins(), [["", "token-1"], ["alice", "secret"]]);
             assert_eq!(client.inner.borrow().auth_failure_count, 0);
+        });
+    }
+
+    #[test]
+    fn a_rejected_token_does_not_count_as_a_rejected_password() {
+        let server = ScriptedServer::start(|peer| {
+            if peer.is_capabilities() {
+                peer.send_capabilities(true);
+            } else if peer.head.starts_with("POST /pre_auth") {
+                peer.send_json("token-1");
+            } else {
+                peer.answer_login(&[INVALID_CREDENTIALS]);
+            }
+        });
+        with_client(Provider::Nextcloud, |client, states, _| {
+            client.set_backoff_scale(0.001);
+            client.configure(&server.url(), "alice", "secret", true);
+            assert!(pump_until(|| has_state(states, PushState::AuthRequired)));
+            let logins = server.logins();
+            let passwords = logins.iter().filter(|login| login[0] == "alice").count();
+            assert_eq!(passwords, MAX_PUSH_AUTH_ATTEMPTS as usize, "{logins:?}");
+            assert!(logins.len() > passwords, "{logins:?}");
         });
     }
 
