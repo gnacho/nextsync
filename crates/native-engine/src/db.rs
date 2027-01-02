@@ -351,6 +351,12 @@ impl StateDb {
         Ok(())
     }
 
+    pub fn remove_meta(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
     /// Whether the journal was rebuilt and no run has reconciled everything
     /// since. Until then a row may be missing that would say which side changed.
     pub fn recovering(&self) -> Result<bool> {

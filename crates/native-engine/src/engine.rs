@@ -167,6 +167,12 @@ pub fn filter_blacklisted(
 const FULL_WALK: &str = "full_walk";
 const FULL_WALK_DONE: &str = "1";
 
+/// The filters the stored ETags were settled with (#384).
+const FILTERS: &str = "filters";
+
+/// Set from a change of filters until a run has reconciled everything.
+const FILTERS_CHANGED: &str = "filters_changed";
+
 /// The remote entries, whether they are the whole tree, the directories that
 /// could not be listed, the server error behind one of them and the entries that
 /// cannot be held here.
@@ -583,6 +589,28 @@ const TOLD_UNSYNCED: &str = "unsynced_local";
 /// none, and it is never stored.
 const UNKNOWN_ETAG: &str = "(unknown)";
 
+/// Files on both sides that the journal does not know, as conflicts instead of
+/// the newest winning.
+fn keep_both_strangers(
+    plan: Vec<Action>,
+    loc: &BTreeMap<&str, &LocalEntry>,
+    rem: &BTreeMap<&str, &RemoteEntry>,
+    journal: &BTreeMap<&str, &DbEntry>,
+) -> Vec<Action> {
+    plan.into_iter()
+        .map(|action| match &action {
+            Action::Upload { rel } | Action::Download { rel, .. }
+                if loc.contains_key(rel.as_str())
+                    && rem.contains_key(rel.as_str())
+                    && !journal.contains_key(rel.as_str()) =>
+            {
+                Action::Conflict { rel: rel.clone() }
+            }
+            _ => action,
+        })
+        .collect()
+}
+
 fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
     use std::io::{BufRead, BufReader};
     let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
@@ -684,7 +712,33 @@ impl Engine {
         if let (Some(user), false) = (&user, self.cfg.dry_run) {
             db.adopt_user(user)?;
         }
-        let mut db_entries = db.load_all()?;
+        let (mut db_entries, out_of_scope): (Vec<_>, Vec<_>) = db
+            .load_all()?
+            .into_iter()
+            .partition(|e| !crate::local::ignored(&e.path, e.is_dir, &self.cfg));
+        // What left the scope is forgotten, whatever this run achieves. With
+        // its row, a file that comes back into scope without one of its sides
+        // would be deleted on the other (#384).
+        if !self.cfg.dry_run && !out_of_scope.is_empty() {
+            // First, so that the ETags are not trusted without these rows even
+            // if this run ends here and the filters are put back.
+            db.set_meta(FILTERS, "")?;
+            for entry in &out_of_scope {
+                db.remove(&entry.path)?;
+            }
+        }
+        // A folder's ETag only vouches for what was in scope when it was
+        // stored. After a change of filters everything is listed again, and
+        // files that are on both sides meet as on a first run: none of them
+        // is dropped for being older.
+        let filters = self.cfg.scope().fingerprint();
+        let known_filters = db.get_meta(FILTERS)?;
+        let new_filters = known_filters.as_ref() != Some(&filters);
+        let first_run = known_filters.is_none()
+            && db.get_meta(FULL_WALK)?.is_none()
+            && db_entries.is_empty()
+            && out_of_scope.is_empty();
+        let meeting = (new_filters && !first_run) || db.get_meta(FILTERS_CHANGED)?.is_some();
         // Until a run has reconciled everything after a rebuild, a missing row
         // may be the one that said which side changed. So nothing is dropped
         // for being older, and a folder is not deleted whole on the server:
@@ -723,7 +777,7 @@ impl Engine {
         // use as seen. Until one run has listed everything, no stored ETag
         // stands in for a listing. The rows are left as they are, because their
         // ETags still guard the recursive deletes (#412).
-        let walk_all = db.get_meta(FULL_WALK)?.as_deref() != Some(FULL_WALK_DONE);
+        let walk_all = new_filters || db.get_meta(FULL_WALK)?.as_deref() != Some(FULL_WALK_DONE);
         let reusable = !walk_all
             && !db_entries.is_empty()
             && root_etag.is_some()
@@ -762,6 +816,11 @@ impl Engine {
             remote.iter().map(|e| (e.path.as_str(), e)).collect();
         let journal: BTreeMap<&str, &DbEntry> =
             db_entries.iter().map(|e| (e.path.as_str(), e)).collect();
+        let plan = if meeting {
+            keep_both_strangers(plan, &loc, &rem, &journal)
+        } else {
+            plan
+        };
         // Without a complete listing no rename is planned at all.
         if complete && !self.cfg.dry_run {
             forget_undone_moves(&plan, &db)?;
@@ -888,6 +947,16 @@ impl Engine {
         }
         forget_etags(&db, &unsettled)?;
         if walk_all {
+            // The server did not change for what has just come into scope, so
+            // the folders above it are only settled again once it is here.
+            let mut above_new = BTreeSet::new();
+            for entry in remote
+                .iter()
+                .filter(|e| !journal.contains_key(e.path.as_str()))
+            {
+                add_ancestors(&mut above_new, &entry.path);
+            }
+            forget_etags(&db, &above_new)?;
             // What is below a folder that could not be listed was not looked at
             // either, so its stored ETags cannot be trusted.
             for entry in db_entries.iter().filter(|e| e.is_dir) {
@@ -900,6 +969,10 @@ impl Engine {
                 }
             }
             db.set_meta(FULL_WALK, FULL_WALK_DONE)?;
+            if meeting {
+                db.set_meta(FILTERS_CHANGED, "1")?;
+            }
+            db.set_meta(FILTERS, &filters)?;
         }
 
         // A row that is gone on both sides must not outlive this run: the next
@@ -1401,6 +1474,9 @@ impl Engine {
         db.set_meta("last_sync", &crate::http::now_epoch().to_string())?;
         let reconciled = complete && summary.errors == 0 && !summary.another_sync_needed;
         summary.journal_rebuilt = db.take_rebuilt(reconciled)?;
+        if reconciled && meeting {
+            db.remove_meta(FILTERS_CHANGED)?;
+        }
         let _ = total_actions;
         Ok(summary)
     }
@@ -1747,7 +1823,10 @@ impl Engine {
                 // Without its row, a file whose dates differ looks like a
                 // conflict even if both sides are equal (#467).
                 match set_aside {
-                    Some(copy) if db.recovering()? && same_content(&copy, &dest)? => {
+                    Some(copy)
+                        if (db.recovering()? || db.get_meta(FILTERS_CHANGED)?.is_some())
+                            && same_content(&copy, &dest)? =>
+                    {
                         std::fs::remove_file(copy)?;
                     }
                     _ => *conflicts += 1,

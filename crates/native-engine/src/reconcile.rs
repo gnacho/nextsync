@@ -2,7 +2,8 @@
 
 use crate::db::DbEntry;
 use crate::http::RemoteEntry;
-use crate::local::{in_state_folder, LocalEntry};
+use crate::local::LocalEntry;
+use crate::scope::in_state_folder;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

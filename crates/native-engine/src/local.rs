@@ -63,7 +63,6 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
         };
         let path = dir.join(&name);
         let travels = can_travel(&name);
-        let name = name.to_string_lossy().to_string();
         let meta = std::fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
             continue;
@@ -79,7 +78,7 @@ fn scan(root: &Path, cfg: &EngineConfig, mut seen: impl FnMut(&str)) -> Result<S
             continue;
         }
         let is_dir = meta.is_dir();
-        if excluded(&rel, &name, is_dir, cfg) {
+        if ignored(&rel, is_dir, cfg) {
             continue;
         }
         let mtime = meta
@@ -149,75 +148,12 @@ fn inode_of(_meta: &std::fs::Metadata) -> u64 {
     0
 }
 
-/// Whether `rel` is the state folder of a synchronized folder, or something in
-/// it. Any depth counts: a folder configured inside this one has its own
-/// journal, which must never travel with the files (issue #428).
-pub(crate) fn in_state_folder(rel: &str) -> bool {
-    rel.split('/').any(|segment| segment == ".nextsync")
-}
-
 /// Whether a relative path is outside the sync scope. Shared by the local scan
 /// and the remote listing so both sides agree on what the engine ignores: an
 /// entry missing from one side because it is ignored must never look like a
 /// deletion (#271).
 pub fn ignored(rel: &str, is_dir: bool, cfg: &EngineConfig) -> bool {
-    let name = rel.rsplit('/').next().unwrap_or(rel);
-    excluded(rel, name, is_dir, cfg)
-}
-
-fn excluded(rel: &str, name: &str, is_dir: bool, cfg: &EngineConfig) -> bool {
-    if in_state_folder(rel) {
-        return true;
-    }
-    // The engine's own download artefacts must never pass for user files
-    // (issue #272): a part file, its range bookkeeping and its version marker.
-    if !is_dir
-        && (name.ends_with(".part")
-            || name.ends_with(".part.ranges")
-            || name.ends_with(".part.etag"))
-    {
-        return true;
-    }
-    // Check every segment, not just the leaf: when a hidden directory is out
-    // of scope its children are too, and the remote listing still returns them.
-    if !cfg.sync_hidden_files
-        && rel
-            .split('/')
-            .any(|segment| segment.starts_with('.') && segment != ".")
-    {
-        return true;
-    }
-    cfg.exclude_patterns.iter().any(|p| {
-        matches_pattern(p, rel)
-            || matches_pattern(p, name)
-            || (is_dir && matches_pattern(p, &format!("{rel}/")))
-    })
-}
-
-/// Minimal glob: `*` (any run), `?` (one char). Everything else literal.
-pub fn matches_pattern(pattern: &str, value: &str) -> bool {
-    fn go(p: &[u8], v: &[u8]) -> bool {
-        match p.first() {
-            None => v.is_empty(),
-            Some(b'*') => {
-                let rest = &p[1..];
-                if go(rest, v) {
-                    return true;
-                }
-                let mut i = 0;
-                while i < v.len() {
-                    if go(rest, &v[i + 1..]) {
-                        return true;
-                    }
-                    i += 1;
-                }
-                false
-            }
-            Some(b'?') => !v.is_empty() && go(&p[1..], &v[1..]),
-            Some(c) => !v.is_empty() && v[0] == *c && go(&p[1..], &v[1..]),
-        }
-    }
-    go(pattern.as_bytes(), value.as_bytes())
+    cfg.scope().excludes(rel, is_dir)
 }
 
 #[cfg(test)]
@@ -336,14 +272,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("gone");
         assert!(scan_local(&root, &cfg(&root)).unwrap().is_empty());
-    }
-
-    #[test]
-    fn glob() {
-        assert!(matches_pattern("*.tmp", "a.tmp"));
-        assert!(matches_pattern("build*", "build-x"));
-        assert!(!matches_pattern("*.tmp", "a.txt"));
-        assert!(matches_pattern("a?c", "abc"));
     }
 
     #[test]
