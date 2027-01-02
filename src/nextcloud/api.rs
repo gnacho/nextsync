@@ -1256,16 +1256,16 @@ impl NextcloudApi {
                         .find(|node| node.has_tag_name((NC_NS, name)))
                 })
                 .and_then(|node| node.text())
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
+                .filter(|text| !text.trim().is_empty())
                 .map(str::to_owned)
             };
             let filename = property("trashbin-filename").unwrap_or_else(|| trash_name.clone());
             let deletion_time =
-                property("trashbin-deletion-time").and_then(|text| text.parse::<i64>().ok());
+                property("trashbin-deletion-time").and_then(|text| text.trim().parse::<i64>().ok());
             items.push(TrashItem {
                 filename,
                 trash_name,
+                // As sent: a name may begin or end with a space.
                 original_location: property("trashbin-original-location"),
                 deletion_time,
                 is_collection,

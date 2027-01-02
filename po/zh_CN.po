@@ -2194,11 +2194,41 @@ msgstr "有 {count} 个项目均未尝试恢复。"
 msgid "Restore from the server trash?"
 msgstr "从服务器回收站恢复？"
 
-msgid "{count} item in the server trash will be restored."
-msgstr "将恢复服务器回收站中的 {count} 个项目。"
+msgid "Not in a synced folder"
+msgstr "不在同步文件夹中"
 
-msgid "{count} items in the server trash will be restored."
-msgstr "将恢复服务器回收站中的全部 {count} 个项目。"
+msgid "Original location unknown"
+msgstr "原始位置未知"
+
+msgid "No folder of this account is synced on this computer. Items can be restored from the Nextcloud web page."
+msgstr "此计算机上没有同步此账户的任何文件夹。可以在 Nextcloud 网页上恢复项目。"
+
+msgid "None of these items comes from a folder synced on this computer. They can be restored from the Nextcloud web page."
+msgstr "这些项目都不是来自此计算机上同步的文件夹。可以在 Nextcloud 网页上恢复它们。"
+
+msgid "Restore All covers only items from folders synced on this computer: {count} of {total}."
+msgstr "“全部恢复”仅包括此计算机上同步文件夹中的项目：{total} 项中的 {count} 项。"
+
+msgid "The other items can be restored from the Nextcloud web page."
+msgstr "其他项目可以在 Nextcloud 网页上恢复。"
+
+msgid "{count} item from a synced folder will be restored."
+msgstr "将恢复同步文件夹中的 {count} 个项目。"
+
+msgid "{count} items from synced folders will be restored."
+msgstr "将恢复同步文件夹中的 {count} 个项目。"
+
+msgid "{count} item outside the synced folders will stay in the server trash."
+msgstr "同步文件夹之外的 {count} 个项目将保留在服务器回收站中。"
+
+msgid "{count} items outside the synced folders will stay in the server trash."
+msgstr "同步文件夹之外的 {count} 个项目将保留在服务器回收站中。"
+
+msgid "{count} item with an unknown original location will stay in the server trash."
+msgstr "原始位置未知的 {count} 个项目将保留在服务器回收站中。"
+
+msgid "{count} items with an unknown original location will stay in the server trash."
+msgstr "原始位置未知的 {count} 个项目将保留在服务器回收站中。"
 
 msgid "This includes items that are not shown in the list."
 msgstr "其中包括列表中未显示的项目。"
