@@ -114,18 +114,18 @@ pub fn progress_line_text(
         // growing count shows that the sync is alive.
         return plural(
             u64::from(progress.processed),
-            t("checking the server · {count} folder"),
-            t("checking the server · {count} folders"),
+            t("Checking the server · {count} folder"),
+            t("Checking the server · {count} folders"),
         )
         .replace("{count}", &progress.processed.to_string());
     }
     let action = match progress.action.as_str() {
-        "download" => t("downloading {file}"),
-        "upload" => t("uploading {file}"),
-        "delete" => t("deleting {file}"),
-        "conflict" => t("conflict on {file}"),
-        "checking" => t("checking {file}"),
-        _ => t("processing {file}"),
+        "download" => t("Downloading {file}"),
+        "upload" => t("Uploading {file}"),
+        "delete" => t("Deleting {file}"),
+        "conflict" => t("Conflict on {file}"),
+        "checking" => t("Checking {file}"),
+        _ => t("Processing {file}"),
     }
     .replace("{file}", file);
     let action = if progress.bytes_total > 0 {
@@ -149,6 +149,22 @@ pub fn progress_line_text(
     } else {
         action
     }
+}
+
+fn title_column(widget: &gtk4::Widget) -> Option<gtk4::Box> {
+    if let Some(column) = widget.downcast_ref::<gtk4::Box>() {
+        if column.has_css_class("title") {
+            return Some(column.clone());
+        }
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        if let Some(found) = title_column(&current) {
+            return Some(found);
+        }
+        child = current.next_sibling();
+    }
+    None
 }
 
 /// Recursively sum the size of the regular files below `root`, skipping
@@ -273,13 +289,11 @@ impl FolderStatusRow {
             .and_then(|n| n.to_str())
             .map(|n| n.to_string())
             .unwrap_or_else(|| folder.local_root.clone());
-        let row = libadwaita::ActionRow::builder()
-            .title(name)
-            .title_lines(1)
-            .subtitle_lines(1)
-            .activatable(true)
-            .selectable(false)
-            .build();
+        let row = crate::ui::plain_row(&name);
+        row.set_title_lines(1);
+        row.set_subtitle_lines(1);
+        row.set_activatable(true);
+        row.set_selectable(false);
         // The bold folder name (issue #78) comes from the app-wide style
         // provider; the internal title label has no public handle.
         row.add_css_class("folder-source");
@@ -338,7 +352,13 @@ impl FolderStatusRow {
             .build();
         slot.append(&row);
         slot.append(&progress_bar);
-        slot.append(&progress_label);
+        // Under the state text, wherever the icon and the theme put it: the
+        // row's own column of title and subtitle (`box.title` in its CSS
+        // nodes).
+        match title_column(row.upcast_ref()) {
+            Some(column) => column.append(&progress_label),
+            None => slot.append(&progress_label),
+        }
 
         let menu_button = gtk4::MenuButton::builder()
             .icon_name("view-more-symbolic")
@@ -635,12 +655,7 @@ fn render(
             | AppState::Error
     ) && !snapshot.message.is_empty()
     {
-        // The subtitle is markup, and this message can quote an error.
-        if snapshot.state == AppState::KeyringUnavailable {
-            parts.push(glib::markup_escape_text(&snapshot.message).to_string());
-        } else {
-            parts.push(snapshot.message.clone());
-        }
+        parts.push(snapshot.message.clone());
     } else if snapshot.state == AppState::SyncQueued && !snapshot.message.is_empty() {
         // Issue #165: surface the specific reason the run is queued (e.g.
         // waiting behind the shared permit) instead of the generic
@@ -757,11 +772,11 @@ mod tests {
         // Live progress line (issue #86): translated action plus counter.
         let mut progress =
             crate::nextcloud::sync_progress::SyncProgress::new("upload", "/tmp/a/b.txt");
-        assert_eq!(progress_line_text(&progress, "b.txt"), "subiendo b.txt");
+        assert_eq!(progress_line_text(&progress, "b.txt"), "Subiendo b.txt");
         progress.processed = 7;
         assert_eq!(
             progress_line_text(&progress, "b.txt"),
-            "subiendo b.txt · 7 archivos"
+            "Subiendo b.txt · 7 archivos"
         );
         reset_locale();
     }
@@ -775,18 +790,18 @@ mod tests {
         progress.processed = 1;
         assert_eq!(
             progress_line_text(&progress, "b.txt"),
-            "uploading b.txt · 1 file"
+            "Uploading b.txt · 1 file"
         );
         progress.processed = 2;
         assert_eq!(
             progress_line_text(&progress, "b.txt"),
-            "uploading b.txt · 2 files"
+            "Uploading b.txt · 2 files"
         );
         set_locale(Locale::Spanish);
         progress.processed = 1;
         assert_eq!(
             progress_line_text(&progress, "b.txt"),
-            "subiendo b.txt · 1 archivo"
+            "Subiendo b.txt · 1 archivo"
         );
         reset_locale();
     }
@@ -795,17 +810,17 @@ mod tests {
     fn listing_the_server_shows_how_many_folders_it_has_seen() {
         let mut progress = crate::nextcloud::sync_progress::SyncProgress::new("checking", "a/b");
         set_locale(Locale::English);
-        assert_eq!(progress_line_text(&progress, "b"), "checking b");
+        assert_eq!(progress_line_text(&progress, "b"), "Checking b");
         progress.processed = 1;
         assert_eq!(
             progress_line_text(&progress, "b"),
-            "checking the server · 1 folder"
+            "Checking the server · 1 folder"
         );
         set_locale(Locale::Spanish);
         progress.processed = 1444;
         assert_eq!(
             progress_line_text(&progress, "b"),
-            "analizando el servidor · 1444 carpetas"
+            "Analizando el servidor · 1444 carpetas"
         );
         reset_locale();
     }
@@ -927,7 +942,7 @@ mod tests {
             assert!(row.progress_label.is_visible());
             assert_eq!(
                 row.progress_label.label(),
-                "downloading song.mp3 · 1,4 GB / 2,8 GB · 3 files"
+                "Downloading song.mp3 · 1,4 GB / 2,8 GB · 3 files"
             );
             state.set_progress(None);
             assert!(!row.progress_label.is_visible());
@@ -935,9 +950,9 @@ mod tests {
         });
     }
 
-    /// Issue #494: the quoted error cannot break the subtitle's markup.
+    /// Issue #494: the quoted error is shown as it came.
     #[test]
-    fn a_keyring_error_is_escaped_in_the_row() {
+    fn a_keyring_error_is_shown_literally_in_the_row() {
         crate::ui::test_helpers::gtk_smoke(|| {
             let folder = FolderConfig {
                 id: "f1".to_string(),
@@ -955,9 +970,9 @@ mod tests {
                 None,
             );
             state.set(AppState::KeyringUnavailable, "bus <closed> & gone");
-            assert_eq!(
-                row.row.subtitle().as_deref(),
-                Some("bus &lt;closed&gt; &amp; gone")
+            crate::ui::test_helpers::assert_shown(
+                row.row.upcast_ref(),
+                &["bus <closed> & gone".to_string()],
             );
         });
     }
@@ -1028,5 +1043,96 @@ mod tests {
             "12.0 GiB en local"
         );
         reset_locale();
+    }
+
+    #[test]
+    fn folder_names_and_server_messages_are_shown_literally() {
+        use crate::ui::test_helpers::{assert_shown, hostile_names};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            for name in hostile_names() {
+                let folder = FolderConfig {
+                    id: "f1".to_string(),
+                    local_root: format!("/data/{}", name.replace('/', "|")),
+                    remote_path: "/".to_string(),
+                    space_id: None,
+                    size_confirmed: false,
+                };
+                let state = StateController::new(AppState::IdleOk);
+                let row = FolderStatusRow::new(
+                    folder,
+                    Some(state.clone()),
+                    FolderRowCallbacks::default(),
+                    None,
+                    None,
+                );
+                state.set(AppState::Error, &name);
+                assert_shown(row.row.upcast_ref(), &[name.replace('/', "|"), name]);
+            }
+            reset_locale();
+        });
+    }
+
+    /// Issue #422: the progress line starts where the name and the state do.
+    #[test]
+    fn progress_is_capitalized_and_lined_up_with_the_state() {
+        use crate::nextcloud::sync_progress::SyncProgress;
+        use crate::ui::test_helpers::{descendants, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::Spanish);
+            let mut progress = SyncProgress::new("download", "/tmp/a/foto.jpg");
+            for (action, text) in [
+                ("download", "Descargando foto.jpg"),
+                ("upload", "Subiendo foto.jpg"),
+                ("delete", "Eliminando foto.jpg"),
+                ("conflict", "Conflicto en foto.jpg"),
+                ("checking", "Comprobando foto.jpg"),
+                ("other", "Procesando foto.jpg"),
+            ] {
+                progress.action = action.to_string();
+                assert_eq!(progress_line_text(&progress, "foto.jpg"), text);
+            }
+            let folder = FolderConfig {
+                id: "f1".to_string(),
+                local_root: "/data/photos".to_string(),
+                remote_path: "/".to_string(),
+                space_id: None,
+                size_confirmed: false,
+            };
+            let state = StateController::new(AppState::Syncing);
+            let row = FolderStatusRow::new(
+                folder,
+                Some(state.clone()),
+                FolderRowCallbacks::default(),
+                None,
+                None,
+            );
+            progress.action = "download".to_string();
+            state.set_progress(Some(progress));
+
+            let window = libadwaita::Window::new();
+            window.set_default_size(660, 300);
+            window.set_content(Some(&row.slot));
+            window.present();
+            let line = row.progress_label.clone();
+            pump_until(|| line.width() > 0);
+            let left = |widget: &gtk4::Widget| {
+                widget
+                    .compute_point(&window, &gtk4::graphene::Point::new(0.0, 0.0))
+                    .unwrap()
+                    .x()
+            };
+            let title = descendants(row.row.upcast_ref())
+                .into_iter()
+                .filter_map(|widget| widget.downcast::<gtk4::Label>().ok())
+                .find(|label| label.text() == row.row.title())
+                .unwrap();
+            assert!(line.is_visible());
+            assert!(left(title.upcast_ref()) > 0.0);
+            assert_eq!(left(line.upcast_ref()), left(title.upcast_ref()));
+            window.destroy();
+            reset_locale();
+        });
     }
 }

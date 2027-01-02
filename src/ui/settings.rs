@@ -51,7 +51,7 @@ use crate::core::sync_safety::{
 };
 use crate::core::triggers::TriggerSettings;
 use crate::nextcloud::api::{
-    default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace, CERTIFICATE_MESSAGE,
+    default_opencloud_space_index, ApiError, NextcloudApi, OpenCloudSpace,
 };
 use crate::nextcloud::credentials::{CredentialError, CredentialsStore};
 use crate::nextcloud::provider::Provider;
@@ -333,10 +333,20 @@ fn hidden_files_group(
     let account_id = account_id.to_string();
     let callbacks = callbacks.clone();
     hidden_files.connect_active_notify(move |row| {
+        if restoring() {
+            return;
+        }
         if let Err(error) = persist_account(&store, &account_id, |account| {
             account.sync.sync_hidden_files = row.is_active();
         }) {
-            eprintln!("Settings: could not save hidden-file synchronization: {error}");
+            save_failed(row, &error, {
+                let (row, store, account_id) = (row.clone(), store.clone(), account_id.to_string());
+                move || {
+                    if let Some(saved) = saved_account(&store, &account_id) {
+                        row.set_active(saved.sync.sync_hidden_files);
+                    }
+                }
+            });
             return;
         }
         invoke(&callbacks.on_reconfigure);
@@ -460,7 +470,8 @@ fn build_general_page(
             if settling.get() {
                 return;
             }
-            save_general(
+            // Nothing outside the settings file changes if it was not saved.
+            if !save_general(
                 &store,
                 &autostart_guard,
                 &notifications_guard,
@@ -468,13 +479,28 @@ fn build_general_page(
                 &quiet_guard,
                 &quiet_start_guard,
                 &quiet_end_guard,
-            );
+            ) {
+                return;
+            }
             if paths::is_flatpak() {
                 request_sandbox_autostart(&store, row, &settling, row.is_active(), true);
             } else if let Err(error) =
                 autostart::AutostartManager::new(None).set_enabled(row.is_active())
             {
                 eprintln!("Settings: could not update the autostart entry: {error}");
+                show_failure(
+                    overlay_of(row).as_ref(),
+                    &t("Could not update the autostart entry: {error}").replacen(
+                        "{error}",
+                        &error.to_string(),
+                        1,
+                    ),
+                );
+                let previous = !row.is_active();
+                // The switch and the file go back to what the entry says.
+                let _ = persist_config(&store, |config| config.general.autostart = previous);
+                let row = row.clone();
+                put_back(move || row.set_active(previous));
             }
         });
     }
@@ -692,9 +718,7 @@ pub(crate) fn sync_option_groups(
         .title(t("Use server push notifications"))
         .active(sync.remote_push_enabled)
         .build();
-    let push_status = libadwaita::ActionRow::builder()
-        .title(t("Push status"))
-        .build();
+    let push_status = crate::ui::plain_row(t("Push status"));
     push_status.set_visible(false);
     if let Some(subscribe) = callbacks.push_state.clone() {
         subscribe(&push_status);
@@ -910,10 +934,20 @@ pub(crate) fn size_confirmation_group(store: &ConfigStore) -> libadwaita::Prefer
     let store = store.clone();
     size_row.connect_value_notify(move |row| {
         let megabytes = row.value() as i64;
+        if restoring() {
+            return;
+        }
         if let Err(error) = persist_config(&store, |config| {
             config.general.size_confirm_threshold_mb = megabytes;
         }) {
-            eprintln!("Settings: could not save the size threshold: {error}");
+            save_failed(row, &error, {
+                let (row, store) = (row.clone(), store.clone());
+                move || {
+                    if let Ok(saved) = store.load() {
+                        row.set_value(saved.general.size_confirm_threshold_mb as f64);
+                    }
+                }
+            });
         }
     });
     size_group
@@ -1045,11 +1079,9 @@ fn build_advanced_page(
     logging_group.add(&log_retention);
 
     let log_dir = state_dir();
-    let log_folder = libadwaita::ActionRow::builder()
-        .title(t("Log folder"))
-        .subtitle(log_dir.to_string_lossy().into_owned())
-        .activatable(true)
-        .build();
+    let log_folder = crate::ui::plain_row(t("Log folder"));
+    log_folder.set_subtitle(&log_dir.to_string_lossy());
+    log_folder.set_activatable(true);
     let folder_icon = gtk4::Image::builder()
         .icon_name("folder-symbolic")
         .pixel_size(16)
@@ -1147,6 +1179,9 @@ pub(crate) fn conflict_policy_row(
     let callbacks = callbacks.clone();
     let guard = row.clone();
     row.connect_selected_notify(move |_| {
+        if restoring() {
+            return;
+        }
         let policy = if guard.selected() == 1 {
             crate::storage::config::ConflictPolicy::KeepNewest
         } else {
@@ -1155,7 +1190,19 @@ pub(crate) fn conflict_policy_row(
         if let Err(error) = persist_account(&store, &account_id, |account| {
             account.sync.conflict_policy = policy;
         }) {
-            eprintln!("Settings: could not save the conflict policy: {error}");
+            save_failed(&guard, &error, {
+                let (guard, store, account_id) =
+                    (guard.clone(), store.clone(), account_id.to_string());
+                move || {
+                    if let Some(saved) = saved_account(&store, &account_id) {
+                        guard.set_selected(match saved.sync.conflict_policy {
+                            crate::storage::config::ConflictPolicy::KeepBoth => 0,
+                            crate::storage::config::ConflictPolicy::KeepNewest => 1,
+                        });
+                    }
+                }
+            });
+            return;
         }
         invoke(&callbacks.on_reconfigure);
     });
@@ -1178,10 +1225,25 @@ pub(crate) fn detailed_output_row(
     let callbacks = callbacks.clone();
     let detailed_guard = detailed.clone();
     detailed.connect_active_notify(move |_| {
+        if restoring() {
+            return;
+        }
         if let Err(error) = persist_account(&store, &account_id, |account| {
             account.sync.detailed_output = detailed_guard.is_active();
         }) {
-            eprintln!("Settings: could not save detailed output: {error}");
+            save_failed(&detailed_guard, &error, {
+                let (detailed_guard, store, account_id) = (
+                    detailed_guard.clone(),
+                    store.clone(),
+                    account_id.to_string(),
+                );
+                move || {
+                    if let Some(saved) = saved_account(&store, &account_id) {
+                        detailed_guard.set_active(saved.sync.detailed_output);
+                    }
+                }
+            });
+            return;
         }
         invoke(&callbacks.on_reconfigure);
     });
@@ -1366,6 +1428,63 @@ fn persist_account(
     store.update_account(&account)
 }
 
+thread_local! {
+    /// Set while controls go back to the saved values, so that their handlers
+    /// do not save again.
+    static RESTORING: Cell<bool> = const { Cell::new(false) };
+}
+
+fn restoring() -> bool {
+    RESTORING.get()
+}
+
+/// A change could not be saved: say so and put the controls back.
+fn save_failed(
+    widget: &impl IsA<gtk4::Widget>,
+    error: &ConfigError,
+    restore: impl FnOnce() + 'static,
+) {
+    eprintln!("Settings: {error}");
+    show_failure(overlay_of(widget).as_ref(), &error.localized());
+    put_back(restore);
+}
+
+/// Move controls back without their handlers saving again. It waits for the
+/// main loop: a control changed inside its own handler is only notified once
+/// that handler has returned, too late for the flag.
+fn put_back(restore: impl FnOnce() + 'static) {
+    glib::idle_add_local_once(move || {
+        RESTORING.set(true);
+        restore();
+        RESTORING.set(false);
+    });
+}
+
+fn saved_account(store: &ConfigStore, account_id: &str) -> Option<AccountConfig> {
+    store.account(account_id).ok().flatten()
+}
+
+/// The toast overlay around `widget`.
+fn overlay_of(widget: &impl IsA<gtk4::Widget>) -> Option<libadwaita::ToastOverlay> {
+    widget
+        .ancestor(libadwaita::ToastOverlay::static_type())
+        .and_downcast()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Failures reported so far: the overlay shows one toast and queues the rest.
+    static REPORTED: Cell<u32> = const { Cell::new(0) };
+}
+
+fn show_failure(overlay: Option<&libadwaita::ToastOverlay>, message: &str) {
+    #[cfg(test)]
+    REPORTED.set(REPORTED.get() + 1);
+    if let Some(overlay) = overlay {
+        overlay.add_toast(crate::ui::plain_toast(message));
+    }
+}
+
 fn invoke(callback: &Option<SettingsCallback>) {
     if let Some(callback) = callback {
         callback();
@@ -1381,6 +1500,9 @@ fn save_account_network(
     trust: &libadwaita::SwitchRow,
     callbacks: &SettingsCallbacks,
 ) {
+    if restoring() {
+        return;
+    }
     let value = proxy.text().trim().to_string();
     if !value.is_empty() && !valid_proxy_url(&value) {
         proxy.set_title(t("Invalid HTTP proxy URL"));
@@ -1395,7 +1517,20 @@ fn save_account_network(
         };
         account.trust_invalid_certificates = trust.is_active();
     }) {
-        eprintln!("Settings: could not save the account connection settings: {error}");
+        save_failed(trust, &error, {
+            let (store, account_id, proxy, trust) = (
+                store.clone(),
+                account_id.to_string(),
+                proxy.clone(),
+                trust.clone(),
+            );
+            move || {
+                if let Some(saved) = saved_account(&store, &account_id) {
+                    proxy.set_text(saved.custom_proxy.as_deref().unwrap_or(""));
+                    trust.set_active(saved.trust_invalid_certificates);
+                }
+            }
+        });
         return;
     }
     proxy.set_title(t("Custom HTTP proxy"));
@@ -1412,7 +1547,10 @@ fn save_general(
     quiet: &libadwaita::SwitchRow,
     quiet_start: &libadwaita::EntryRow,
     quiet_end: &libadwaita::EntryRow,
-) {
+) -> bool {
+    if restoring() {
+        return false;
+    }
     let hours = if quiet.is_active() {
         let start = quiet_start.text().trim().to_string();
         let end = quiet_end.text().trim().to_string();
@@ -1435,13 +1573,46 @@ fn save_general(
         config.general.show_server_notifications = server_notifications.is_active();
         config.general.quiet_hours = hours.clone();
     }) {
-        eprintln!("Settings: could not save general settings: {error}");
-        return;
+        save_failed(autostart, &error, {
+            let (
+                store,
+                autostart,
+                notifications,
+                server_notifications,
+                quiet,
+                quiet_start,
+                quiet_end,
+            ) = (
+                store.clone(),
+                autostart.clone(),
+                notifications.clone(),
+                server_notifications.clone(),
+                quiet.clone(),
+                quiet_start.clone(),
+                quiet_end.clone(),
+            );
+            move || {
+                if let Ok(saved) = store.load() {
+                    let saved = saved.general;
+                    autostart.set_active(saved.autostart);
+                    notifications.set_active(saved.show_notifications);
+                    server_notifications.set_active(saved.show_server_notifications);
+                    quiet.set_active(saved.quiet_hours.is_some());
+                    let (start, end) = saved.quiet_hours.unwrap_or_default();
+                    quiet_start.set_text(&start);
+                    quiet_end.set_text(&end);
+                    quiet_start.remove_css_class("error");
+                    quiet_end.remove_css_class("error");
+                }
+            }
+        });
+        return false;
     }
     if hours_valid || !quiet.is_active() {
         quiet_start.remove_css_class("error");
         quiet_end.remove_css_class("error");
     }
+    true
 }
 
 /// Ask the portal for `wanted` and move the switch to what really happened.
@@ -1460,7 +1631,9 @@ fn request_sandbox_autostart(
         let answer = autostart::request_portal_autostart(wanted).await;
         let shown = autostart::settled_autostart(wanted, answer);
         if answer.is_some() || toggled {
-            autostart::store_autostart(&store, shown);
+            if let Err(error) = autostart::store_autostart(&store, shown) {
+                show_failure(overlay_of(&row).as_ref(), &error.localized());
+            }
         }
         settling.set(true);
         row.set_active(shown);
@@ -1480,6 +1653,9 @@ fn save_sync(
     callbacks: &SettingsCallbacks,
     widgets: &SyncWidgets,
 ) {
+    if restoring() {
+        return;
+    }
     widgets
         .local_minutes
         .set_visible(widgets.local_timer.is_active());
@@ -1499,7 +1675,42 @@ fn save_sync(
         account.sync.exclude_patterns_enabled = widgets.exclusions_enabled.is_active();
         account.sync.max_sync_retries = retries;
     }) {
-        eprintln!("Settings: could not save sync settings: {error}");
+        save_failed(&widgets.inotify, &error, {
+            let (store, account_id, widgets) =
+                (store.clone(), account_id.to_string(), widgets.clone());
+            move || {
+                if let Some(saved) = saved_account(&store, &account_id) {
+                    let sync = &saved.sync;
+                    widgets.inotify.set_active(sync.local_inotify_enabled);
+                    widgets.local_timer.set_active(sync.local_interval_enabled);
+                    widgets
+                        .local_minutes
+                        .set_value(sync.local_interval_minutes as f64);
+                    widgets
+                        .local_minutes
+                        .set_visible(sync.local_interval_enabled);
+                    widgets.push.set_active(sync.remote_push_enabled);
+                    widgets
+                        .remote_timer
+                        .set_active(sync.remote_interval_enabled);
+                    widgets
+                        .remote_minutes
+                        .set_value(sync.remote_interval_minutes as f64);
+                    widgets
+                        .remote_minutes
+                        .set_visible(sync.remote_interval_enabled);
+                    widgets
+                        .exclusions_enabled
+                        .set_active(sync.exclude_patterns_enabled);
+                    widgets.retries.set_value(sync.max_sync_retries as f64);
+                    widgets
+                        .banner
+                        .set_revealed(crate::core::triggers::manual_only(&TriggerSettings::from(
+                            sync,
+                        )));
+                }
+            }
+        });
         return;
     }
     let manual = crate::core::triggers::manual_only(&TriggerSettings {
@@ -1519,6 +1730,9 @@ fn save_logging(
     save_logs: &libadwaita::SwitchRow,
     retention: &libadwaita::SpinRow,
 ) {
+    if restoring() {
+        return;
+    }
     let enabled = save_logs.is_active();
     let days = retention.value() as i64;
     retention.set_sensitive(enabled);
@@ -1526,7 +1740,17 @@ fn save_logging(
         config.logging.save_logs = enabled;
         config.logging.retention_days = days;
     }) {
-        eprintln!("Settings: could not save logging settings: {error}");
+        save_failed(save_logs, &error, {
+            let (store, save_logs, retention) =
+                (store.clone(), save_logs.clone(), retention.clone());
+            move || {
+                if let Ok(saved) = store.load() {
+                    save_logs.set_active(saved.logging.save_logs);
+                    retention.set_value(saved.logging.retention_days as f64);
+                    retention.set_sensitive(saved.logging.save_logs);
+                }
+            }
+        });
     }
 }
 
@@ -1538,17 +1762,39 @@ fn save_delete_guard(
     percent: &libadwaita::SpinRow,
     callbacks: &SettingsCallbacks,
 ) {
+    if restoring() {
+        return;
+    }
     if let Err(error) = persist_account(store, account_id, |account| {
         account.delete_guard.enabled = enabled.is_active();
         account.delete_guard.count_threshold = count.value() as i64;
         account.delete_guard.percent_threshold = percent.value() as i64;
     }) {
-        eprintln!("Settings: could not save deletion guard: {error}");
+        save_failed(enabled, &error, {
+            let (store, account_id, enabled, count, percent) = (
+                store.clone(),
+                account_id.to_string(),
+                enabled.clone(),
+                count.clone(),
+                percent.clone(),
+            );
+            move || {
+                if let Some(saved) = saved_account(&store, &account_id) {
+                    enabled.set_active(saved.delete_guard.enabled);
+                    count.set_value(saved.delete_guard.count_threshold as f64);
+                    percent.set_value(saved.delete_guard.percent_threshold as f64);
+                }
+            }
+        });
+        return;
     }
     invoke(&callbacks.on_reconfigure);
 }
 
 fn save_network(store: &ConfigStore, impact: &libadwaita::SwitchRow, ssids: &libadwaita::EntryRow) {
+    if restoring() {
+        return;
+    }
     let ssid_value = ssids.text().trim().to_string();
     if let Err(error) = persist_config(store, |config| {
         config.network.reduce_transfer_impact = impact.is_active();
@@ -1558,7 +1804,15 @@ fn save_network(store: &ConfigStore, impact: &libadwaita::SwitchRow, ssids: &lib
             Some(ssid_value.clone())
         };
     }) {
-        eprintln!("Settings: could not save network settings: {error}");
+        save_failed(impact, &error, {
+            let (store, impact, ssids) = (store.clone(), impact.clone(), ssids.clone());
+            move || {
+                if let Ok(saved) = store.load() {
+                    impact.set_active(saved.network.reduce_transfer_impact);
+                    ssids.set_text(saved.network.allowed_ssids.as_deref().unwrap_or(""));
+                }
+            }
+        });
     }
 }
 
@@ -2413,22 +2667,24 @@ impl ExclusionsDialog {
         }
     }
 
-    fn save_patterns(&self, patterns: &[String]) {
+    /// Save, and say in the dialog when it cannot be done.
+    fn save_patterns(&self, patterns: &[String]) -> bool {
         if let Err(error) = persist_account(&self.store, &self.account_id, |account| {
             account.sync.exclude_patterns = patterns.to_vec();
         }) {
             eprintln!("Settings: could not save exclusion patterns: {error}");
-            return;
+            self.error_label.set_text(&error.localized());
+            return false;
         }
+        self.error_label.set_text("");
         invoke(&self.callbacks.on_reconfigure);
+        true
     }
 
     fn refresh(&self) {
         self.listbox.remove_all();
         for pattern in self.patterns() {
-            let row = libadwaita::ActionRow::builder()
-                .title(pattern.as_str())
-                .build();
+            let row = crate::ui::plain_row(&pattern);
             let remove = gtk4::Button::builder()
                 .icon_name("user-trash-symbolic")
                 .valign(gtk4::Align::Center)
@@ -2451,14 +2707,17 @@ impl ExclusionsDialog {
                 let mut patterns = self.patterns();
                 if !patterns.iter().any(|item| item == &pattern) {
                     patterns.push(pattern);
-                    self.save_patterns(&patterns);
+                    // The entry keeps what was typed, to try again.
+                    if !self.save_patterns(&patterns) {
+                        return;
+                    }
                 }
                 self.entry.set_text("");
                 self.error_label.set_text("");
                 self.refresh();
             }
             Err(error) => {
-                self.error_label.set_text(&error.to_string());
+                self.error_label.set_text(&error.localized());
             }
         }
     }
@@ -2556,8 +2815,7 @@ fn finish_sign_in(
         Err(ApiError::AuthRejected) => {
             Err(t("Could not authenticate with the server.").to_string())
         }
-        Err(ApiError::Certificate) => Err(t(CERTIFICATE_MESSAGE).to_string()),
-        Err(other) => Err(other.to_string()),
+        Err(other) => Err(other.message()),
     }
 }
 
@@ -2735,10 +2993,12 @@ fn export_configuration(row: &libadwaita::ActionRow, store: &ConfigStore) {
     let dialog = gtk4::FileDialog::new();
     dialog.set_title(t("Export configuration"));
     dialog.set_initial_name(Some("nextsync-config.json"));
+    let overlay = overlay_of(row);
     let config = match store.load() {
         Ok(config) => config,
         Err(error) => {
             eprintln!("Settings: export could not read the configuration: {error}");
+            show_failure(overlay.as_ref(), &error.localized());
             return;
         }
     };
@@ -2752,18 +3012,26 @@ fn export_configuration(row: &libadwaita::ActionRow, store: &ConfigStore) {
                 // A dismissed dialog is a plain cancel, not a failure.
                 return;
             };
-            let body = match serde_json::to_string_pretty(&config) {
-                Ok(body) => body,
-                Err(error) => {
-                    eprintln!("Settings: export serialization failed: {error}");
-                    return;
-                }
-            };
-            if let Err(error) = std::fs::write(file.path().unwrap_or_default(), body) {
-                eprintln!("Settings: export write failed: {error}");
+            if let Err(message) = write_export(&file.path().unwrap_or_default(), &config) {
+                eprintln!("Settings: {message}");
+                show_failure(overlay.as_ref(), &message);
             }
         },
     );
+}
+
+/// Write the exported file. The error is the message to show.
+fn write_export(path: &Path, config: &Config) -> Result<(), String> {
+    serde_json::to_string_pretty(config)
+        .map_err(std::io::Error::other)
+        .and_then(|body| std::fs::write(path, body))
+        .map_err(|error| {
+            t("Could not export the configuration: {error}").replacen(
+                "{error}",
+                &error.to_string(),
+                1,
+            )
+        })
 }
 
 /// Import a configuration backup (issue #47). Nothing changes until the file
@@ -3980,6 +4248,273 @@ mod tests {
             assert_eq!(row.text(), "ana@example.com");
             assert!(!row.is_editable());
         });
+    }
+
+    /// A store that reads its file and cannot write it: the temporary name of
+    /// a save is longer than the filesystem allows.
+    pub(crate) fn store_that_cannot_save(dir: &Path, account: AccountConfig) -> ConfigStore {
+        let first = ConfigStore::with_path(dir.join("settings.json"));
+        first
+            .save(&Config {
+                accounts: vec![account],
+                ..Config::default()
+            })
+            .unwrap();
+        let path = dir.join(format!("{}.json", "s".repeat(245)));
+        std::fs::copy(dir.join("settings.json"), &path).unwrap();
+        let store = ConfigStore::with_path(path);
+        let config = store.load().unwrap();
+        assert!(store.save(&config).is_err());
+        store
+    }
+
+    /// A value of every control that saves, as text.
+    fn saving_controls(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
+        crate::ui::test_helpers::descendants(root)
+            .into_iter()
+            .filter(|widget| {
+                widget.is::<libadwaita::SwitchRow>()
+                    || widget.is::<libadwaita::SpinRow>()
+                    || widget.is::<libadwaita::EntryRow>()
+                    || widget
+                        .downcast_ref::<libadwaita::ComboRow>()
+                        .and_then(|combo| combo.model())
+                        .is_some_and(|model| model.n_items() > 1)
+            })
+            .collect()
+    }
+
+    fn control_value(control: &gtk4::Widget) -> String {
+        if let Some(row) = control.downcast_ref::<libadwaita::SwitchRow>() {
+            row.is_active().to_string()
+        } else if let Some(row) = control.downcast_ref::<libadwaita::SpinRow>() {
+            row.value().to_string()
+        } else if let Some(row) = control.downcast_ref::<libadwaita::ComboRow>() {
+            row.selected().to_string()
+        } else {
+            control
+                .downcast_ref::<libadwaita::EntryRow>()
+                .map(|row| row.text().to_string())
+                .unwrap()
+        }
+    }
+
+    fn change_control(control: &gtk4::Widget) {
+        if let Some(row) = control.downcast_ref::<libadwaita::SwitchRow>() {
+            row.set_active(!row.is_active());
+        } else if let Some(row) = control.downcast_ref::<libadwaita::SpinRow>() {
+            let adjustment = row.adjustment();
+            let step = if row.value() < adjustment.upper() {
+                1.0
+            } else {
+                -1.0
+            };
+            row.set_value(row.value() + step);
+        } else if let Some(row) = control.downcast_ref::<libadwaita::ComboRow>() {
+            row.set_selected(1 - row.selected());
+        } else if let Some(row) = control.downcast_ref::<libadwaita::EntryRow>() {
+            row.set_text("http://proxy.example.com:8080");
+            row.emit_by_name::<()>("apply", &[]);
+        }
+    }
+
+    /// Run what the change left for the main loop, without hanging on a loop
+    /// that never empties it.
+    fn run_pending() {
+        let context = glib::MainContext::default();
+        for _ in 0..1000 {
+            if !context.iteration(false) {
+                break;
+            }
+        }
+    }
+
+    /// Turn the autostart switch with an autostart directory that takes no
+    /// writes: (switch, saved setting, entry there, failures, changes seen).
+    fn turn_autostart_without_permission(start: bool) -> (bool, bool, bool, u32, u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let _guard = crate::util::test_env::lock();
+        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", dir.path().join("config"));
+        let directory = paths::autostart_dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        let entry = directory.join(format!("{}.desktop", autostart::APP_ID));
+        if start {
+            std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
+        }
+        let mode = |mode| {
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o500);
+        let store = ConfigStore::with_path(dir.path().join("settings.json"));
+        let general = GeneralConfig {
+            autostart: start,
+            ..GeneralConfig::default()
+        };
+        let config = Config {
+            general: general.clone(),
+            ..Config::default()
+        };
+        store.save(&config).unwrap();
+        let page = build_general_page(&store, &general, &SettingsCallbacks::default());
+        let switch = find_switch(page.upcast_ref(), "Start NextSync when I sign in").unwrap();
+        // Should the switch start bouncing, let the writes through after a few
+        // rounds, so that the test fails instead of never ending.
+        let changes = Rc::new(Cell::new(0));
+        switch.connect_active_notify({
+            let (changes, directory) = (changes.clone(), directory.clone());
+            let started = std::time::Instant::now();
+            move |_| {
+                changes.set(changes.get() + 1);
+                if changes.get() > 10 || started.elapsed().as_secs() > 5 {
+                    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+                        .unwrap();
+                }
+            }
+        });
+        REPORTED.set(0);
+        switch.set_active(!start);
+        run_pending();
+        let result = (
+            switch.is_active(),
+            store.load().unwrap().general.autostart,
+            entry.exists(),
+            REPORTED.get(),
+            changes.get(),
+        );
+        mode(0o700);
+        match previous {
+            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        result
+    }
+
+    /// The switch goes back once, says so once and stays there.
+    #[test]
+    fn an_autostart_entry_that_cannot_change_does_not_bounce_the_switch() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            for start in [true, false] {
+                // Moved by the user, then moved back.
+                assert_eq!(
+                    turn_autostart_without_permission(start),
+                    (start, start, start, 1, 2),
+                    "from {start}"
+                );
+            }
+            reset_locale();
+        });
+    }
+
+    /// Issue #406: a control never stays on a value that was not saved.
+    #[test]
+    fn a_change_that_cannot_be_saved_is_said_and_undone() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            let dir = tempdir().unwrap();
+            let store = store_that_cannot_save(dir.path(), sample_account());
+            let account = store.load().unwrap().accounts[0].clone();
+            let mut checked = 0;
+            for index in 0.. {
+                let overlay = libadwaita::ToastOverlay::new();
+                let window = libadwaita::Window::new();
+                let host = SettingsHost::new(&window, &overlay);
+                let view = SettingsView::new(
+                    store.clone(),
+                    account.clone(),
+                    account.id.clone(),
+                    SettingsCallbacks::default(),
+                    &host,
+                );
+                overlay.set_child(Some(view.widget()));
+                let controls = saving_controls(view.widget().upcast_ref());
+                let Some(control) = controls.get(index) else {
+                    break;
+                };
+                let title = control
+                    .downcast_ref::<libadwaita::PreferencesRow>()
+                    .map(|row| row.title().to_string())
+                    .unwrap();
+                let saved = control_value(control);
+                REPORTED.set(0);
+                change_control(control);
+                run_pending();
+                assert_eq!(control_value(control), saved, "{title}");
+                assert_eq!(REPORTED.get(), 1, "{title}");
+                let shown = crate::ui::test_helpers::label_texts(overlay.upcast_ref());
+                assert!(
+                    shown.iter().any(|text| text.starts_with("Could not save ")),
+                    "{title}: {shown:?}"
+                );
+                checked += 1;
+                window.destroy();
+            }
+            assert_eq!(checked, 27);
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn exclusion_patterns_that_cannot_be_saved_say_so() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::Spanish);
+            let dir = tempdir().unwrap();
+            let store = store_that_cannot_save(dir.path(), sample_account());
+            let account_id = store.load().unwrap().accounts[0].id.clone();
+            let mut dialog = ExclusionsDialog::new(store, account_id, SettingsCallbacks::default());
+            dialog.entry.set_text("*.bak");
+            dialog.add();
+            assert!(
+                dialog.error_label.text().starts_with("No se pudo guardar "),
+                "{}",
+                dialog.error_label.text()
+            );
+            assert_eq!(dialog.entry.text(), "*.bak");
+            dialog.entry.set_text("");
+            dialog.add();
+            assert_eq!(dialog.error_label.text(), "El patrón no puede estar vacío.");
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn exclusion_patterns_are_shown_literally() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            let dir = tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            // A pattern takes no `/` (so no closing tag) and 255 bytes.
+            let mut names = crate::ui::test_helpers::hostile_names();
+            names[1] = "<b>x<b>".to_string();
+            names.retain(|name| name.len() <= 255);
+            let mut account = sample_account();
+            account.sync.exclude_patterns = names.clone();
+            let config = Config {
+                accounts: vec![account],
+                ..Config::default()
+            };
+            store.save(&config).unwrap();
+            let account_id = store.load().unwrap().accounts[0].id.clone();
+            let dialog = ExclusionsDialog::new(store, account_id, SettingsCallbacks::default());
+            crate::ui::test_helpers::assert_shown(dialog.listbox.upcast_ref(), &names);
+        });
+    }
+
+    #[test]
+    fn a_failed_export_has_a_message() {
+        set_locale(Locale::Spanish);
+        let dir = tempdir().unwrap();
+        let message = write_export(dir.path(), &Config::default()).unwrap_err();
+        assert!(
+            message.starts_with("No se pudo exportar la configuración: "),
+            "{message}"
+        );
+        reset_locale();
     }
 }
 

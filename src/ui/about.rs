@@ -273,12 +273,9 @@ pub fn build_update_result_dialog(
                 .subtitle(installed_version)
                 .build(),
         );
-        version_group.add(
-            &libadwaita::ActionRow::builder()
-                .title(t("Available version"))
-                .subtitle(&manifest.version_text)
-                .build(),
-        );
+        let available = crate::ui::plain_row(t("Available version"));
+        available.set_subtitle(&manifest.version_text);
+        version_group.add(&available);
         version_group.add(
             &libadwaita::ActionRow::builder()
                 .title(t("Released at"))
@@ -290,11 +287,7 @@ pub fn build_update_result_dialog(
         let changes_group = libadwaita::PreferencesGroup::builder()
             .title(t("What's New"))
             .build();
-        changes_group.add(
-            &libadwaita::ActionRow::builder()
-                .title(&manifest.summary)
-                .build(),
-        );
+        changes_group.add(&crate::ui::plain_row(&manifest.summary));
 
         let changelog_group = libadwaita::PreferencesGroup::builder().build();
         let count_text = t("{count} changes in this release")
@@ -304,7 +297,7 @@ pub fn build_update_result_dialog(
             .subtitle(&count_text)
             .build();
         for (index, item) in manifest.changelog.iter().enumerate() {
-            let row = libadwaita::ActionRow::builder().title(item).build();
+            let row = crate::ui::plain_row(item);
             let badge = gtk4::Label::builder()
                 .label(format!("{}", index + 1))
                 .css_classes(["dim-label"])
@@ -569,6 +562,32 @@ mod tests {
             ] {
                 let dialog = build_update_result_dialog(&outcome, "0.1.0");
                 assert_eq!(dialog.title().as_str(), result_title(&outcome));
+            }
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn release_texts_are_shown_literally() {
+        use crate::ui::test_helpers::{assert_shown, hostile_names};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            set_locale(Locale::English);
+            for name in hostile_names() {
+                let mut manifest = manifest("9.9.9");
+                manifest.summary = name.clone();
+                manifest.changelog = vec![format!("- {name}")];
+                manifest.version_text = format!("v {name}");
+                let dialog =
+                    build_update_result_dialog(&UpdateOutcome::Available(manifest), "0.1.0");
+                let window = libadwaita::Window::new();
+                window.present();
+                dialog.present(Some(&window));
+                assert_shown(
+                    window.upcast_ref(),
+                    &[format!("v {name}"), format!("- {name}"), name],
+                );
+                window.destroy();
             }
             reset_locale();
         });

@@ -1833,12 +1833,6 @@ msgstr "Synkroniseringen misslyckades: inloggningsuppgifterna avvisades"
 msgid "Synchronization failed — view the log"
 msgstr "Synkroniseringen misslyckades - visa loggen"
 
-#~ msgid "The local synchronization folder is missing or unavailable."
-#~ msgstr "La carpeta de sincronización local no existe o no está disponible."
-
-#~ msgid "A previously populated synchronization folder is now empty."
-#~ msgstr "Una carpeta de sincronización antes con contenido está ahora vacía."
-
 #~ msgid "Checking the local folder…"
 #~ msgstr "Comprobando la carpeta local…"
 
@@ -2579,29 +2573,29 @@ msgstr "Fjärrmapp: {folder}"
 msgid "Waiting to synchronize"
 msgstr "Väntar på synkronisering"
 
-msgid "checking the server · {count} folder"
-msgstr "kontrollerar servern · {count} mapp"
+msgid "Checking the server · {count} folder"
+msgstr "Kontrollerar servern · {count} mapp"
 
-msgid "checking the server · {count} folders"
-msgstr "kontrollerar servern · {count} mappar"
+msgid "Checking the server · {count} folders"
+msgstr "Kontrollerar servern · {count} mappar"
 
-msgid "checking {file}"
-msgstr "kontrollerar {file}"
+msgid "Checking {file}"
+msgstr "Kontrollerar {file}"
 
-msgid "conflict on {file}"
-msgstr "konflikt i {file}"
+msgid "Conflict on {file}"
+msgstr "Konflikt i {file}"
 
-msgid "deleting {file}"
-msgstr "raderar {file}"
+msgid "Deleting {file}"
+msgstr "Raderar {file}"
 
-msgid "downloading {file}"
-msgstr "laddar ner {file}"
+msgid "Downloading {file}"
+msgstr "Laddar ner {file}"
 
-msgid "processing {file}"
-msgstr "bearbetar {file}"
+msgid "Processing {file}"
+msgstr "Bearbetar {file}"
 
-msgid "uploading {file}"
-msgstr "laddar upp {file}"
+msgid "Uploading {file}"
+msgstr "Laddar upp {file}"
 
 msgid "{action} · {count}"
 msgstr "{action} · {count}"
@@ -2903,6 +2897,150 @@ msgstr "Servern rapporterade ett internt fel (HTTP {status})"
 #: src/core/scheduler.rs
 msgid "The server is not available right now (HTTP {status})"
 msgstr "Servern är inte tillgänglig just nu (HTTP {status})"
+
+#: src/core/server_notifications.rs
+msgid "New notifications from the server: {count}"
+msgstr "Nya aviseringar från servern: {count}"
+
+#: src/storage/config.rs
+msgid "Account not found."
+msgstr "Kontot hittades inte."
+
+#: src/storage/config.rs
+msgid "Enter a complete HTTP or HTTPS Nextcloud URL."
+msgstr "Ange en fullständig HTTP- eller HTTPS-adress till Nextcloud."
+
+#: src/storage/config.rs
+msgid "Credentials must not be included in the server URL."
+msgstr "Serveradressen får inte innehålla inloggningsuppgifter."
+
+#: src/storage/config.rs
+msgid "The remote folder may not contain backslashes or null bytes."
+msgstr "Fjärrmappen får inte innehålla omvända snedstreck eller nollbytes."
+
+#: src/storage/config.rs
+msgid "The remote folder must be a path, not a full URL."
+msgstr "Fjärrmappen måste vara en sökväg, inte en fullständig adress."
+
+#: src/storage/config.rs
+msgid "The remote folder may not include query parameters or fragments."
+msgstr "Fjärrmappen får inte innehålla frågeparametrar eller fragment."
+
+#: src/storage/config.rs
+msgid "The remote folder may not contain parent directory references."
+msgstr "Fjärrmappen får inte innehålla referenser till överordnad katalog."
+
+#: src/storage/config.rs
+msgid "Pattern cannot be empty."
+msgstr "Mönstret får inte vara tomt."
+
+#: src/storage/config.rs
+msgid "Folder and path patterns are not supported."
+msgstr "Mönster för mappar och sökvägar stöds inte."
+
+#: src/storage/config.rs
+msgid "This pattern is too broad and could hide user files."
+msgstr "Mönstret är för brett och kan dölja användarens filer."
+
+#: src/storage/config.rs
+msgid "Pattern is invalid or too long."
+msgstr "Mönstret är ogiltigt eller för långt."
+
+#: src/storage/config.rs
+msgid "Configuration root must be an object."
+msgstr "Konfigurationens rot måste vara ett objekt."
+
+#: src/storage/config.rs
+msgid "Configuration schema_version is not a valid integer."
+msgstr "schema_version i konfigurationen är inte ett giltigt heltal."
+
+#: src/storage/config.rs
+msgid "Configuration path has no parent directory."
+msgstr "Konfigurationssökvägen har ingen överordnad katalog."
+
+#: src/storage/config.rs
+msgid "Account configuration is invalid."
+msgstr "Kontokonfigurationen är ogiltig."
+
+#: src/storage/config.rs
+msgid "Account username is missing."
+msgstr "Kontots användarnamn saknas."
+
+#: src/storage/config.rs
+msgid "Folder configuration is invalid."
+msgstr "Mappkonfigurationen är ogiltig."
+
+#: src/storage/config.rs
+msgid "The local synchronization folder must be absolute."
+msgstr "Den lokala synkroniseringsmappen måste vara en absolut sökväg."
+
+#: src/storage/config.rs
+msgid "The custom proxy must be an HTTP(S) URL without embedded credentials."
+msgstr "Den egna proxyn måste vara en HTTP(S)-adress utan inloggningsuppgifter."
+
+#: src/storage/config.rs
+msgid "Could not load {path}: {error}"
+msgstr "Kunde inte läsa in {path}: {error}"
+
+#: src/storage/config.rs
+msgid "Could not save {path}: {error}"
+msgstr "Kunde inte spara {path}: {error}"
+
+#: src/storage/config.rs
+msgid "Could not create directory for {path}: {error}"
+msgstr "Kunde inte skapa katalogen för {path}: {error}"
+
+#: src/nextcloud/api.rs
+msgid "The server rejected these credentials."
+msgstr "Servern avvisade dessa inloggningsuppgifter."
+
+#: src/nextcloud/api.rs
+msgid "Invalid server response."
+msgstr "Ogiltigt svar från servern."
+
+#: src/nextcloud/api.rs
+msgid "The server listing is larger than {size} MiB."
+msgstr "Serverns listning är större än {size} MiB."
+
+#: src/core/delete_guard.rs
+msgid "An unusual number of local files disappeared and could be deleted from Nextcloud."
+msgstr "Ovanligt många lokala filer har försvunnit och kan komma att tas bort från Nextcloud."
+
+#: src/ui/settings.rs
+msgid "Could not update the autostart entry: {error}"
+msgstr "Kunde inte uppdatera posten för automatisk start: {error}"
+
+#: src/ui/settings.rs
+msgid "Could not export the configuration: {error}"
+msgstr "Kunde inte exportera konfigurationen: {error}"
+
+#: src/ui/settings.rs
+msgid "Could not remove the account"
+msgstr "Kunde inte ta bort kontot"
+
+#: src/core/delete_guard.rs
+msgid "The local synchronization folder is missing or unavailable."
+msgstr "Den lokala synkroniseringsmappen saknas eller är inte tillgänglig."
+
+#: src/core/delete_guard.rs
+msgid "A previously populated synchronization folder is now empty."
+msgstr "En synkroniseringsmapp som tidigare hade filer är nu tom."
+
+#: src/ui/server_trash.rs
+msgid "The restore could not be confirmed."
+msgstr "Återställningen kunde inte bekräftas."
+
+#: src/ui/server_trash.rs
+msgid "The server trash could not be checked: {error}"
+msgstr "Serverns papperskorg kunde inte kontrolleras: {error}"
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} item."
+msgstr "Servern återställde inte {count} objekt."
+
+#: src/ui/server_trash.rs
+msgid "The server did not restore {count} items."
+msgstr "Servern återställde inte {count} objekt."
 
 #: src/nextcloud/api.rs
 msgid "The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so."

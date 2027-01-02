@@ -6,9 +6,11 @@
 //! everything back where it came from. OpenCloud has no documented
 //! trashbin endpoint, so the entry point stays hidden for those accounts.
 
+use std::collections::HashSet;
+
 use libadwaita::prelude::*;
 
-use crate::nextcloud::api::{ApiError, NextcloudApi, TrashItem, CERTIFICATE_MESSAGE};
+use crate::nextcloud::api::{ApiError, NextcloudApi, TrashItem};
 use crate::nextcloud::credentials::CredentialsStore;
 use crate::storage::config::AccountConfig;
 use crate::util::i18n::{plural, t};
@@ -22,11 +24,18 @@ pub const TRASH_LIST_CAP: usize = 50;
 /// each further try may wait out the whole request timeout.
 const TRANSPORT_FAILURES_TO_STOP: usize = 3;
 
-/// What a Restore All did: why the failed items failed, and how many were
-/// left untried after giving up.
+/// What a Restore All did: why the failed items failed, how many were left
+/// untried after giving up, and what the trash says about the rest.
+#[derive(Default)]
 struct RestoreRun {
     failures: Vec<ApiError>,
     not_tried: usize,
+    /// Trash names whose `MOVE` the server answered with success.
+    accepted: Vec<String>,
+    /// How many of those are still in the trash.
+    not_restored: usize,
+    /// Why the trash could not be listed afterwards.
+    unverified: Option<ApiError>,
 }
 
 /// Title of one trash row: the original location when known, else the name.
@@ -94,7 +103,7 @@ pub fn present_server_trash(account: &AccountConfig, parent: &gtk4::Widget) {
                 &account_for_probe.login_name,
                 &password,
             )
-            .map_err(|error| list_failure_cause(&error))
+            .map_err(|error| error.message())
     });
     let parent = parent.clone();
     let account_for_list = account.clone();
@@ -135,12 +144,10 @@ fn present_trash_list(
         list.append(&row);
     }
     for item in &shown {
-        let row = libadwaita::ActionRow::builder()
-            .title(trash_row_title(item))
-            .subtitle(trash_row_subtitle(item))
-            .title_lines(1)
-            .subtitle_lines(1)
-            .build();
+        let row = crate::ui::plain_row(&trash_row_title(item));
+        row.set_subtitle(&trash_row_subtitle(item));
+        row.set_title_lines(1);
+        row.set_subtitle_lines(1);
         let icon = gtk4::Image::builder()
             .icon_name(if item.is_collection {
                 "folder-symbolic"
@@ -241,10 +248,11 @@ fn restore_items(
     password: &str,
     items: &[TrashItem],
 ) -> RestoreRun {
-    let mut failures = Vec::new();
+    let mut run = RestoreRun::default();
     let mut unreachable = 0;
     for (index, item) in items.iter().enumerate() {
         let Err(error) = api.restore_trash_item(server, login, password, item) else {
+            run.accepted.push(item.trash_name.clone());
             unreachable = 0;
             continue;
         };
@@ -254,25 +262,39 @@ fn restore_items(
             0
         };
         let stop = error == ApiError::AuthRejected || unreachable == TRANSPORT_FAILURES_TO_STOP;
-        failures.push(error);
+        run.failures.push(error);
         if stop {
-            return RestoreRun {
-                failures,
-                not_tried: items.len() - index - 1,
-            };
+            run.not_tried = items.len() - index - 1;
+            break;
         }
     }
-    RestoreRun {
-        failures,
-        not_tried: 0,
-    }
+    run
 }
 
-/// Why the trash could not be listed.
-fn list_failure_cause(error: &ApiError) -> String {
-    match error {
-        ApiError::Certificate => t(CERTIFICATE_MESSAGE).to_string(),
-        _ => error.to_string(),
+/// Nextcloud answers 201 to a restore even when it did nothing (a server app
+/// vetoed it, or the move failed), so only the listing tells: an accepted item
+/// that is still in the trash was not restored. Listing once, after every
+/// `MOVE`, also covers an item that a later one brought back with it.
+fn verify_restore(
+    api: &NextcloudApi,
+    server: &str,
+    login: &str,
+    password: &str,
+    run: &mut RestoreRun,
+) {
+    if run.accepted.is_empty() {
+        return;
+    }
+    match api.list_trash(server, login, password) {
+        Ok(left) => {
+            let left: HashSet<&str> = left.iter().map(|item| item.trash_name.as_str()).collect();
+            run.not_restored = run
+                .accepted
+                .iter()
+                .filter(|name| left.contains(name.as_str()))
+                .count();
+        }
+        Err(error) => run.unverified = Some(error),
     }
 }
 
@@ -292,8 +314,7 @@ fn restore_failure_cause(error: &ApiError) -> String {
             t("The server returned HTTP {status}.").replacen("{status}", &status.to_string(), 1)
         }
         ApiError::Transport => t("Network error.").to_string(),
-        ApiError::Certificate => t(CERTIFICATE_MESSAGE).to_string(),
-        _ => error.to_string(),
+        _ => error.message(),
     }
 }
 
@@ -303,14 +324,21 @@ fn restore_report(total: usize, run: &RestoreRun) -> (String, String) {
     let RestoreRun {
         failures,
         not_tried,
+        not_restored,
+        unverified,
+        ..
     } = run;
-    let title = t("{count} of {total} items were restored from the server trash.")
-        .replacen(
-            "{count}",
-            &(total - failures.len() - not_tried).to_string(),
-            1,
-        )
-        .replacen("{total}", &total.to_string(), 1);
+    // With no listing to check against, no count of restored items is known.
+    let title = match unverified {
+        Some(_) => t("The restore could not be confirmed.").to_string(),
+        None => t("{count} of {total} items were restored from the server trash.")
+            .replacen(
+                "{count}",
+                &(total - failures.len() - not_tried - not_restored).to_string(),
+                1,
+            )
+            .replacen("{total}", &total.to_string(), 1),
+    };
     let mut lines: Vec<String> = Vec::new();
     for cause in failures.iter().map(restore_failure_cause) {
         if !lines.contains(&cause) {
@@ -327,10 +355,30 @@ fn restore_report(total: usize, run: &RestoreRun) -> (String, String) {
             .replacen("{count}", &not_tried.to_string(), 1),
         );
     }
+    if *not_restored > 0 {
+        lines.push(
+            plural(
+                *not_restored as u64,
+                t("The server did not restore {count} item."),
+                t("The server did not restore {count} items."),
+            )
+            .replacen("{count}", &not_restored.to_string(), 1),
+        );
+    }
+    if let Some(error) = unverified {
+        lines.push(
+            t("The server trash could not be checked: {error}").replacen(
+                "{error}",
+                &error.message(),
+                1,
+            ),
+        );
+    }
     // An item answering 404 is no longer in the trash.
-    if failures
-        .iter()
-        .any(|error| *error != ApiError::Http { status: 404 })
+    if *not_restored > 0
+        || failures
+            .iter()
+            .any(|error| *error != ApiError::Http { status: 404 })
     {
         lines.push(t("Items that could not be restored stay in the server trash.").to_string());
     }
@@ -338,13 +386,15 @@ fn restore_report(total: usize, run: &RestoreRun) -> (String, String) {
 }
 
 /// The closing dialog for a finished restore (`None`: there was no saved
-/// password). After a failure, dismissing it runs `refresh`.
+/// password). Unless every item is known to be back, dismissing it runs
+/// `refresh`.
 fn present_restore_outcome(
     outcome: Option<(usize, RestoreRun)>,
     parent: &gtk4::Widget,
     refresh: impl Fn() + 'static,
 ) -> libadwaita::AlertDialog {
-    let failed = matches!(&outcome, Some((_, run)) if !run.failures.is_empty());
+    let failed = matches!(&outcome, Some((_, run))
+        if !run.failures.is_empty() || run.not_restored > 0 || run.unverified.is_some());
     let (title, detail) = match outcome {
         Some((total, run)) => restore_report(total, &run),
         None => (
@@ -364,8 +414,21 @@ fn present_restore_outcome(
     dialog
 }
 
-/// Restore every item sequentially off the UI thread, then report. After a
-/// failure the trash is listed again, so the user sees what is left.
+/// `restore_items`, then the check of what really left the trash.
+fn restore_and_verify(
+    api: &NextcloudApi,
+    server: &str,
+    login: &str,
+    password: &str,
+    items: &[TrashItem],
+) -> RestoreRun {
+    let mut run = restore_items(api, server, login, password, items);
+    verify_restore(api, server, login, password, &mut run);
+    run
+}
+
+/// Restore every item sequentially off the UI thread, check, then report. If
+/// something is left the trash is shown again, so the user sees what.
 fn restore_all(items: Vec<TrashItem>, account: &AccountConfig, parent: &gtk4::Widget) {
     // The account travels as plain data; the password is resolved inside
     // the blocking closure and never leaves it.
@@ -381,7 +444,7 @@ fn restore_all(items: Vec<TrashItem>, account: &AccountConfig, parent: &gtk4::Wi
         )
         .ok()
         .flatten()?;
-        let run = restore_items(
+        let run = restore_and_verify(
             &NextcloudApi::new(),
             &account.server_url,
             &account.login_name,
@@ -488,6 +551,7 @@ mod tests {
         RestoreRun {
             failures: failures.to_vec(),
             not_tried,
+            ..RestoreRun::default()
         }
     }
 
@@ -589,7 +653,7 @@ mod tests {
     fn a_rejected_certificate_is_said_in_the_users_language() {
         crate::util::i18n::set_locale(crate::util::i18n::Locale::Spanish);
         for said in [
-            list_failure_cause(&ApiError::Certificate),
+            ApiError::Certificate.message(),
             restore_failure_cause(&ApiError::Certificate),
         ] {
             assert!(said.starts_with("El certificado del servidor"), "{said}");
@@ -733,6 +797,185 @@ mod tests {
             ];
             present_trash_list(&items, window.upcast_ref::<gtk4::Widget>(), |_| {});
             crate::util::i18n::reset_locale();
+        });
+    }
+
+    #[test]
+    fn trashed_names_are_shown_literally() {
+        use crate::ui::test_helpers::{assert_shown, hostile_names};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+            let window = libadwaita::Window::new();
+            let items: Vec<TrashItem> = hostile_names()
+                .iter()
+                .map(|name| TrashItem {
+                    filename: name.clone(),
+                    trash_name: format!("{name}.d1"),
+                    original_location: Some(format!("Docs/{name}")),
+                    deletion_time: None,
+                    is_collection: false,
+                })
+                .collect();
+            let dialog = present_trash_list(&items, window.upcast_ref(), |_| {});
+            let expected: Vec<String> = items
+                .iter()
+                .flat_map(|item| [trash_row_title(item), trash_row_subtitle(item)])
+                .collect();
+            assert_shown(dialog.upcast_ref(), &expected);
+            window.destroy();
+            crate::util::i18n::reset_locale();
+        });
+    }
+
+    /// Answers 201 to every `MOVE`, but only the items not named `stays*`
+    /// leave the trash; `video` leaves with `photo`, as a Live Photo does.
+    struct Vetoing {
+        trash: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        /// Answered to the listing instead of what is left.
+        listing: Option<(u16, &'static str)>,
+    }
+
+    impl crate::nextcloud::api::HttpClient for Vetoing {
+        fn request(
+            &self,
+            method: &str,
+            url: &str,
+            _headers: &[(&str, &str)],
+            _body: Option<&[u8]>,
+        ) -> Result<crate::nextcloud::api::HttpResponse, ApiError> {
+            let mut trash = self.trash.borrow_mut();
+            let (status, body) = match method {
+                "MOVE" => {
+                    let name = url.rsplit('/').next().unwrap();
+                    if name == "photo.d1" {
+                        trash.retain(|other| other != "video.d1" && other != name);
+                    } else if !name.starts_with("stays") && name != "video.d1" {
+                        trash.retain(|other| other != name);
+                    }
+                    (201, String::new())
+                }
+                "PROPFIND" if self.listing.is_some() => {
+                    let (status, body) = self.listing.unwrap();
+                    (status, body.to_string())
+                }
+                "PROPFIND" => {
+                    let entries: String = std::iter::once(String::new())
+                        .chain(trash.iter().cloned())
+                        .map(|name| {
+                            format!(
+                                "<d:response><d:href>/remote.php/dav/trashbin/alice/trash/{name}\
+                                 </d:href></d:response>"
+                            )
+                        })
+                        .collect();
+                    (
+                        207,
+                        format!("<d:multistatus xmlns:d=\"DAV:\">{entries}</d:multistatus>"),
+                    )
+                }
+                _ => (200, r#"{"ocs":{"data":{"id":"alice"}}}"#.to_string()),
+            };
+            Ok(crate::nextcloud::api::HttpResponse {
+                status,
+                body: body.into_bytes(),
+            })
+        }
+    }
+
+    /// Restore `names` from a server that answers 201 to all of them.
+    fn restore_vetoed(names: &[&str], listing_fails: bool) -> RestoreRun {
+        restore_checked(names, listing_fails.then_some((503, "")))
+    }
+
+    fn restore_checked(names: &[&str], listing: Option<(u16, &'static str)>) -> RestoreRun {
+        let items: Vec<TrashItem> = names.iter().map(|name| item(name, None, None)).collect();
+        let api = NextcloudApi::with_http(Box::new(Vetoing {
+            trash: std::rc::Rc::new(std::cell::RefCell::new(
+                names.iter().map(|name| name.to_string()).collect(),
+            )),
+            listing,
+        }));
+        restore_and_verify(&api, "https://veto.example.com", "alice", "pw", &items)
+    }
+
+    /// Issue #498: a 201 is not proof of a restore.
+    #[test]
+    fn only_items_gone_from_the_trash_count_as_restored() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        let stays = "Items that could not be restored stay in the server trash.";
+        // The video is vetoed alone and then comes back with its photo.
+        let done = restore_vetoed(&["a.d1", "stays.d1", "video.d1", "photo.d1"], false);
+        assert_eq!(done.failures, Vec::new());
+        assert_eq!(done.not_restored, 1);
+        assert_eq!(
+            restore_report(4, &done),
+            (
+                "3 of 4 items were restored from the server trash.".to_string(),
+                format!("The server did not restore 1 item.\n{stays}")
+            )
+        );
+        let done = restore_vetoed(&["stays.d1", "stays2.d1"], false);
+        assert_eq!(
+            restore_report(2, &done),
+            (
+                "0 of 2 items were restored from the server trash.".to_string(),
+                format!("The server did not restore 2 items.\n{stays}")
+            )
+        );
+        let done = restore_vetoed(&["a.d1"], true);
+        assert_eq!(
+            restore_report(1, &done),
+            (
+                "The restore could not be confirmed.".to_string(),
+                "The server trash could not be checked: The server returned HTTP 503.".to_string()
+            )
+        );
+        crate::util::i18n::reset_locale();
+    }
+
+    /// A check that gets a page that is not the trash listing proves nothing.
+    #[test]
+    fn a_listing_that_is_not_the_trash_confirms_no_restore() {
+        crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+        for body in [
+            "<html><body>Maintenance</body></html>",
+            "<d:multistatus xmlns:d=\"DAV:\"/>",
+            // Lists the trash itself, but is not a multistatus.
+            "<d:error xmlns:d=\"DAV:\"><d:response>\
+             <d:href>/remote.php/dav/trashbin/alice/trash/</d:href></d:response></d:error>",
+            "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/dav/trash/a.d1</d:href>\
+             </d:response></d:multistatus>",
+        ] {
+            for status in [200, 207] {
+                let done = restore_checked(&["stays.d1", "a.d1"], Some((status, body)));
+                assert_eq!(
+                    restore_report(2, &done).0,
+                    "The restore could not be confirmed.",
+                    "{status} {body}"
+                );
+            }
+        }
+        crate::util::i18n::reset_locale();
+    }
+
+    #[test]
+    fn an_unconfirmed_restore_shows_the_trash_again() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let window = gtk4::Window::new();
+            let parent = window.upcast_ref::<gtk4::Widget>();
+            for done in [
+                restore_vetoed(&["stays.d1"], false),
+                restore_vetoed(&["a.d1"], true),
+            ] {
+                let count = std::rc::Rc::new(std::cell::Cell::new(0));
+                let seen = count.clone();
+                let dialog = present_restore_outcome(Some((1, done)), parent, move || {
+                    seen.set(seen.get() + 1)
+                });
+                dialog.emit_by_name::<()>("response", &[&"close"]);
+                assert_eq!(count.get(), 1);
+            }
         });
     }
 }

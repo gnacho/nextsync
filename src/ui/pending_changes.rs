@@ -69,10 +69,8 @@ fn present_changes(changes: &PendingChanges, had_journal: bool, parent: &gtk4::W
         let (rows, _remaining) = bounded_rows(changes, PENDING_LIST_CAP);
         let shown = rows.len();
         for (kind, path) in rows {
-            let row = libadwaita::ActionRow::builder()
-                .title(pending_row_title(kind, path))
-                .title_lines(1)
-                .build();
+            let row = crate::ui::plain_row(&pending_row_title(kind, path));
+            row.set_title_lines(1);
             let icon = gtk4::Image::builder()
                 .icon_name(match kind {
                     "new" => "list-add-symbolic",
@@ -142,6 +140,28 @@ mod tests {
                 false,
                 window.upcast_ref::<gtk4::Widget>(),
             );
+            crate::util::i18n::reset_locale();
+        });
+    }
+
+    #[test]
+    fn pending_paths_are_shown_literally() {
+        use crate::ui::test_helpers::{assert_shown, hostile_names};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            libadwaita::init().unwrap();
+            crate::util::i18n::set_locale(crate::util::i18n::Locale::English);
+            let window = libadwaita::Window::new();
+            let changes = PendingChanges {
+                created: hostile_names(),
+                ..PendingChanges::default()
+            };
+            present_changes(&changes, true, window.upcast_ref::<gtk4::Widget>());
+            let expected: Vec<String> = hostile_names()
+                .iter()
+                .map(|name| pending_row_title("new", name))
+                .collect();
+            assert_shown(window.upcast_ref(), &expected);
+            window.destroy();
             crate::util::i18n::reset_locale();
         });
     }

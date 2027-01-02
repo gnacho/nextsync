@@ -144,7 +144,7 @@ fn trash_removed_folder(
     match store.folder_overlapping(local_root) {
         Ok(None) => trash(local_root).map_err(TrashError::Failed),
         Ok(Some(other)) => Err(TrashError::Shared(other)),
-        Err(error) => Err(TrashError::Failed(error.to_string())),
+        Err(error) => Err(TrashError::Failed(error.localized())),
     }
 }
 
@@ -878,8 +878,7 @@ impl MainWindow {
             .build();
         clamp.set_child(Some(&content_stack));
         scroller.set_child(Some(&clamp));
-        toast_overlay.set_child(Some(&scroller));
-        let content_page = libadwaita::NavigationPage::new(&toast_overlay, window_title());
+        let content_page = libadwaita::NavigationPage::new(&scroller, window_title());
 
         split.set_sidebar(Some(&sidebar_page));
         split.set_content(Some(&content_page));
@@ -901,7 +900,9 @@ impl MainWindow {
             back_button_for_binding.set_visible(false);
         }
 
-        toolbar.set_content(Some(&root_stack));
+        // Over every view, or a toast raised in the settings would stay hidden.
+        toast_overlay.set_child(Some(&root_stack));
+        toolbar.set_content(Some(&toast_overlay));
         window.set_content(Some(&toolbar));
 
         // Close button minimizes to tray when a StatusNotifier tray is
@@ -1621,13 +1622,11 @@ impl MainWindow {
                             count,
                             paths,
                         } => {
-                            let group_row = libadwaita::ExpanderRow::builder()
-                                .title(prefix)
-                                .subtitle(
-                                    plural(*count as u64, t("{count} file"), t("{count} files"))
-                                        .replace("{count}", &count.to_string()),
-                                )
-                                .build();
+                            let group_row = crate::ui::plain_expander_row(prefix);
+                            group_row.set_subtitle(
+                                &plural(*count as u64, t("{count} file"), t("{count} files"))
+                                    .replace("{count}", &count.to_string()),
+                            );
                             group_row.add_prefix(&gtk4::Image::from_icon_name("folder-symbolic"));
                             group_row.set_enable_expansion(false);
                             list.append(&group_row);
@@ -1653,11 +1652,7 @@ impl MainWindow {
                         )
                         .build();
                     for path in &loose_preview {
-                        let child = libadwaita::ActionRow::builder()
-                            .title(path)
-                            .activatable(false)
-                            .selectable(false)
-                            .build();
+                        let child = crate::ui::path_row(path);
                         loose_row.add_row(&child);
                         presence.add_row(path, &child, copies_of(path));
                     }
@@ -1697,21 +1692,17 @@ impl MainWindow {
                             count,
                             paths,
                         } => {
-                            let group_row = libadwaita::ExpanderRow::builder()
-                                .title(prefix)
-                                .subtitle(t("{count} files").replace("{count}", &count.to_string()))
-                                .build();
+                            let group_row = crate::ui::plain_expander_row(prefix);
+                            group_row.set_subtitle(
+                                &t("{count} files").replace("{count}", &count.to_string()),
+                            );
                             group_row.add_prefix(&gtk4::Image::from_icon_name("folder-symbolic"));
                             for path in paths.iter().take(GROUP_CHILD_CAP) {
                                 if shown_children >= TOTAL_CHILD_CAP {
                                     truncated = true;
                                     break;
                                 }
-                                let child = libadwaita::ActionRow::builder()
-                                    .title(path)
-                                    .activatable(false)
-                                    .selectable(false)
-                                    .build();
+                                let child = crate::ui::path_row(path);
                                 group_row.add_row(&child);
                                 presence.add_row(path, &child, copies_of(path));
                                 shown_children += 1;
@@ -1734,11 +1725,7 @@ impl MainWindow {
                             shown_rows += 1;
                         }
                         crate::core::delete_guard::DeletionReviewRow::File(path) => {
-                            let row = libadwaita::ActionRow::builder()
-                                .title(path)
-                                .activatable(false)
-                                .selectable(false)
-                                .build();
+                            let row = crate::ui::path_row(path);
                             list.append(&row);
                             presence.add_row(path, &row, copies_of(path));
                             shown_rows += 1;
@@ -1945,7 +1932,9 @@ impl MainWindow {
             .find(|account| account.id == account_id)
             .cloned()
         else {
-            let _ = self.config_store.remove_account(&account_id);
+            if !self.forget_account(&account_id) {
+                return;
+            }
             let _ = self.account_manager.remove(&account_id);
             // Best-effort: the account's cached avatar must not outlive it
             // (issue #135).
@@ -1953,7 +1942,10 @@ impl MainWindow {
             self.refresh_after_config_change();
             return;
         };
-        let _ = self.config_store.remove_account(&account_id);
+        // Nothing is revoked or forgotten while the account stays configured.
+        if !self.forget_account(&account_id) {
+            return;
+        }
         let _ = self.account_manager.remove(&account_id);
         let _ = crate::util::avatar_cache::delete_avatar(&account_id);
         self.refresh_after_config_change();
@@ -2001,6 +1993,21 @@ impl MainWindow {
                 }
             }
         });
+    }
+
+    /// Take the account out of the settings file, or say why it cannot be done.
+    fn forget_account(&self, account_id: &str) -> bool {
+        let Err(error) = self.config_store.remove_account(account_id) else {
+            return true;
+        };
+        self.logger.append(&format!("account removal: {error}"));
+        self.toast_overlay
+            .add_toast(crate::ui::plain_toast(&format!(
+                "{}: {}",
+                t("Could not remove the account"),
+                error.localized()
+            )));
+        false
     }
 
     /// Refresh the account sidebar from the current configuration.
@@ -4261,6 +4268,239 @@ mod tests {
             drop(release);
             seen("POST /poll ");
             seen("DELETE /ocs/v2.php/core/apppassword");
+            reset_locale();
+        });
+    }
+
+    /// Issue #405: the person approves deletions from these lists.
+    #[test]
+    fn the_deletion_review_lists_names_literally() {
+        use crate::ui::test_helpers::{assert_shown, hostile_names, label_texts, pump_until};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempfile::tempdir().unwrap();
+            let store = ConfigStore::with_path(dir.path().join("settings.json"));
+            let mut account = window_account();
+            account.folders = vec![crate::storage::config::FolderConfig {
+                id: String::new(),
+                local_root: dir.path().join("sync").to_string_lossy().into_owned(),
+                remote_path: "/".to_string(),
+                space_id: None,
+                size_confirmed: false,
+            }];
+            store
+                .save(&Config {
+                    accounts: vec![account],
+                    ..Config::default()
+                })
+                .unwrap();
+            let config = store.load().unwrap();
+            let (account_id, folder_id) = (
+                config.accounts[0].id.clone(),
+                config.accounts[0].folders[0].id.clone(),
+            );
+            let app = libadwaita::Application::builder()
+                .application_id("io.github.gnacho.nextsync")
+                .build();
+            let mut manager = AccountManager::new(Rc::new(RefCell::new(
+                crate::core::debounce::FakeTimeoutSource::default(),
+            )));
+            manager.start(&config);
+            let scheduler = manager
+                .get(&account_id)
+                .unwrap()
+                .folders()
+                .get(&folder_id)
+                .unwrap()
+                .scheduler();
+            let window = MainWindow::new(
+                &app,
+                config,
+                store,
+                manager,
+                crate::core::log::LogBuffer::new(),
+                None,
+                Weak::new(),
+            );
+
+            // A few files are listed one by one, a mass deletion by folder.
+            let names = hostile_names();
+            let grouped: Vec<String> = (0..60).map(|n| format!("r&d <{n}/f.txt")).collect();
+            for many in [false, true] {
+                let mut missing = names.clone();
+                let group = if many { 60 } else { 12 };
+                missing.extend((0..group).map(|n| format!("a&b <i>/{n}&<.txt")));
+                if many {
+                    missing.extend(grouped.clone());
+                }
+                scheduler.set_delete_alert(crate::core::scheduler::DeleteAlert {
+                    reason: "mass_local_deletion".to_string(),
+                    missing_paths: missing,
+                    ..Default::default()
+                });
+                window.present_delete_review(&account_id, &folder_id);
+                let root: gtk4::Widget = window.window.clone().upcast();
+                pump_until(|| label_texts(&root).contains(&"a&b <i>".to_string()));
+                let mut expected = names.clone();
+                // "<b>x</b>" has a slash: it is a file inside a folder.
+                expected.push("a&b <i>".to_string());
+                if !many {
+                    expected.push("a&b <i>/0&<.txt".to_string());
+                }
+                assert_shown(&root, &expected);
+                window.window.visible_dialog().unwrap().force_close();
+            }
+
+            let conflicts = crate::ui::conflict_resolver::ConflictResolverWindow::new(
+                &app,
+                dir.path(),
+                crate::core::exclusions::ExclusionMatcher::defaults(),
+                Rc::new(crate::core::log::LogBuffer::new()),
+                Some(scheduler),
+                None,
+            );
+            assert_shown(conflicts.window().upcast_ref(), &names);
+            conflicts.window().destroy();
+            window.window.destroy();
+            reset_locale();
+        });
+    }
+
+    /// Issue #406: the app password is not revoked for an account that stays.
+    #[test]
+    fn an_account_that_cannot_be_removed_stays_and_says_so() {
+        use crate::ui::test_helpers::label_texts;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
+            ConfigStore::with_path(path.clone())
+                .save(&Config {
+                    accounts: vec![window_account()],
+                    ..Config::default()
+                })
+                .unwrap();
+            // Readable, but the temporary name of a save is too long.
+            let long = dir.path().join(format!("{}.json", "s".repeat(245)));
+            std::fs::copy(&path, &long).unwrap();
+            let store = ConfigStore::with_path(long);
+            let config = store.load().unwrap();
+            let account_id = config.accounts[0].id.clone();
+            let app = libadwaita::Application::builder()
+                .application_id("io.github.gnacho.nextsync")
+                .build();
+            let mut manager = AccountManager::new(Rc::new(RefCell::new(
+                crate::core::debounce::FakeTimeoutSource::default(),
+            )));
+            manager.start(&config);
+            let mut window = MainWindow::new(
+                &app,
+                config,
+                store.clone(),
+                manager,
+                crate::core::log::LogBuffer::new(),
+                None,
+                Weak::new(),
+            );
+            window.present_account(Some(&account_id));
+            window.show_settings_page(settings_page::ACCOUNT);
+            // The settings sit below the overlay, or its toasts are not seen.
+            let view = window.settings_view.as_ref().unwrap().widget().clone();
+            assert!(view.is_ancestor(&window.toast_overlay));
+
+            window.remove_active_account();
+
+            assert!(window.account_manager.get(&account_id).is_some());
+            assert_eq!(store.load().unwrap().accounts.len(), 1);
+            let shown = label_texts(window.toast_overlay.upcast_ref());
+            assert!(
+                shown
+                    .iter()
+                    .any(|text| text.starts_with("Could not remove the account: Could not save ")),
+                "{shown:?}"
+            );
+            window.window.destroy();
+            reset_locale();
+        });
+    }
+
+    /// Issue #406: a folder that stays configured is not trashed.
+    #[test]
+    fn a_folder_that_cannot_be_removed_stays_on_disk_and_says_so() {
+        use crate::ui::test_helpers::label_texts;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = tempfile::tempdir().unwrap();
+            let synced = dir.path().join("sync");
+            std::fs::create_dir(&synced).unwrap();
+            let mut account = window_account();
+            account.folders = vec![crate::storage::config::FolderConfig {
+                id: String::new(),
+                local_root: synced.to_string_lossy().into_owned(),
+                remote_path: "/".to_string(),
+                space_id: None,
+                size_confirmed: false,
+            }];
+            let path = dir.path().join("settings.json");
+            ConfigStore::with_path(path.clone())
+                .save(&Config {
+                    accounts: vec![account],
+                    ..Config::default()
+                })
+                .unwrap();
+            // Readable, but the temporary name of a save is too long.
+            let long = dir.path().join(format!("{}.json", "s".repeat(245)));
+            std::fs::copy(&path, &long).unwrap();
+            let store = ConfigStore::with_path(long);
+            let config = store.load().unwrap();
+            let account_id = config.accounts[0].id.clone();
+            let app = libadwaita::Application::builder()
+                .application_id("io.github.gnacho.nextsync")
+                .build();
+            let mut manager = AccountManager::new(Rc::new(RefCell::new(
+                crate::core::debounce::FakeTimeoutSource::default(),
+            )));
+            manager.start(&config);
+            let window = Rc::new(RefCell::new(MainWindow::new(
+                &app,
+                config,
+                store.clone(),
+                manager,
+                crate::core::log::LogBuffer::new(),
+                None,
+                Weak::new(),
+            )));
+            window.borrow_mut().self_weak = Rc::downgrade(&window);
+            window.borrow_mut().present_account(Some(&account_id));
+
+            let (row, gtk_window, overlay) = {
+                let main = window.borrow();
+                (
+                    main.account_view.as_ref().unwrap()._folder_rows[0]
+                        .row
+                        .clone(),
+                    main.window.clone(),
+                    main.toast_overlay.clone(),
+                )
+            };
+            row.activate_action("folder.remove", None).unwrap();
+            let dialog = gtk_window
+                .visible_dialog()
+                .and_downcast::<libadwaita::AlertDialog>()
+                .unwrap();
+            dialog.emit_by_name::<()>("response", &[&"trash"]);
+
+            assert_eq!(store.load().unwrap().accounts[0].folders.len(), 1);
+            assert!(synced.is_dir());
+            let shown = label_texts(overlay.upcast_ref());
+            assert!(
+                shown
+                    .iter()
+                    .any(|text| text.starts_with("Could not remove the folder: Could not save ")),
+                "{shown:?}"
+            );
+            dialog.force_close();
+            gtk_window.destroy();
             reset_locale();
         });
     }
