@@ -2169,14 +2169,6 @@ msgid "This folder has no synchronization journal yet, so every local file count
 msgstr "Deze map heeft nog geen synchronisatielogboek, dus elk lokaal bestand telt als nieuw. Externe wijzigingen zijn niet inbegrepen."
 
 #: src/ui/settings.rs
-msgid "Reduce transfer impact"
-msgstr "Impact van overdrachten verminderen"
-
-#: src/ui/settings.rs
-msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
-msgstr "Voert de synchronisatie-engine uit met idle I/O-prioriteit en lage CPU-prioriteit, zodat overdrachten de machine niet verzadigen. Het is een prioriteitshint, geen snelheidslimiet."
-
-#: src/ui/settings.rs
 msgid "Only sync on these Wi-Fi networks"
 msgstr "Alleen synchroniseren op deze Wi-Fi-netwerken"
 
@@ -2187,10 +2179,6 @@ msgstr "Netwerknamen gescheiden door komma's. Laat leeg om op elk netwerk te syn
 #: src/ui/settings.rs
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
-
-#: src/ui/settings.rs
-msgid "Transfers"
-msgstr "Overdrachten"
 
 #: src/core/scheduler.rs
 msgid "Waiting for an unmetered network connection"

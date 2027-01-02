@@ -393,11 +393,6 @@ impl Default for LoggingConfig {
 pub struct NetworkConfig {
     pub custom_proxy: Option<String>,
     pub trust_invalid_certificates: bool,
-    /// Whether sync processes run with reduced IO/CPU priority
-    /// (`ionice -c 3` + `nice -n 10`) so transfers do not saturate the
-    /// machine (issue #39). It is a priority hint, not a bandwidth cap.
-    #[serde(default)]
-    pub reduce_transfer_impact: bool,
     /// Wi-Fi SSIDs synchronization is restricted to (comma separated).
     /// Empty or `None` means any network (issue #41).
     #[serde(default)]
@@ -1607,7 +1602,6 @@ fn validate_network(raw: Option<&Value>) -> Result<NetworkConfig, ConfigError> {
     Ok(NetworkConfig {
         custom_proxy,
         trust_invalid_certificates: get_bool(obj, "trust_invalid_certificates", false),
-        reduce_transfer_impact: get_bool(obj, "reduce_transfer_impact", false),
         allowed_ssids: match obj.get("allowed_ssids") {
             Some(Value::String(text)) if !text.trim().is_empty() => Some(text.clone()),
             _ => None,
@@ -3077,6 +3071,53 @@ mod tests {
         assert!(known.is_file());
         assert!(!new.exists() && previous(&new).is_file());
         assert_eq!(store.load().unwrap().accounts[0].folders.len(), 2);
+    }
+
+    /// Issue #496: settings saved while the switch existed still load.
+    #[test]
+    fn a_retired_network_setting_is_dropped_and_nothing_else_is() {
+        let dir = tempdir().unwrap();
+        let old = json!({
+            "schema_version": SCHEMA_VERSION,
+            "accounts": [exported_account("alice", &["/a"])],
+            "network": {
+                "custom_proxy": "https://proxy.example.com",
+                "trust_invalid_certificates": true,
+                "reduce_transfer_impact": true,
+                "allowed_ssids": "HomeNet",
+            },
+        })
+        .to_string();
+        let kept = |config: &Config| {
+            assert_eq!(config.accounts[0].login_name, "alice");
+            assert_eq!(config.accounts[0].folders[0].local_root, "/a");
+            assert_eq!(
+                config.network.custom_proxy.as_deref(),
+                Some("https://proxy.example.com")
+            );
+            assert!(config.network.trust_invalid_certificates);
+            assert_eq!(config.network.allowed_ssids.as_deref(), Some("HomeNet"));
+        };
+
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, &old).unwrap();
+        let store = ConfigStore::with_path(path.clone());
+        let loaded = store.load().unwrap();
+        kept(&loaded);
+        store.save(&loaded).unwrap();
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("reduce_transfer_impact"));
+
+        let target = ConfigStore::with_path(dir.path().join("imported.json"));
+        target
+            .import(&parse_export(old.as_bytes()).unwrap())
+            .unwrap();
+        let imported = target.load().unwrap();
+        kept(&imported);
+        assert!(!serde_json::to_string(&imported)
+            .unwrap()
+            .contains("reduce_transfer_impact"));
     }
 
     // ---- importing (issue #398) -------------------------------------------

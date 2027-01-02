@@ -2431,17 +2431,6 @@ msgstr ""
 "файл считается новым. Удалённые изменения не учитываются."
 
 #: src/ui/settings.rs
-msgid "Reduce transfer impact"
-msgstr "Снизить нагрузку от передачи"
-
-#: src/ui/settings.rs
-msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
-msgstr ""
-"Запускает движок синхронизации с низким приоритетом ввода-вывода (idle) "
-"и низким приоритетом ЦП, чтобы передачи не перегружали систему. Это "
-"подсказка приоритета, а не ограничение скорости."
-
-#: src/ui/settings.rs
 msgid "Only sync on these Wi-Fi networks"
 msgstr "Синхронизировать только в этих сетях Wi-Fi"
 
@@ -2452,10 +2441,6 @@ msgstr "Имена сетей через запятую. Оставьте пус
 #: src/ui/settings.rs
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
-
-#: src/ui/settings.rs
-msgid "Transfers"
-msgstr "Передачи"
 
 #: src/core/scheduler.rs
 msgid "Waiting for an unmetered network connection"

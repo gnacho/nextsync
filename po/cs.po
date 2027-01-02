@@ -2169,14 +2169,6 @@ msgid "This folder has no synchronization journal yet, so every local file count
 msgstr "Tato složka zatím nemá deník synchronizace, takže každý místní soubor se počítá jako nový. Vzdálené změny nejsou zahrnuty."
 
 #: src/ui/settings.rs
-msgid "Reduce transfer impact"
-msgstr "Snížit dopad přenosů"
-
-#: src/ui/settings.rs
-msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
-msgstr "Spouští synchronizační jádro s nečinnou prioritou V/E a nízkou prioritou CPU, aby přenosy nezahltily počítač. Je to nápověda priority, nikoli omezení rychlosti."
-
-#: src/ui/settings.rs
 msgid "Only sync on these Wi-Fi networks"
 msgstr "Synchronizovat pouze na těchto sítích Wi-Fi"
 
@@ -2187,10 +2179,6 @@ msgstr "Názvy sítí oddělené čárkou. Ponechte prázdné pro synchronizaci 
 #: src/ui/settings.rs
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
-
-#: src/ui/settings.rs
-msgid "Transfers"
-msgstr "Přenosy"
 
 #: src/core/scheduler.rs
 msgid "Waiting for an unmetered network connection"

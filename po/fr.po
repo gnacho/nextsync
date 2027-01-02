@@ -2468,17 +2468,6 @@ msgstr ""
 "incluses."
 
 #: src/ui/settings.rs
-msgid "Reduce transfer impact"
-msgstr "Réduire l'impact des transferts"
-
-#: src/ui/settings.rs
-msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
-msgstr ""
-"Exécute le moteur de synchronisation avec une priorité d'E/S inactive et une "
-"faible priorité CPU afin que les transferts ne saturent pas la machine. C'est "
-"une indication de priorité, pas une limite de vitesse."
-
-#: src/ui/settings.rs
 msgid "Only sync on these Wi-Fi networks"
 msgstr "Synchroniser uniquement sur ces réseaux Wi-Fi"
 
@@ -2491,10 +2480,6 @@ msgstr ""
 #: src/ui/settings.rs
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
-
-#: src/ui/settings.rs
-msgid "Transfers"
-msgstr "Transferts"
 
 #: src/core/scheduler.rs
 msgid "Waiting for an unmetered network connection"

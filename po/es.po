@@ -2332,14 +2332,6 @@ msgid "This folder has no synchronization journal yet, so every local file count
 msgstr "Esta carpeta aún no tiene registro de sincronización, así que cada archivo local cuenta como nuevo. Los cambios remotos no se incluyen."
 
 #: src/ui/settings.rs
-msgid "Reduce transfer impact"
-msgstr "Reducir el impacto de las transferencias"
-
-#: src/ui/settings.rs
-msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
-msgstr "Ejecuta el motor de sincronización con prioridad de E/S inactiva y baja prioridad de CPU para que las transferencias no saturën la máquina. Es una indicación de prioridad, no un límite de velocidad."
-
-#: src/ui/settings.rs
 msgid "Only sync on these Wi-Fi networks"
 msgstr "Sincronizar solo en estas redes Wi-Fi"
 
@@ -2350,10 +2342,6 @@ msgstr "Nombres de red separados por comas. Déjalo vacío para sincronizar en c
 #: src/ui/settings.rs
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
-
-#: src/ui/settings.rs
-msgid "Transfers"
-msgstr "Transferencias"
 
 #: src/core/scheduler.rs
 msgid "Waiting for an unmetered network connection"

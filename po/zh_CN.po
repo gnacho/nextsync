@@ -2251,14 +2251,6 @@ msgid "This folder has no synchronization journal yet, so every local file count
 msgstr "此文件夹尚无同步日志，因此每个本地文件都视为新建。不包含远程更改。"
 
 #: src/ui/settings.rs
-msgid "Reduce transfer impact"
-msgstr "降低传输影响"
-
-#: src/ui/settings.rs
-msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
-msgstr "以空闲 I/O 优先级和低 CPU 优先级运行同步引擎，以免传输使机器饱和。这只是优先级提示，不是速度限制。"
-
-#: src/ui/settings.rs
 msgid "Only sync on these Wi-Fi networks"
 msgstr "仅在这些 Wi-Fi 网络上同步"
 
@@ -2269,10 +2261,6 @@ msgstr "以逗号分隔的网络名称。留空则可在任何网络上同步。
 #: src/ui/settings.rs
 msgid "Wi-Fi"
 msgstr "Wi-Fi"
-
-#: src/ui/settings.rs
-msgid "Transfers"
-msgstr "传输"
 
 #: src/core/scheduler.rs
 msgid "Waiting for an unmetered network connection"

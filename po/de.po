@@ -2400,18 +2400,6 @@ msgstr ""
 " lokale Datei als neu. Remote-Änderungen sind nicht enthalten."
 
 #: src/ui/settings.rs
-msgid "Reduce transfer impact"
-msgstr "Übertragungsauswirkungen reduzieren"
-
-#: src/ui/settings.rs
-msgid "Runs the sync engine with idle IO priority and low CPU priority so transfers do not saturate the machine. It is a priority hint, not a speed limit."
-msgstr ""
-"Führt die Synchronisierungs-Engine mit niedriger E/A-Priorität im Leerla"
-"uf und niedriger CPU-Priorität aus, damit Übertragungen den Rechner "
-"nicht sättigen. Es ist ein Prioritätshinweis, keine Geschwindigkeitsbegr"
-"enzung."
-
-#: src/ui/settings.rs
 msgid "Only sync on these Wi-Fi networks"
 msgstr "Nur in diesen WLAN-Netzen synchronisieren"
 
@@ -2424,10 +2412,6 @@ msgstr ""
 #: src/ui/settings.rs
 msgid "Wi-Fi"
 msgstr "WLAN"
-
-#: src/ui/settings.rs
-msgid "Transfers"
-msgstr "Übertragungen"
 
 #: src/core/scheduler.rs
 msgid "Waiting for an unmetered network connection"

@@ -1765,7 +1765,6 @@ pub fn effective_network(account: &AccountConfig, global: &NetworkConfig) -> Net
             .or_else(|| global.custom_proxy.clone()),
         trust_invalid_certificates: account.trust_invalid_certificates
             || global.trust_invalid_certificates,
-        reduce_transfer_impact: global.reduce_transfer_impact,
         allowed_ssids: global.allowed_ssids.clone(),
     }
 }
