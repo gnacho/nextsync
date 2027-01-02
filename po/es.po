@@ -3263,3 +3263,7 @@ msgstr "Eliminar definitivamente"
 #: src/ui/conflict_resolver.rs
 msgid "Some files could not be deleted. Check the list."
 msgstr "No se han podido eliminar algunos archivos. Revisa la lista."
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "La versión del servidor de {name} no está en esta carpeta. No se ha eliminado nada definitivamente."

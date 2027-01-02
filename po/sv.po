@@ -3100,3 +3100,7 @@ msgstr "Ta bort permanent"
 #: src/ui/conflict_resolver.rs
 msgid "Some files could not be deleted. Check the list."
 msgstr "Vissa filer kunde inte tas bort. Kontrollera listan."
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "Serverversionen av {name} finns inte i den här mappen. Inget togs bort permanent."

@@ -452,6 +452,44 @@ pub fn discarded(side: Side, copies: &[ConflictFile]) -> Vec<PathBuf> {
     working.into_iter().chain(older).collect()
 }
 
+/// The file that keeping `side` leaves in place of all the others.
+pub fn survivor(side: Side, copies: &[ConflictFile]) -> Option<&Path> {
+    copies.first().map(|copy| match side {
+        Side::Local => copy.path.as_path(),
+        Side::Remote => copy.original_path.as_path(),
+    })
+}
+
+/// Whether `path` holds a version of a file: a link or a folder does not.
+pub fn is_version(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+/// Delete `path` once the person has agreed to lose it, if the trash still
+/// fails.
+///
+/// A permanent deletion never runs unless at least one version of the file is
+/// left on disk afterwards, so `survivor` must be there as a regular file.
+/// The working file is not removed here: keeping the local side renames the
+/// copy over it, which replaces it in one step or leaves it as it was.
+pub fn delete_for_good(
+    path: &Path,
+    survivor: &Path,
+    working: &Path,
+    trash: &dyn Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    trash(path).or_else(|error| {
+        if path == survivor || !is_version(survivor) {
+            return Err(error);
+        }
+        if path != working {
+            fs::remove_file(path)?;
+            eprintln!("conflicts: permanently deleted {}", path.display());
+        }
+        Ok(())
+    })
+}
+
 /// Keep one side of every conflict in `conflicts`, returning how many working
 /// files were resolved and how many could not be.
 ///
@@ -924,6 +962,47 @@ mod tests {
         let conflicts = find_conflicts(dir.path(), &empty_matcher());
         assert_eq!(keep(Side::Local, &conflicts, &remove), (0, 1));
         assert_eq!(find_conflicts(dir.path(), &empty_matcher()).len(), 2);
+    }
+
+    /// Issue #424: a permanent deletion always leaves a version behind.
+    #[test]
+    fn nothing_is_deleted_for_good_unless_a_version_stays() {
+        let dir = root();
+        let [doomed, survivor, working] =
+            ["doomed", "survivor", "working"].map(|name| dir.path().join(name));
+        let broken = |_: &Path| Err(io::ErrorKind::Unsupported.into());
+        for state in ["missing", "a symlink", "a folder"] {
+            write(dir.path(), "doomed");
+            match state {
+                "a symlink" => std::os::unix::fs::symlink(&doomed, &survivor).expect("link"),
+                "a folder" => fs::create_dir(&survivor).expect("mkdir"),
+                _ => {}
+            }
+            assert!(
+                delete_for_good(&doomed, &survivor, &working, &broken).is_err(),
+                "{state}"
+            );
+            assert!(doomed.is_file(), "{state}");
+            let _ = fs::remove_file(&survivor).or_else(|_| fs::remove_dir(&survivor));
+        }
+        assert!(delete_for_good(&doomed, &doomed, &working, &broken).is_err());
+        assert!(doomed.is_file());
+
+        write(dir.path(), "survivor");
+        delete_for_good(&doomed, &survivor, &working, &broken).expect("deleted");
+        assert!(!doomed.exists());
+    }
+
+    /// Issue #424: the rename replaces it, so it is never missing in between.
+    #[test]
+    fn the_working_file_is_left_for_the_rename() {
+        let dir = root();
+        write(dir.path(), "survivor");
+        write(dir.path(), "working");
+        let [survivor, working] = ["survivor", "working"].map(|name| dir.path().join(name));
+        let broken = |_: &Path| Err(io::ErrorKind::Unsupported.into());
+        delete_for_good(&working, &survivor, &working, &broken).expect("agreed");
+        assert!(working.is_file());
     }
 
     #[test]

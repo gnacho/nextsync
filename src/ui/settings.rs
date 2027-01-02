@@ -959,8 +959,8 @@ pub(crate) fn size_confirmation_group(store: &ConfigStore) -> libadwaita::Prefer
     size_group
 }
 
-/// Network page: global network-wide settings (Wi-Fi allowlist, issue #56). The proxy and TLS trust moved to the per-account
-/// panel in the main window.
+/// Network page: global network-wide settings (Wi-Fi allowlist, issue #56).
+/// The proxy and TLS trust are in the per-account panel of the main window.
 fn build_network_page(
     store: &ConfigStore,
     network: &crate::storage::config::NetworkConfig,

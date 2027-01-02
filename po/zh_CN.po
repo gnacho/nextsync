@@ -3182,3 +3182,7 @@ msgstr "永久删除"
 #: src/ui/conflict_resolver.rs
 msgid "Some files could not be deleted. Check the list."
 msgstr "部分文件无法删除。请检查列表。"
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "此文件夹中没有 {name} 的服务器版本。没有永久删除任何内容。"

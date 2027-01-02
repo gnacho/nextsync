@@ -541,6 +541,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server reported an internal error (HTTP {status})", "Servern rapporterade ett internt fel (HTTP {status})"),
     ("The server returned HTTP {status}.", "Servern svarade med HTTP {status}."),
     ("The server trash could not be checked: {error}", "Serverns papperskorg kunde inte kontrolleras: {error}"),
+    ("The server version of {name} is not in this folder. Nothing was deleted permanently.", "Serverversionen av {name} finns inte i den här mappen. Inget togs bort permanent."),
     ("The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so.", "Serverns certifikat är ogiltigt eller inte betrott. Den här datorn måste lita på den utfärdare som har signerat det, och certifikatet måste vara giltigt i tiden och stämma med serverns adress. Även då kan ett självsignerat certifikat nekas."),
     ("The system did not apply this change", "Systemet verkställde inte ändringen"),
     ("The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone.", "Papperskorgen kan inte användas för {name}. För att behålla serverversionen måste dessa konfliktkopior ({count}), med dina ändringar, tas bort permanent. Detta kan inte ångras."),

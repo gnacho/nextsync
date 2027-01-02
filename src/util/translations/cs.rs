@@ -577,6 +577,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server reported an internal error (HTTP {status})", "Server ohlásil vnitřní chybu (HTTP {status})"),
     ("The server returned HTTP {status}.", "Server vrátil HTTP {status}."),
     ("The server trash could not be checked: {error}", "Koš na serveru se nepodařilo zkontrolovat: {error}"),
+    ("The server version of {name} is not in this folder. Nothing was deleted permanently.", "Verze souboru {name} ze serveru v této složce není. Nic nebylo trvale smazáno."),
     ("The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so.", "Certifikát serveru není platný nebo není důvěryhodný. Tento počítač musí důvěřovat autoritě, která jej podepsala, a certifikát musí být v době platnosti a odpovídat adrese serveru. I tak může být certifikát podepsaný sám sebou odmítnut."),
     ("The setup wizard lets you finish the login without choosing any folder, and folders can be added or removed later from Settings.", "Průvodce nastavením umožňuje dokončit přihlášení bez výběru složky a složky lze později přidat nebo odebrat v Nastavení."),
     ("The system did not apply this change", "Systém tuto změnu neprovedl"),

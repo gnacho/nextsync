@@ -3100,3 +3100,7 @@ msgstr "Trvale smazat"
 #: src/ui/conflict_resolver.rs
 msgid "Some files could not be deleted. Check the list."
 msgstr "Některé soubory se nepodařilo smazat. Zkontrolujte seznam."
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "Verze souboru {name} ze serveru v této složce není. Nic nebylo trvale smazáno."

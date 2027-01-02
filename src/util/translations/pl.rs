@@ -541,6 +541,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server reported an internal error (HTTP {status})", "Serwer zgłosił błąd wewnętrzny (HTTP {status})"),
     ("The server returned HTTP {status}.", "Serwer zwrócił HTTP {status}."),
     ("The server trash could not be checked: {error}", "Nie można sprawdzić kosza na serwerze: {error}"),
+    ("The server version of {name} is not in this folder. Nothing was deleted permanently.", "W tym folderze nie ma wersji serwera pliku {name}. Nic nie zostało usunięte trwale."),
     ("The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so.", "Certyfikat serwera jest nieprawidłowy lub niezaufany. Ten komputer musi ufać urzędowi, który go podpisał, a certyfikat musi być w okresie ważności i odpowiadać adresowi serwera. Nawet wtedy certyfikat samopodpisany może zostać odrzucony."),
     ("The system did not apply this change", "System nie zastosował tej zmiany"),
     ("The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone.", "Nie można użyć kosza dla {name}. Aby zachować wersję serwera, te kopie w konflikcie ({count}), zawierające Twoje zmiany, trzeba usunąć trwale. Tej operacji nie można cofnąć."),

@@ -3100,3 +3100,7 @@ msgstr "Usuń trwale"
 #: src/ui/conflict_resolver.rs
 msgid "Some files could not be deleted. Check the list."
 msgstr "Nie udało się usunąć niektórych plików. Sprawdź listę."
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "W tym folderze nie ma wersji serwera pliku {name}. Nic nie zostało usunięte trwale."

@@ -577,6 +577,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server reported an internal error (HTTP {status})", "Сервер сообщил о внутренней ошибке (HTTP {status})"),
     ("The server returned HTTP {status}.", "Сервер вернул HTTP {status}."),
     ("The server trash could not be checked: {error}", "Не удалось проверить корзину сервера: {error}"),
+    ("The server version of {name} is not in this folder. Nothing was deleted permanently.", "Версии сервера файла {name} нет в этой папке. Ничего не было удалено безвозвратно."),
     ("The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so.", "Сертификат сервера недействителен или не является доверенным. Этот компьютер должен доверять центру, который его подписал, срок действия сертификата должен быть актуальным, а сам он должен соответствовать адресу сервера. Даже в этом случае самоподписанный сертификат может быть отклонён."),
     ("The setup wizard lets you finish the login without choosing any folder, and folders can be added or removed later from Settings.", "Мастер настройки позволяет завершить вход, не выбирая папку, а папки можно добавить или удалить позже в настройках."),
     ("The system did not apply this change", "Система не применила это изменение"),

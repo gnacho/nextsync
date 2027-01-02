@@ -3390,3 +3390,7 @@ msgstr "Удалить безвозвратно"
 #: src/ui/conflict_resolver.rs
 msgid "Some files could not be deleted. Check the list."
 msgstr "Не удалось удалить некоторые файлы. Проверьте список."
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "Версии сервера файла {name} нет в этой папке. Ничего не было удалено безвозвратно."

@@ -541,6 +541,7 @@ pub static CATALOG: &[(&str, &str)] = &[
     ("The server reported an internal error (HTTP {status})", "服务器报告了内部错误（HTTP {status}）"),
     ("The server returned HTTP {status}.", "服务器返回了 HTTP {status}。"),
     ("The server trash could not be checked: {error}", "无法检查服务器回收站：{error}"),
+    ("The server version of {name} is not in this folder. Nothing was deleted permanently.", "此文件夹中没有 {name} 的服务器版本。没有永久删除任何内容。"),
     ("The server's certificate is not valid or not trusted. This computer has to trust the authority that signed it, and the certificate has to be in date and match the server address. A self-signed certificate may be refused even so.", "服务器证书无效或不受信任。此计算机必须信任签发该证书的机构，并且证书必须在有效期内且与服务器地址匹配。即便如此，自签名证书仍可能被拒绝。"),
     ("The system did not apply this change", "系统未应用此更改"),
     ("The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone.", "无法对 {name} 使用回收站。要保留服务器版本，必须永久删除以下 {count} 个包含您更改的冲突副本。此操作无法撤销。"),

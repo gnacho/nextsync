@@ -3252,3 +3252,7 @@ msgstr "完全に削除"
 #: src/ui/conflict_resolver.rs
 msgid "Some files could not be deleted. Check the list."
 msgstr "一部のファイルを削除できませんでした。一覧を確認してください。"
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "{name} のサーバーのバージョンがこのフォルダーにありません。何も完全には削除されていません。"

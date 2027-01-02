@@ -3100,3 +3100,7 @@ msgstr "Definitief verwijderen"
 #: src/ui/conflict_resolver.rs
 msgid "Some files could not be deleted. Check the list."
 msgstr "Sommige bestanden konden niet worden verwijderd. Controleer de lijst."
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "De serverversie van {name} staat niet in deze map. Er is niets definitief verwijderd."

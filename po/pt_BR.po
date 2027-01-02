@@ -3271,3 +3271,7 @@ msgstr "Excluir permanentemente"
 #: src/ui/conflict_resolver.rs
 msgid "Some files could not be deleted. Check the list."
 msgstr "Não foi possível excluir alguns arquivos. Confira a lista."
+
+#: src/ui/conflict_resolver.rs
+msgid "The server version of {name} is not in this folder. Nothing was deleted permanently."
+msgstr "A versão do servidor de {name} não está nesta pasta. Nada foi excluído permanentemente."

@@ -50,8 +50,8 @@ use gio::prelude::*;
 use libadwaita::prelude::*;
 
 use crate::core::conflict_files::{
-    describe_modified, discarded, find_conflicts, group_by_file, keep, system_trash, ConflictFile,
-    Side,
+    delete_for_good, describe_modified, discarded, find_conflicts, group_by_file, is_version, keep,
+    survivor, system_trash, ConflictFile, Side,
 };
 use crate::core::exclusions::ExclusionMatcher;
 use crate::ui::activity::{parse_activity_line, ActivityEntry};
@@ -707,7 +707,7 @@ fn resolve_file(side: Side, shown: &[ConflictFile], target: &ReloadTarget) {
     if failed == 0 {
         target.toast(kept_message(side, &copies[0].original_name));
     } else if trash_failed.get() {
-        offer_deletion(side, &copies[0].original_path, target);
+        offer_deletion(side, &copies[0], target);
     } else {
         target.toast(t(
             "Some conflicts could not be resolved. No file was permanently deleted.",
@@ -723,28 +723,60 @@ fn kept_message(side: Side, name: &str) -> String {
     .replace("{name}", name)
 }
 
-/// A file about to be deleted, as it was when the person was asked.
-type Doomed = (PathBuf, u64, Option<std::time::SystemTime>);
+/// A file as it was when the person was asked.
+type Snapshot = (PathBuf, u64, Option<std::time::SystemTime>);
 
-fn doomed(side: Side, copies: &[ConflictFile]) -> Vec<Doomed> {
+fn snapshot(path: PathBuf) -> Option<Snapshot> {
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    Some((path, metadata.len(), metadata.modified().ok()))
+}
+
+/// What keeping `side` would delete.
+fn doomed(side: Side, copies: &[ConflictFile]) -> Vec<Snapshot> {
     discarded(side, copies)
         .into_iter()
-        .filter_map(|path| {
-            let metadata = std::fs::symlink_metadata(&path).ok()?;
-            Some((path, metadata.len(), metadata.modified().ok()))
-        })
+        .filter_map(snapshot)
         .collect()
+}
+
+/// The version that keeping `side` would leave, when there is one.
+fn surviving(side: Side, copies: &[ConflictFile]) -> Option<Snapshot> {
+    survivor(side, copies)
+        .filter(|path| is_version(path))
+        .and_then(|path| snapshot(path.to_path_buf()))
 }
 
 /// The trash is not available (issue #424): ask before deleting what keeping
 /// `side` throws away. Cancel is the default and what Escape does.
-fn offer_deletion(side: Side, original: &Path, target: &ReloadTarget) {
+/// `newest` is the newest copy the person pressed the button on.
+fn offer_deletion(side: Side, newest: &ConflictFile, target: &ReloadTarget) {
+    let original = newest.original_path.as_path();
     let mut found = find_conflicts(&target.local_root, &target.matcher);
     found.retain(|conflict| conflict.original_path == original);
     let Some(copies) = group_by_file(&found).pop() else {
         return;
     };
+    if side == Side::Local && copies[0].path != newest.path {
+        target.toast(t("These files changed. Check the list and try again."));
+        return;
+    }
+    let Some(stays) = surviving(side, &copies) else {
+        target.toast(match side {
+            Side::Local => t("These files changed. Check the list and try again.").to_string(),
+            Side::Remote => {
+                t("The server version of {name} is not in this folder. Nothing was deleted permanently.")
+                    .replace("{name}", &newest.original_name)
+            }
+        });
+        return;
+    };
     let asked = doomed(side, &copies);
+    if asked.is_empty() {
+        target.toast(t(
+            "Some conflicts could not be resolved. No file was permanently deleted.",
+        ));
+        return;
+    }
     let question = match side {
         Side::Local => t("The trash cannot be used for {name}. To keep your version, these {count} file(s) must be deleted permanently. This cannot be undone."),
         Side::Remote => t("The trash cannot be used for {name}. To keep the server version, these {count} conflicted copy(ies), which hold your changes, must be deleted permanently. This cannot be undone."),
@@ -776,7 +808,7 @@ fn offer_deletion(side: Side, original: &Path, target: &ReloadTarget) {
     let target_for_answer = target.clone();
     dialog.connect_response(None, move |_, response| {
         if response == "delete" {
-            delete_and_keep(side, &copies, &asked, &target_for_answer);
+            delete_and_keep(side, &copies, &asked, &stays, &target_for_answer);
         }
     });
     dialog.present(Some(&target.parent));
@@ -797,29 +829,28 @@ fn button_labelled(widget: &gtk4::Widget, label: &str) -> Option<gtk4::Button> {
         .find_map(|child| button_labelled(&child, label))
 }
 
-/// The confirmed deletion. Nothing happens unless the files are still the ones
-/// the person was asked about.
-fn delete_and_keep(side: Side, shown: &[ConflictFile], asked: &[Doomed], target: &ReloadTarget) {
-    let Some(copies) = still_shown(shown, target).filter(|now| doomed(side, now) == asked) else {
+/// The confirmed deletion. Nothing happens unless the files to delete and the
+/// one that stays are still the ones the person was asked about.
+fn delete_and_keep(
+    side: Side,
+    shown: &[ConflictFile],
+    asked: &[Snapshot],
+    stays: &Snapshot,
+    target: &ReloadTarget,
+) {
+    let unchanged = |now: &Vec<ConflictFile>| {
+        doomed(side, now) == asked && surviving(side, now).as_ref() == Some(stays)
+    };
+    let Some(copies) = still_shown(shown, target).filter(unchanged) else {
         target.toast(t("These files changed. Check the list and try again."));
         target.reload();
         return;
     };
-    let original = &copies[0].original_path;
     let delete = |path: &Path| {
-        (target.trash)(path).or_else(|error| {
-            if !asked.iter().any(|(confirmed, ..)| confirmed == path) {
-                return Err(error);
-            }
-            // Keeping the local side renames the copy over the working file,
-            // which replaces it in one step.
-            if side == Side::Local && path == original {
-                return Ok(());
-            }
-            std::fs::remove_file(path)?;
-            eprintln!("conflicts: permanently deleted {}", path.display());
-            Ok(())
-        })
+        if !asked.iter().any(|(confirmed, ..)| confirmed == path) {
+            return (target.trash)(path);
+        }
+        delete_for_good(path, &stays.0, &copies[0].original_path, &*target.trash)
     };
     let (_, failed) = keep(side, &copies, &delete);
     target.reload();
@@ -1199,6 +1230,175 @@ mod tests {
                 assert_eq!(contents(dir.path()), before, "{label}, {changed}");
                 window.close();
             }
+            reset_locale();
+        });
+    }
+
+    /// Put something that is not a version of the file where `path` was.
+    fn spoil(path: &Path, how: &str) {
+        std::fs::remove_file(path).unwrap();
+        match how {
+            "a symlink" => std::os::unix::fs::symlink("/dev/null", path).unwrap(),
+            "a folder" => std::fs::create_dir(path).unwrap(),
+            _ => {}
+        }
+    }
+
+    /// The names and contents of the regular files in `dir`.
+    fn files(dir: &Path) -> Vec<(std::ffi::OsString, String)> {
+        let mut found: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| entry.file_type().unwrap().is_file())
+            .map(|entry| {
+                let content = std::fs::read_to_string(entry.path()).unwrap();
+                (entry.file_name(), content)
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    const NOT_A_VERSION: [&str; 3] = ["missing", "a symlink", "a folder"];
+
+    /// Issue #424: while the engine downloads it, or after someone removed it,
+    /// there is no server version and the copies are all that is left.
+    #[test]
+    fn nothing_is_deleted_for_good_without_the_server_version() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            for copies in 1..=3 {
+                for how in NOT_A_VERSION {
+                    for asking in [false, true] {
+                        let case = format!("{copies} copies, {how}, while asking: {asking}");
+                        let dir = conflicted(copies);
+                        let (window, target) = conflicts_window(dir.path(), no_trash());
+                        if !asking {
+                            spoil(&dir.path().join("notes.txt"), how);
+                        }
+                        press(&target, "Keep Remote");
+                        let dialog = asked(&window);
+                        assert_eq!(dialog.is_some(), asking, "{case}");
+                        if !asking {
+                            let shown = crate::ui::test_helpers::label_texts(
+                                target.toast_overlay.upcast_ref(),
+                            );
+                            let said = "The server version of notes.txt is not in this folder. \
+                                        Nothing was deleted permanently.";
+                            assert!(shown.iter().any(|text| text == said), "{case}: {shown:?}");
+                        }
+                        if asking {
+                            spoil(&dir.path().join("notes.txt"), how);
+                        }
+                        let before = files(dir.path());
+                        if let Some(dialog) = dialog {
+                            answer(&dialog, "delete");
+                        }
+                        assert_eq!(files(dir.path()), before, "{case}");
+                        assert_eq!(before.len(), copies, "{case}");
+                        assert_eq!(row_count(&target), 1, "{case}");
+                        window.close();
+                    }
+                }
+            }
+            reset_locale();
+        });
+    }
+
+    /// Issue #424: the same for the copy that keeping the local side leaves.
+    #[test]
+    fn nothing_is_deleted_for_good_without_the_copy_to_keep() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            for copies in 1..=3 {
+                for how in NOT_A_VERSION {
+                    let dir = conflicted(copies);
+                    let (window, target) = conflicts_window(dir.path(), no_trash());
+                    press(&target, "Keep Local");
+                    let dialog = asked(&window).expect("a confirmation");
+                    spoil(&dir.path().join(copy_name(0)), how);
+                    let before = files(dir.path());
+
+                    answer(&dialog, "delete");
+
+                    assert_eq!(files(dir.path()), before, "{copies} copies, {how}");
+                    assert_eq!(before.len(), copies, "{copies} copies, {how}");
+                    window.close();
+                }
+            }
+            reset_locale();
+        });
+    }
+
+    /// Issue #424: an older copy must not be kept in place of the one shown as
+    /// the newest.
+    #[test]
+    fn losing_the_newest_copy_as_the_trash_fails_asks_nothing() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = conflicted(3);
+            let newest = dir.path().join(copy_name(0));
+            let trash: Trash = Rc::new(move |_: &Path| {
+                let _ = std::fs::remove_file(&newest);
+                Err(std::io::ErrorKind::Unsupported.into())
+            });
+            let (window, target) = conflicts_window(dir.path(), trash);
+
+            press(&target, "Keep Local");
+
+            assert!(asked(&window).is_none());
+            assert_eq!(
+                contents(dir.path()),
+                sorted(&["server", "middle", "oldest"])
+            );
+            window.close();
+            reset_locale();
+        });
+    }
+
+    /// Issue #424: a question that names no file is not asked.
+    #[test]
+    fn a_working_file_that_vanishes_as_the_trash_fails_asks_nothing() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = conflicted(1);
+            let trash: Trash = Rc::new(|path: &Path| {
+                std::fs::remove_file(path).unwrap();
+                Err(std::io::ErrorKind::NotFound.into())
+            });
+            let (window, target) = conflicts_window(dir.path(), trash);
+
+            press(&target, "Keep Local");
+
+            assert!(asked(&window).is_none());
+            let shown = crate::ui::test_helpers::label_texts(target.toast_overlay.upcast_ref());
+            assert!(
+                shown.iter().any(|text| text
+                    == "Some conflicts could not be resolved. No file was permanently deleted."),
+                "{shown:?}"
+            );
+            assert_eq!(row_count(&target), 1);
+            assert_eq!(contents(dir.path()), ["newest"]);
+            window.close();
+            reset_locale();
+        });
+    }
+
+    /// Issue #424: only a failing trash leads to the question.
+    #[test]
+    fn a_failure_that_is_not_the_trash_asks_nothing() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            set_locale(Locale::English);
+            let dir = conflicted(2);
+            std::fs::remove_file(dir.path().join("notes.txt")).unwrap();
+            std::fs::create_dir(dir.path().join("notes.txt")).unwrap();
+            let (window, target) = conflicts_window(dir.path(), no_trash());
+
+            press(&target, "Keep Local");
+
+            assert!(asked(&window).is_none());
+            assert_eq!(row_count(&target), 1);
+            window.close();
             reset_locale();
         });
     }
