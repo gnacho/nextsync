@@ -130,6 +130,8 @@ struct WizardState {
 #[derive(Debug)]
 struct StoredCredential {
     account_id: String,
+    /// The visit whose sign-in wrote it.
+    visit: u64,
     /// The app password, when the server issued it for this sign-in.
     issued: Option<LoginFlowResult>,
 }
@@ -336,6 +338,55 @@ struct SetupContext {
     window: gtk4::Widget,
     on_close: Option<Rc<dyn Fn()>>,
     save_password: SavePassword,
+    keyring: std::sync::Arc<KeyringTurns>,
+}
+
+/// What the keyring threads of the wizard share.
+///
+/// An app password is only revoked after checking, right then, that it is not
+/// the one stored, or about to be stored, for any account. In doubt it stays:
+/// a credential too many on the server does less harm than an account without
+/// one (issue #514).
+#[derive(Default)]
+struct KeyringTurns {
+    /// Held while the keyring is written or erased, one at a time.
+    turn: std::sync::Mutex<()>,
+    /// Visit of the last sign-in sent to the keyring: only that one writes.
+    wanted: std::sync::atomic::AtomicU64,
+    saved: std::sync::Mutex<SavedPasswords>,
+    settled: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct SavedPasswords {
+    /// Saves that have not ended.
+    queued: usize,
+    /// What the wizard has written, by account id, and the visit that did.
+    written: std::collections::HashMap<String, (u64, String)>,
+}
+
+impl KeyringTurns {
+    fn saved(&self) -> std::sync::MutexGuard<'_, SavedPasswords> {
+        self.saved
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn turn(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.turn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// A save counted in [`SavedPasswords::queued`] until it is dropped.
+struct QueuedSave(std::sync::Arc<KeyringTurns>);
+
+impl Drop for QueuedSave {
+    fn drop(&mut self) {
+        self.0.saved().queued -= 1;
+        self.0.settled.notify_all();
+    }
 }
 
 /// The account setup wizard: a stack-based multi-page widget embedded in the
@@ -383,6 +434,7 @@ impl SetupWindow {
             window: parent.clone(),
             on_close,
             save_password: std::sync::Arc::new(CredentialsStore::set),
+            keyring: Default::default(),
         };
         let context_for_pages = context.clone();
         build_welcome_page(&context_for_pages);
@@ -780,8 +832,6 @@ fn manual_login(ctx: &SetupContext) {
         }
         match validation {
             Ok(_display_name) => {
-                ctx.state.borrow_mut().username = username.clone();
-                ctx.state.borrow_mut().authentication_type = "manual".to_string();
                 let account_id = account_id(&server, &username);
                 let id_for_store = account_id.clone();
                 // Issue #267: reject a duplicate (server, username) before
@@ -794,16 +844,15 @@ fn manual_login(ctx: &SetupContext) {
                     ));
                     return;
                 }
-                let password_for_store = password.clone();
-                ctx.state.borrow_mut().last_save = Some((visit, account_id.clone()));
-                let save = ctx.save_password.clone();
-                let store = gio::spawn_blocking(move || {
-                    save(&id_for_store, &password_for_store).map_err(|error| format!("{error}"))
-                });
+                ctx.state.borrow_mut().username = username.clone();
+                ctx.state.borrow_mut().authentication_type = "manual".to_string();
+                let (visit, store) = start_save(&ctx, id_for_store, password.clone());
                 let ctx_for_store = ctx.clone();
                 glib::spawn_future_local(async move {
                     let stored = match store.await {
-                        Ok(result) => result,
+                        Ok(Some(result)) => result,
+                        // A later sign-in took its place.
+                        Ok(None) => return,
                         Err(_) => Err("the keyring call panicked".to_string()),
                     };
                     let left = ctx_for_store.state.borrow().visit != visit;
@@ -811,6 +860,7 @@ fn manual_login(ctx: &SetupContext) {
                         Ok(()) => {
                             let stored = StoredCredential {
                                 account_id,
+                                visit,
                                 issued: None,
                             };
                             if left {
@@ -881,7 +931,7 @@ fn credential_stored(ctx: &SetupContext, stored: StoredCredential) -> bool {
         Some(StoredCredential {
             issued: Some(issued),
             ..
-        }) if account_unused(ctx, &account_id) => revoke_unused_password(issued),
+        }) if account_unused(ctx, &account_id) => revoke_unused_password(ctx, issued),
         _ => {}
     }
     ctx.widgets.auth_error.set_text("");
@@ -895,18 +945,35 @@ fn credential_stored(ctx: &SetupContext, stored: StoredCredential) -> bool {
 /// Forget a password this wizard stored, unless an account uses it or the
 /// configuration cannot tell.
 fn discard_credential(ctx: &SetupContext, stored: StoredCredential) {
-    let StoredCredential { account_id, issued } = stored;
+    let StoredCredential {
+        account_id,
+        visit,
+        issued,
+    } = stored;
     if !account_unused(ctx, &account_id) {
         return;
     }
-    gio::spawn_blocking(move || {
-        if let Err(error) = CredentialsStore::delete(&account_id) {
-            eprintln!("Setup: could not delete the unused password: {error}");
+    let (keyring, config_store) = (ctx.keyring.clone(), ctx.config_store.clone());
+    std::thread::spawn(move || {
+        {
+            let _turn = keyring.turn();
+            let newer = keyring
+                .saved()
+                .written
+                .get(&account_id)
+                .is_some_and(|(later, _)| *later > visit);
+            // A later sign-in has written over it: that item is not ours.
+            if !newer {
+                if let Err(error) = CredentialsStore::delete(&account_id) {
+                    eprintln!("Setup: could not delete the unused password: {error}");
+                }
+                keyring.saved().written.remove(&account_id);
+            }
+        }
+        if let Some(issued) = issued {
+            revoke_if_not_stored(&keyring, &config_store, &issued);
         }
     });
-    if let Some(issued) = issued {
-        revoke_unused_password(issued);
-    }
 }
 
 /// Whether the configuration says that no account has this id.
@@ -918,27 +985,24 @@ fn account_unused(ctx: &SetupContext, account_id: &str) -> bool {
 
 /// A password saved for a sign-in the user left while the keyring worked.
 fn discard_abandoned(ctx: &SetupContext, visit: u64, stored: StoredCredential) {
-    let (held, coming) = {
+    let replaced = {
         let state = ctx.state.borrow();
-        let same = |id: &String| *id == stored.account_id;
-        let held = state.stored_credential.as_ref();
-        let coming = state.last_save.as_ref();
-        (
-            held.is_some_and(|held| same(&held.account_id)),
-            coming.is_some_and(|(later, id)| *later != visit && same(id)),
-        )
+        let held = state
+            .stored_credential
+            .as_ref()
+            .map(|held| &held.account_id);
+        let coming = state
+            .last_save
+            .as_ref()
+            .filter(|(later, _)| *later != visit);
+        held == Some(&stored.account_id) || coming.is_some_and(|(_, id)| *id == stored.account_id)
     };
-    // A sign-in of the same account that already ended may have written the
-    // keyring first: this password may be the one in it.
-    if held {
-        return;
-    }
-    // One still under way writes the same keyring item afterwards.
-    if !coming {
+    // A later sign-in writes the same keyring item after this one.
+    if !replaced {
         discard_credential(ctx, stored);
     } else if account_unused(ctx, &stored.account_id) {
         if let Some(issued) = stored.issued {
-            revoke_unused_password(issued);
+            revoke_unused_password(ctx, issued);
         }
     }
 }
@@ -1039,7 +1103,7 @@ fn browser_poll_tick(ctx: &SetupContext, generation: u64) -> ControlFlow {
         // its way, and then nobody wants the password it brings.
         if ctx.browser.borrow().generation != generation {
             if let Ok(Ok(PollOutcome::Authorized(result))) = outcome {
-                revoke_unused_password(result);
+                revoke_unused_password(&ctx, result);
             }
             return;
         }
@@ -1065,18 +1129,84 @@ fn account_exists(store: &ConfigStore, account_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Save a password off the main loop. It voids any other sign-in under way,
+/// so the last one is the only one still to be written: `None` for a save that
+/// a later one voided before its turn.
+fn start_save(
+    ctx: &SetupContext,
+    account_id: String,
+    password: String,
+) -> (u64, gio::JoinHandle<Option<Result<(), String>>>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let visit = {
+        let mut state = ctx.state.borrow_mut();
+        state.visit += 1;
+        state.last_save = Some((state.visit, account_id.clone()));
+        state.visit
+    };
+    let keyring = ctx.keyring.clone();
+    keyring.wanted.store(visit, SeqCst);
+    keyring.saved().queued += 1;
+    let queued = QueuedSave(keyring.clone());
+    let save = ctx.save_password.clone();
+    let store = gio::spawn_blocking(move || {
+        let _queued = queued;
+        let _turn = keyring.turn();
+        if keyring.wanted.load(SeqCst) != visit {
+            return None;
+        }
+        let result = save(&account_id, &password).map_err(|error| error.to_string());
+        if result.is_ok() {
+            keyring
+                .saved()
+                .written
+                .insert(account_id, (visit, password));
+        }
+        Some(result)
+    });
+    (visit, store)
+}
+
 /// Best effort: take back an app password the server issued and the app is not
 /// going to store.
-fn revoke_unused_password(result: LoginFlowResult) {
-    gio::spawn_blocking(move || {
-        if let Err(error) = NextcloudApi::new().revoke_app_password(
-            &result.server,
-            &result.login_name,
-            &result.app_password,
-        ) {
-            eprintln!("Setup: could not revoke the unused app password: {error}");
-        }
+fn revoke_unused_password(ctx: &SetupContext, issued: LoginFlowResult) {
+    let (keyring, config_store) = (ctx.keyring.clone(), ctx.config_store.clone());
+    std::thread::spawn(move || revoke_if_not_stored(&keyring, &config_store, &issued));
+}
+
+/// Revoke, unless the password may be in use. Blocks until no save is left.
+fn revoke_if_not_stored(
+    keyring: &KeyringTurns,
+    config_store: &ConfigStore,
+    issued: &LoginFlowResult,
+) {
+    let written = keyring
+        .settled
+        .wait_while(keyring.saved(), |saved| saved.queued > 0)
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .written
+        .values()
+        .any(|(_, password)| *password == issued.app_password);
+    if written {
+        return;
+    }
+    let Ok(config) = config_store.load() else {
+        return;
+    };
+    let free = config.accounts.iter().all(|account| {
+        CredentialsStore::get_for_account(&account.id, &account.server_url, &account.login_name)
+            .is_ok_and(|stored| stored.as_deref() != Some(issued.app_password.as_str()))
     });
+    if !free {
+        return;
+    }
+    if let Err(error) = NextcloudApi::new().revoke_app_password(
+        &issued.server,
+        &issued.login_name,
+        &issued.app_password,
+    ) {
+        eprintln!("Setup: could not revoke the unused app password: {error}");
+    }
 }
 
 /// The user authorized the app: adopt the credentials and store the secret.
@@ -1090,6 +1220,15 @@ fn browser_flow_succeeded(ctx: &SetupContext, result: LoginFlowResult) {
             return;
         }
     };
+    let account_id = account_id(&server, &result.login_name);
+    // Issue #396: as in the manual path, before the keyring is touched.
+    if account_exists(&ctx.config_store, &account_id) {
+        ctx.widgets.auth_error.set_text(t(
+            "An account with the same server and username already exists.",
+        ));
+        revoke_unused_password(ctx, result);
+        return;
+    }
     {
         let mut state = ctx.state.borrow_mut();
         state.server = server.clone();
@@ -1099,35 +1238,25 @@ fn browser_flow_succeeded(ctx: &SetupContext, result: LoginFlowResult) {
     ctx.widgets
         .auth_error
         .set_text(t("Saving account securely…"));
-
-    let account_id = account_id(&server, &result.login_name);
-    // Issue #396: as in the manual path, before the keyring is touched.
-    if account_exists(&ctx.config_store, &account_id) {
-        ctx.widgets.auth_error.set_text(t(
-            "An account with the same server and username already exists.",
-        ));
-        revoke_unused_password(result);
-        return;
-    }
-    let app_password = result.app_password.clone();
-    let id_for_store = account_id.clone();
-    let visit = ctx.state.borrow().visit;
-    ctx.state.borrow_mut().last_save = Some((visit, account_id.clone()));
-    let save = ctx.save_password.clone();
-    let store = gio::spawn_blocking(move || {
-        save(&id_for_store, &app_password).map_err(|error| error.to_string())
-    });
+    let (visit, store) = start_save(ctx, account_id.clone(), result.app_password.clone());
 
     let ctx = ctx.clone();
     glib::spawn_future_local(async move {
-        let stored = store
-            .await
-            .unwrap_or_else(|_| Err("the keyring call panicked".to_string()));
+        let stored = match store.await {
+            Ok(Some(result)) => result,
+            // A later sign-in took its place before it was written.
+            Ok(None) => return revoke_unused_password(&ctx, result),
+            Err(_) => Err("the keyring call panicked".to_string()),
+        };
         let left = ctx.state.borrow().visit != visit;
         match stored {
             Ok(()) => {
                 let issued = Some(result);
-                let stored = StoredCredential { account_id, issued };
+                let stored = StoredCredential {
+                    account_id,
+                    visit,
+                    issued,
+                };
                 if left {
                     discard_abandoned(&ctx, visit, stored);
                 } else {
@@ -1135,8 +1264,10 @@ fn browser_flow_succeeded(ctx: &SetupContext, result: LoginFlowResult) {
                 }
             }
             // Nobody is going to store it.
-            Err(_) if left => revoke_unused_password(result),
+            Err(_) if left => revoke_unused_password(&ctx, result),
             Err(message) => {
+                // A password sign-in this one voided left the button off.
+                ctx.widgets.manual_button.set_sensitive(true);
                 ctx.widgets.auth_error.set_text(
                     &t("Could not store the account password: {message}").replacen(
                         "{message}",
@@ -3136,6 +3267,7 @@ mod tests {
                 )
                 .unwrap();
                 store.add_account(&account).unwrap();
+                seed_cache_for_tests(&account.id, "configured");
 
                 browser_flow_succeeded(
                     ctx,
@@ -3467,6 +3599,7 @@ mod tests {
         seed_cache_for_tests(&account_id, "fresh");
         StoredCredential {
             account_id,
+            visit: 0,
             issued: browser.then(|| LoginFlowResult {
                 server,
                 login_name: user.to_string(),
@@ -3895,7 +4028,8 @@ mod tests {
                         .unwrap_or_default(),
                 );
             }
-            (status, String::new())
+            // Enough for a password check to pass.
+            (status, r#"{"ocs":{"data":{}}}"#.to_string())
         });
         (server, revoked)
     }
@@ -4000,7 +4134,7 @@ mod tests {
         });
     }
 
-    /// Whichever save ends last, the wizard keeps what the first one stored.
+    /// The last sign-in is the one kept; the one it replaces is taken back.
     #[test]
     fn a_second_save_of_the_same_page_keeps_the_stored_password() {
         use crate::nextcloud::credentials::cached_for_tests;
@@ -4023,8 +4157,10 @@ mod tests {
             release.send(()).unwrap();
             release.send(()).unwrap();
             pump_for(500);
-            assert_eq!(revoked.try_iter().count(), 0);
-            assert!(cached_for_tests(&account_id(&server, "alice")).is_some());
+            let gone: Vec<String> = revoked.try_iter().collect();
+            assert_eq!(gone, [FIRST_PASSWORD]);
+            let id = account_id(&server, "alice");
+            assert_eq!(cached_for_tests(&id).as_deref(), Some("second"));
             assert_eq!(ctx.stack.visible_child_name().as_deref(), Some("folders"));
             parent.destroy();
             reset_locale();
@@ -4088,6 +4224,421 @@ mod tests {
             assert_eq!(ctx.widgets.space_label.text(), CERTIFICATE_MESSAGE);
             present_add_folder_dialog(ctx, None, None);
             assert_eq!(ctx.widgets.folder_error.text(), CERTIFICATE_MESSAGE);
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    // ---- issue #514: no password in use is ever revoked ----------------------
+
+    fn issued_to(server: &str, login: &str, app_password: &str) -> LoginFlowResult {
+        LoginFlowResult {
+            server: server.to_string(),
+            login_name: login.to_string(),
+            app_password: app_password.to_string(),
+        }
+    }
+
+    /// `Basic alice:second`.
+    const SECOND_PASSWORD: &str = "Basic YWxpY2U6c2Vjb25k";
+
+    /// Two sign-ins of one account whose keyring writes would end in the
+    /// opposite order if nothing ordered them.
+    fn saves_that_try_to_end_backwards(stall: bool) {
+        use crate::nextcloud::credentials::cached_for_tests;
+        use crate::ui::test_helpers::pump_until;
+        crate::ui::test_helpers::gtk_smoke(move || {
+            let (server, revoked) = revocation_server(200);
+            let (parent, mut window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            let (second_wrote, wait) = std::sync::mpsc::channel::<()>();
+            let wait = std::sync::Mutex::new(wait);
+            let (started, first_started) = std::sync::mpsc::channel::<()>();
+            window.context.save_password = std::sync::Arc::new(move |id: &str, password: &str| {
+                if password == "first" {
+                    let _ = started.send(());
+                    let _ = wait
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(std::time::Duration::from_millis(500));
+                }
+                seed_cache_for_tests(id, password);
+                if password == "second" {
+                    let _ = second_wrote.send(());
+                }
+                Ok(())
+            });
+            let ctx = &window.context;
+            ctx.stack.set_visible_child_name("authentication");
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "first"));
+            first_started
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap();
+            let page = ctx.stack.visible_child().unwrap();
+            find_button(&page, "Back").unwrap().emit_clicked();
+            ctx.stack.set_visible_child_name("authentication");
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "second"));
+            if stall {
+                std::thread::sleep(std::time::Duration::from_millis(900));
+            }
+            let id = account_id(&server, "alice");
+            pump_until(|| {
+                ctx.state.borrow().stored_credential.is_some()
+                    && cached_for_tests(&id).as_deref() == Some("second")
+            });
+            pump_for(900);
+            assert_eq!(cached_for_tests(&id).as_deref(), Some("second"));
+            let gone: Vec<String> = revoked.try_iter().collect();
+            assert_eq!(gone, [FIRST_PASSWORD], "{SECOND_PASSWORD} is in use");
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn saves_in_the_wrong_order_keep_the_password_in_use() {
+        saves_that_try_to_end_backwards(false);
+    }
+
+    #[test]
+    fn saves_in_the_wrong_order_with_a_busy_loop_keep_the_password_in_use() {
+        saves_that_try_to_end_backwards(true);
+    }
+
+    /// Both saves wait for the same lock, which promises no order.
+    #[test]
+    fn racing_saves_never_revoke_the_password_in_use() {
+        use crate::nextcloud::credentials::cached_for_tests;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, revoked) = revocation_server(200);
+            let basic = |password: &str| {
+                format!(
+                    "Basic {}",
+                    gtk4::glib::base64_encode(format!("alice:{password}").as_bytes())
+                )
+            };
+            for round in 0..80 {
+                let (parent, mut window, _dir) =
+                    wizard_with_folders(Provider::Nextcloud, &server, &[]);
+                let lock = std::sync::Arc::new(std::sync::Mutex::new(()));
+                let held = lock.clone();
+                window.context.save_password =
+                    std::sync::Arc::new(move |id: &str, password: &str| {
+                        let _lock = held.lock().unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        seed_cache_for_tests(id, password);
+                        Ok(())
+                    });
+                let ctx = &window.context;
+                let guard = lock.lock().unwrap();
+                let (first, second) = (format!("a{round}"), format!("b{round}"));
+                ctx.stack.set_visible_child_name("authentication");
+                browser_flow_succeeded(ctx, issued_to(&server, "alice", &first));
+                pump_for(3);
+                ctx.stack.set_visible_child_name("server");
+                ctx.stack.set_visible_child_name("authentication");
+                browser_flow_succeeded(ctx, issued_to(&server, "alice", &second));
+                drop(guard);
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                pump_for(60);
+                let stored = cached_for_tests(&account_id(&server, "alice")).unwrap();
+                let gone: Vec<String> = revoked.try_iter().collect();
+                assert_eq!(stored, second, "round {round}");
+                assert!(!gone.contains(&basic(&stored)), "round {round}");
+                parent.destroy();
+            }
+            reset_locale();
+        });
+    }
+
+    /// A password sign-in with the e-mail and the browser as `alice`, both
+    /// being saved at once.
+    fn two_names_for_one_person(browser_first: bool) {
+        use crate::nextcloud::credentials::{cached_for_tests, CredentialsStore};
+        use crate::ui::test_helpers::pump_until;
+        use std::sync::atomic::Ordering::SeqCst;
+        crate::ui::test_helpers::gtk_smoke(move || {
+            let (server, revoked) = revocation_server(200);
+            let (parent, mut window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            let started = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let count = started.clone();
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let wait = std::sync::Mutex::new(wait);
+            window.context.save_password = std::sync::Arc::new(move |id: &str, password: &str| {
+                count.fetch_add(1, SeqCst);
+                let _ = wait
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5));
+                seed_cache_for_tests(id, password);
+                Ok(())
+            });
+            CredentialsStore::invalidate(&account_id(&server, "alice"));
+            CredentialsStore::invalidate(&account_id(&server, "alice@example.com"));
+            let ctx = &window.context;
+            ctx.stack.set_visible_child_name("authentication");
+            let manual = || {
+                ctx.widgets.username_entry.set_text("alice@example.com");
+                ctx.widgets.password_entry.set_text("typed");
+                manual_login(ctx);
+            };
+            let browser = || browser_flow_succeeded(ctx, issued_to(&server, "alice", "first"));
+            if browser_first {
+                browser();
+                pump_until(|| started.load(SeqCst) == 1);
+                manual();
+            } else {
+                manual();
+                pump_until(|| started.load(SeqCst) == 1);
+                browser();
+            }
+            assert!(started.load(SeqCst) >= 1, "nothing reached the keyring");
+            pump_for(300);
+            go.send(()).unwrap();
+            pump_for(300);
+            let _ = go.send(());
+            pump_until(|| ctx.stack.visible_child_name().as_deref() == Some("folders"));
+            pump_for(900);
+            finish_button(&window).emit_clicked();
+            pump_until(|| !ctx.config_store.load().unwrap().accounts.is_empty());
+            pump_for(300);
+            let account = ctx.config_store.load().unwrap().accounts.remove(0);
+            // The last sign-in that reached the keyring wins.
+            let (login, password) = if browser_first {
+                ("alice@example.com", "typed")
+            } else {
+                ("alice", "first")
+            };
+            assert_eq!(account.login_name, login);
+            assert_eq!(cached_for_tests(&account.id).as_deref(), Some(password));
+            let gone: Vec<String> = revoked.try_iter().collect();
+            let expected: &[&str] = if browser_first {
+                &[FIRST_PASSWORD]
+            } else {
+                &[]
+            };
+            assert_eq!(gone, expected);
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn a_password_and_then_the_browser_keep_the_account_password() {
+        two_names_for_one_person(false);
+    }
+
+    #[test]
+    fn the_browser_and_then_a_password_keep_the_account_password() {
+        two_names_for_one_person(true);
+    }
+
+    fn basic_of(login: &str, password: &str) -> String {
+        let pair = format!("{login}:{password}");
+        format!("Basic {}", gtk4::glib::base64_encode(pair.as_bytes()))
+    }
+
+    #[test]
+    fn a_password_about_to_be_stored_is_not_revoked() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, revoked) = revocation_server(200);
+            let (parent, mut window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            let release = held_keyring(&mut window.context);
+            let ctx = &window.context;
+            ctx.stack.set_visible_child_name("authentication");
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "first"));
+            revoke_unused_password(ctx, issued_to(&server, "alice", "first"));
+            pump_for(500);
+            assert_eq!(revoked.try_iter().count(), 0);
+            release.send(()).unwrap();
+            pump_for(500);
+            assert_eq!(revoked.try_iter().count(), 0);
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    /// The later sign-in never reaches the keyring, so the earlier password
+    /// is the one left in it.
+    #[test]
+    fn a_replaced_password_stays_when_its_replacement_cannot_be_stored() {
+        use crate::nextcloud::credentials::{cached_for_tests, CredentialError};
+        use crate::ui::test_helpers::pump_until;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, revoked) = revocation_server(200);
+            let (parent, mut window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            let writing = std::sync::Arc::new(AtomicBool::new(false));
+            let started = writing.clone();
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let held = std::sync::Mutex::new(held);
+            window.context.save_password = std::sync::Arc::new(move |id: &str, password: &str| {
+                if password == "second" {
+                    return Err(CredentialError::Utf8);
+                }
+                started.store(true, SeqCst);
+                let _ = held.lock().unwrap().recv();
+                seed_cache_for_tests(id, password);
+                Ok(())
+            });
+            let ctx = &window.context;
+            ctx.stack.set_visible_child_name("authentication");
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "first"));
+            pump_until(|| writing.load(SeqCst));
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "second"));
+            release.send(()).unwrap();
+            pump_for(900);
+            let id = account_id(&server, "alice");
+            assert_eq!(cached_for_tests(&id).as_deref(), Some("first"));
+            assert_eq!(revoked.try_iter().count(), 0);
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn dropping_a_password_spares_what_a_later_sign_in_wrote() {
+        use crate::nextcloud::credentials::cached_for_tests;
+        use crate::ui::test_helpers::pump_until;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, revoked) = revocation_server(200);
+            let (parent, mut window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            let release = held_keyring(&mut window.context);
+            drop(release);
+            let ctx = &window.context;
+            ctx.stack.set_visible_child_name("authentication");
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "first"));
+            pump_until(|| ctx.state.borrow().stored_credential.is_some());
+            let first = ctx.state.borrow_mut().stored_credential.take().unwrap();
+            let id = account_id(&server, "alice");
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "second"));
+            pump_until(|| ctx.state.borrow().stored_credential.is_some());
+            discard_credential(ctx, first);
+            pump_for(900);
+            assert_eq!(cached_for_tests(&id).as_deref(), Some("second"));
+            assert_eq!(revoked.try_iter().collect::<Vec<_>>(), [FIRST_PASSWORD]);
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    /// The same server and user as the saved account, however they are
+    /// written, and its e-mail address, which the app takes for another one.
+    #[test]
+    fn only_a_password_no_saved_account_uses_is_revoked() {
+        use crate::nextcloud::credentials::{cached_for_tests, CredentialsStore};
+        use crate::ui::test_helpers::pump_until;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, revoked) = revocation_server(200);
+            let (parent, mut window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            let release = held_keyring(&mut window.context);
+            drop(release);
+            let ctx = &window.context;
+            let account =
+                build_account(Provider::Nextcloud, &server, "alice", "browser", &[], false)
+                    .unwrap();
+            ctx.config_store.add_account(&account).unwrap();
+            let wait = std::time::Duration::from_secs(20);
+
+            let spellings = [
+                (format!("{server}/"), "alice"),
+                (server.replace("http", "HTTP"), "ALICE"),
+            ];
+            for (spelling, login) in spellings {
+                seed_cache_for_tests(&account.id, "configured");
+                ctx.stack.set_visible_child_name("authentication");
+                browser_flow_succeeded(ctx, issued_to(&spelling, login, "fresh"));
+                assert_eq!(
+                    revoked.recv_timeout(wait).unwrap(),
+                    basic_of(login, "fresh")
+                );
+                assert_eq!(cached_for_tests(&account.id).as_deref(), Some("configured"));
+            }
+
+            // The password the account uses, issued or not for this sign-in.
+            revoke_unused_password(ctx, issued_to(&server, "alice", "configured"));
+            revoke_unused_password(ctx, issued_to(&server, "alice@example.com", "configured"));
+            pump_for(500);
+            assert_eq!(revoked.try_iter().count(), 0);
+
+            // A keyring that cannot tell leaves the password alone.
+            CredentialsStore::invalidate(&account.id);
+            revoke_unused_password(ctx, issued_to(&server, "alice", "unknown"));
+            pump_for(900);
+            assert_eq!(revoked.try_iter().count(), 0);
+
+            seed_cache_for_tests(&account.id, "configured");
+            ctx.stack.set_visible_child_name("authentication");
+            browser_flow_succeeded(ctx, issued_to(&server, "alice@example.com", "other"));
+            pump_until(|| ctx.stack.visible_child_name().as_deref() == Some("folders"));
+            assert_eq!(cached_for_tests(&account.id).as_deref(), Some("configured"));
+            assert_eq!(revoked.try_iter().count(), 0);
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn a_refused_duplicate_does_not_rename_the_sign_in_under_way() {
+        use crate::ui::test_helpers::pump_until;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, _revoked) = revocation_server(200);
+            let (parent, window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            let ctx = &window.context;
+            let account =
+                build_account(Provider::Nextcloud, &server, "bob", "browser", &[], false).unwrap();
+            ctx.config_store.add_account(&account).unwrap();
+            ctx.stack.set_visible_child_name("authentication");
+            browser_flow_succeeded(ctx, issued_to(&server, "bob", "first"));
+            assert_eq!(ctx.state.borrow().username, "alice");
+            ctx.widgets.username_entry.set_text("bob");
+            ctx.widgets.password_entry.set_text("typed");
+            manual_login(ctx);
+            pump_until(|| ctx.widgets.manual_button.is_sensitive());
+            assert_eq!(ctx.state.borrow().username, "alice");
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    #[test]
+    fn a_browser_save_that_fails_gives_sign_in_back() {
+        use crate::nextcloud::credentials::CredentialError;
+        use crate::ui::test_helpers::pump_until;
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (server, _revoked) = revocation_server(200);
+            let (parent, mut window, _dir) = wizard_with_folders(Provider::Nextcloud, &server, &[]);
+            window.context.save_password =
+                std::sync::Arc::new(|_: &str, _: &str| Err(CredentialError::Utf8));
+            let ctx = &window.context;
+            ctx.stack.set_visible_child_name("authentication");
+            ctx.widgets.username_entry.set_text("alice@example.com");
+            ctx.widgets.password_entry.set_text("typed");
+            manual_login(ctx);
+            assert!(!ctx.widgets.manual_button.is_sensitive());
+            browser_flow_succeeded(ctx, issued_to(&server, "alice", "first"));
+            pump_until(|| ctx.widgets.manual_button.is_sensitive());
+            assert!(ctx.widgets.manual_button.is_sensitive());
+            parent.destroy();
+            reset_locale();
+        });
+    }
+
+    /// The old server gets the request, with its own password; the new one
+    /// never sees it.
+    #[test]
+    fn the_password_of_the_previous_server_is_revoked_there() {
+        crate::ui::test_helpers::gtk_smoke(|| {
+            let (old, revoked_old) = revocation_server(200);
+            let (new, revoked_new) = revocation_server(200);
+            let (parent, window, _dir) = wizard_with_folders(Provider::Nextcloud, &old, &[]);
+            let ctx = &window.context;
+            assert!(credential_stored(ctx, issued(ctx, "first")));
+            ctx.state.borrow_mut().server = new;
+            assert!(credential_stored(ctx, issued(ctx, "second")));
+            let wait = std::time::Duration::from_secs(20);
+            assert_eq!(revoked_old.recv_timeout(wait).unwrap(), FIRST_PASSWORD);
+            pump_for(500);
+            assert_eq!(revoked_new.try_iter().count(), 0);
             parent.destroy();
             reset_locale();
         });
