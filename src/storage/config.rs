@@ -3404,8 +3404,15 @@ mod tests {
         let store = ConfigStore::with_path(dir.path().join("settings.json"));
         let server = "https://forget-user-id.example.com";
         let answer = |id: &str| format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#).into_bytes();
-        let confirm =
-            |id| native_engine::user_id::confirm(server, "ana@example.com", &answer(id), &[]);
+        let confirm = |id| {
+            native_engine::user_id::confirm(
+                native_engine::Provider::Nextcloud,
+                server,
+                "ana@example.com",
+                &answer(id),
+                &[],
+            )
+        };
         let account: AccountConfig = serde_json::from_value(serde_json::json!({
             "id": account_id(server, "ana@example.com"),
             "server_url": server,

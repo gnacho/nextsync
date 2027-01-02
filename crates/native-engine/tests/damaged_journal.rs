@@ -674,6 +674,7 @@ fn a_rebuilt_journal_keeps_its_user() {
         drop(db);
 
         synced.server.set_user("eve");
+        native_engine::user_id::forget(&synced.server.url, "user");
         synced.server.take_log();
         assert!(matches!(synced.run(), Err(Error::AnotherUser)));
         assert_eq!(synced.server.take_log(), [""; 0]);

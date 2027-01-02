@@ -2609,15 +2609,8 @@ fn present_sign_in_again_dialog(
 
         let account_c = account_w.clone();
         let pass_c = pass.clone();
-        let handle = gio::spawn_blocking(move || {
-            NextcloudApi::new().check_sign_in(
-                account_c.provider,
-                &account_c.server_url,
-                &account_c.login_name,
-                &pass_c,
-                &crate::storage::config::synced_users(&account_c),
-            )
-        });
+        let handle =
+            gio::spawn_blocking(move || NextcloudApi::new().sign_in_again(&account_c, &pass_c));
 
         let account_id = account_id.clone();
         let pass_save = pass.clone();

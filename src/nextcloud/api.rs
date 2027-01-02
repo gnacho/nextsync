@@ -66,6 +66,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::nextcloud::provider::Provider;
+use crate::storage::config::AccountConfig;
 use data_encoding::BASE64;
 use native_engine::http::{parse_xml, read_listing, MAX_LISTING_BYTES};
 use roxmltree::Node;
@@ -346,11 +347,23 @@ impl NextcloudApi {
         Ok(display_name)
     }
 
+    /// "Sign in again" with `password`: [`Self::check_sign_in`] against the
+    /// users the folders of `account` were synchronized with. Reads files.
+    pub fn sign_in_again(&self, account: &AccountConfig, password: &str) -> Result<bool, ApiError> {
+        self.check_sign_in(
+            account.provider,
+            &account.server_url,
+            &account.login_name,
+            password,
+            &crate::storage::config::synced_users(account),
+        )
+    }
+
     /// Check the password typed in "Sign in again", the way each provider's
     /// setup does. `Ok(false)` means the server now gives this user name to
     /// another user than the ones its folders were synchronized with
     /// (`synced`) or it did before, so nothing must be saved.
-    pub fn check_sign_in(
+    fn check_sign_in(
         &self,
         provider: Provider,
         server: &str,
@@ -371,6 +384,7 @@ impl NextcloudApi {
         serde_json::from_slice::<serde_json::Value>(&response.body)
             .map_err(|_| ApiError::InvalidResponse)?;
         Ok(native_engine::user_id::confirm(
+            provider.into(),
             server,
             username,
             &response.body,
@@ -3771,5 +3785,29 @@ mod tests {
         assert_eq!(check("ana", &bob), Ok(false));
         assert_eq!(check("bob", &bob), Ok(true));
         assert_eq!(check("bob", &[]), Ok(true), "remembered");
+    }
+
+    /// Issue #396: right after the start only the journals know the user.
+    #[test]
+    fn sign_in_again_asks_the_journals_of_the_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let account: AccountConfig = serde_json::from_value(serde_json::json!({
+            "id": "journals",
+            "server_url": "https://sign-in-journals.example.com",
+            "login_name": "ana@example.com",
+            "folders": [{"id": "one", "local_root": dir.path(), "remote_path": "/"}],
+        }))
+        .unwrap();
+        let journal = native_engine::journal_path(dir.path());
+        std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        let db = native_engine::StateDb::open(&journal).unwrap();
+        db.set_meta("user_id", "ana").unwrap();
+        let check = |id: &str| {
+            let body = format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#);
+            NextcloudApi::with_http(Box::new(FakeHttp::new(200, body.as_bytes())))
+                .sign_in_again(&account, "secret")
+        };
+        assert_eq!(check("eve"), Ok(false));
+        assert_eq!(check("ana"), Ok(true));
     }
 }

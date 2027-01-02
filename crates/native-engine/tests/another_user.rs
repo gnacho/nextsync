@@ -36,6 +36,15 @@ fn restart(server: &Server) {
     user_id::forget(&server.url, LOGIN);
 }
 
+fn sync_with_siblings(server: &Server, root: &Path, siblings: &[&Path]) -> Result<SyncSummary> {
+    let mut cfg = config(Provider::Nextcloud, server, root, "/docs");
+    cfg.sibling_journals = siblings
+        .iter()
+        .map(|root| native_engine::journal_path(root))
+        .collect();
+    run(cfg)
+}
+
 fn files(root: &Path) -> BTreeMap<String, String> {
     std::fs::read_dir(root)
         .unwrap()
@@ -118,7 +127,13 @@ fn another_user_changes_nothing_on_either_side() {
                 assert_stopped(sync(&server, root.path()));
             }
 
-            assert_eq!(server.take_log(), [""; 0], "nothing was even listed");
+            let log = server.take_log();
+            if restarted {
+                assert_eq!(log, [""; 0], "nothing was even listed");
+            }
+            // The answer of a moment ago only leads to Ana's own folder.
+            let looked = |line: &String| line == "PROPFIND remote.php/dav/files/ana/docs";
+            assert!(log.iter().all(looked), "{log:?}");
             assert_eq!(files(root.path()), disk);
             assert_eq!(journal(root.path()), before);
         }
@@ -290,4 +305,180 @@ fn another_user_of_opencloud_changes_nothing() {
         assert_eq!(files(root.path()), disk);
         assert_eq!(journal(root.path()), before);
     }
+}
+
+/// Some folder did not run since before the id was kept. The journals of the
+/// others in the account say whose files it has.
+#[test]
+fn a_journal_without_a_user_asks_its_siblings() {
+    let (server, ana) = synced();
+    let late = tempfile::tempdir().unwrap();
+    sync(&server, late.path()).unwrap();
+    forget_user(late.path());
+    let sync = || sync_with_siblings(&server, late.path(), &[ana.path()]);
+    becomes_eve(&server, "docs/eve.txt");
+    let (disk, before) = (files(late.path()), journal(late.path()));
+    server.take_log();
+
+    for restarted in [false, true] {
+        if restarted {
+            restart(&server);
+        }
+        assert_stopped(sync());
+    }
+
+    assert_eq!(server.take_log(), [""; 0]);
+    assert_eq!(files(late.path()), disk);
+    assert_eq!(journal(late.path()), before);
+
+    // Nobody to compare with the siblings: it waits for the next run.
+    server.user_endpoint(503);
+    let error = sync().expect_err("it must wait").to_string();
+    assert!(error.contains("did not say which user"), "{error}");
+    assert_eq!(files(late.path()), disk);
+
+    server.user_endpoint(200);
+    server.set_user("ana");
+    sync().unwrap();
+    assert_eq!(user_of(late.path()).as_deref(), Some("ana"));
+}
+
+#[test]
+fn siblings_that_disagree_stop_a_journal_without_a_user() {
+    let (server, ana) = synced();
+    let (eve, late) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    sync(&server, late.path()).unwrap();
+    forget_user(late.path());
+    server.set_user("eve");
+    sync(&server, eve.path()).unwrap();
+    let siblings = [ana.path(), eve.path()];
+
+    for (user, status) in [("ana", 200), ("eve", 200), ("eve", 503)] {
+        server.set_user(user);
+        server.user_endpoint(status);
+        restart(&server);
+        assert_stopped(sync_with_siblings(&server, late.path(), &siblings));
+        assert_eq!(user_of(late.path()), None);
+    }
+
+    // One that knows its own user does not depend on them.
+    server.set_user("ana");
+    server.user_endpoint(200);
+    sync_with_siblings(&server, ana.path(), &[eve.path()]).unwrap();
+}
+
+/// The folders of an account run one after another and share one answer.
+#[test]
+fn the_folders_of_an_account_ask_once() {
+    for (provider, lookups) in [(Provider::Nextcloud, 1), (Provider::OpenCloud, 4)] {
+        let server = Server::start_for("ana");
+        if provider == Provider::OpenCloud {
+            server.set_space("space");
+        }
+        fill(&server);
+        let roots = [(); 4].map(|()| tempfile::tempdir().unwrap());
+        let sync = |root: &tempfile::TempDir, password: &str| {
+            let mut cfg = config(provider, &server, root.path(), "/docs");
+            cfg.password = password.into();
+            run(cfg).unwrap();
+        };
+        roots.iter().for_each(|root| sync(root, "secret"));
+        restart(&server);
+        let before = server.user_lookups();
+        server.take_log();
+
+        roots.iter().for_each(|root| sync(root, "secret"));
+
+        assert_eq!(server.user_lookups() - before, lookups, "{provider:?}");
+        let idle = server.take_log();
+        let listed = idle.iter().filter(|l| l.starts_with("PROPFIND")).count();
+        assert_eq!(listed, 2 * roots.len(), "{idle:?}");
+
+        let before = server.user_lookups();
+        sync(&roots[0], "another password");
+        assert_eq!(server.user_lookups() - before, 1);
+    }
+}
+
+/// The user changed right after another folder asked. Theirs looks empty, so
+/// the server is asked again before anything is planned.
+#[test]
+fn a_shared_answer_does_not_hide_another_user() {
+    for remote in ["", "/docs"] {
+        let server = Server::start_for("ana");
+        fill(&server);
+        server.show_others_as_empty();
+        let root = tempfile::tempdir().unwrap();
+        let sync = || {
+            let mut cfg = config(Provider::Nextcloud, &server, root.path(), remote);
+            cfg.delete_guard.enabled = false;
+            run(cfg)
+        };
+        sync().unwrap();
+        std::fs::write(root.path().join("new.txt"), "not uploaded yet").unwrap();
+        server.set_user("eve");
+        let (disk, before) = (files(root.path()), journal(root.path()));
+        server.take_log();
+
+        assert_stopped(sync());
+
+        let log = server.take_log();
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(log[0].starts_with("PROPFIND "), "{log:?}");
+        assert_eq!(files(root.path()), disk);
+        assert_eq!(journal(root.path()), before);
+    }
+}
+
+/// A portal in front of the server answers in its place. None of it is an id,
+/// so the next run has nothing wrong to compare with.
+#[test]
+fn an_answer_of_something_else_is_not_an_id() {
+    for body in [r#"{"id":"session-8f2"}"#, "<html>sign in</html>", "{}"] {
+        let (server, root) = synced();
+        for known in [true, false] {
+            if !known {
+                forget_user(root.path());
+            }
+            restart(&server);
+            server.user_answer(Some(body));
+            let _ = sync(&server, root.path());
+            assert_eq!(user_of(root.path()).is_some(), known, "{body}");
+            assert_eq!(files(root.path()).len(), 3);
+
+            server.user_answer(None);
+            restart(&server);
+            sync(&server, root.path()).unwrap();
+            assert_eq!(user_of(root.path()).as_deref(), Some("ana"), "{body}");
+        }
+    }
+}
+
+/// Without the check a folder of OpenCloud would start over in the space of
+/// another user, as its path does not hold the id.
+#[test]
+fn siblings_hold_a_journal_while_the_server_does_not_answer() {
+    let server = Server::start_for("ana");
+    server.set_space("space-ana");
+    fill(&server);
+    let (ana, late) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let sync = |root: &Path| {
+        let mut cfg = config(Provider::OpenCloud, &server, root, "/docs");
+        cfg.sibling_journals = vec![native_engine::journal_path(ana.path())];
+        run(cfg)
+    };
+    sync(ana.path()).unwrap();
+    sync(late.path()).unwrap();
+    forget_user(late.path());
+    becomes_eve(&server, "docs/eve.txt");
+    server.set_space("space-eve");
+    server.user_endpoint(503);
+    let before = journal(late.path());
+    server.take_log();
+
+    sync(late.path()).expect_err("it must wait");
+
+    assert_eq!(server.take_log(), [""; 0]);
+    assert_eq!(files(late.path()).len(), 3);
+    assert_eq!(journal(late.path()), before);
 }

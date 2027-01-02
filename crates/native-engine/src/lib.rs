@@ -127,6 +127,9 @@ pub struct EngineConfig {
     pub multipart_streams: u32,
     /// Journal location. Defaults to `<local_root>/.nextsync/state.db`.
     pub db_path: Option<PathBuf>,
+    /// Journals of the other folders of the account. They say whose files these
+    /// are while the one of this folder does not (#396).
+    pub sibling_journals: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for EngineConfig {
@@ -156,6 +159,7 @@ impl std::fmt::Debug for EngineConfig {
             .field("multipart_threshold", &self.multipart_threshold)
             .field("multipart_streams", &self.multipart_streams)
             .field("db_path", &self.db_path)
+            .field("sibling_journals", &self.sibling_journals)
             .finish()
     }
 }
@@ -190,6 +194,7 @@ impl EngineConfig {
             multipart_threshold: 64 * 1024 * 1024,
             multipart_streams: default_multipart_streams(),
             db_path: None,
+            sibling_journals: Vec::new(),
         }
     }
 

@@ -11,7 +11,9 @@
 use crate::http::percent_encode_path;
 use crate::Provider;
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::hash::{BuildHasher, RandomState};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Path of the endpoint that describes the signed-in user.
 pub const ENDPOINT: &str = "/ocs/v2.php/cloud/user?format=json";
@@ -28,25 +30,65 @@ pub fn endpoint(provider: Provider) -> &'static str {
 }
 
 /// Printed when the server answers with something that is not a usable id.
-const UNUSABLE: &str =
-    "user id: the server's answer has none that can be used, using the login name";
+const UNUSABLE: &str = "user id: the server's answer has none that can be used";
 
 /// Ids already answered, by server and login, until the process ends.
 static KNOWN: Mutex<Option<HashMap<(String, String), String>>> = Mutex::new(None);
+
+/// How long the folders of an account share one answer. They run one after
+/// another, and this is less than the time between two polls.
+pub(crate) const SHARED_FOR: Duration = Duration::from_secs(10);
+
+/// The last answer to the runs of each account, with a hash of the password
+/// that got it: another one may be of another user.
+static SHARED: LazyLock<Mutex<HashMap<(String, String), Shared>>> = LazyLock::new(Mutex::default);
+
+/// Only means something in this process.
+static PASSWORDS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+struct Shared {
+    password: u64,
+    id: String,
+    asked: Instant,
+}
+
+fn shared() -> MutexGuard<'static, HashMap<(String, String), Shared>> {
+    SHARED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Let the other folders of the account use `id`, asked for at `asked`.
+pub(crate) fn share(server: &str, login: &str, password: &str, id: &str, asked: Instant) {
+    let answer = Shared {
+        password: PASSWORDS.hash_one(password),
+        id: id.to_string(),
+        asked,
+    };
+    shared().insert(key(server, login), answer);
+}
+
+/// The answer another folder of the account got with the same password less
+/// than [`SHARED_FOR`] before `now`.
+pub(crate) fn recent(server: &str, login: &str, password: &str, now: Instant) -> Option<String> {
+    shared()
+        .get(&key(server, login))
+        .filter(|answer| answer.password == PASSWORDS.hash_one(password))
+        .filter(|answer| now.saturating_duration_since(answer.asked) < SHARED_FOR)
+        .map(|answer| answer.id.clone())
+}
+
+fn key(server: &str, login: &str) -> (String, String) {
+    (server.trim_end_matches('/').to_string(), login.to_string())
+}
 
 /// The user part of a DAV path, encoded. `ask` fetches [`ENDPOINT`] and
 /// returns its body, or `None` when it failed: then the login name is used
 /// this time, and the next call asks again.
 pub fn path_segment(server: &str, login: &str, ask: impl FnOnce() -> Option<Vec<u8>>) -> String {
-    let key = (server.trim_end_matches('/').to_string(), login.to_string());
+    let key = key(server, login);
     let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let cached = known().as_ref().and_then(|ids| ids.get(&key).cloned());
     let id = cached.or_else(|| {
-        let Some(id) = parse(&ask()?) else {
-            // Not `log::warn!`: the app installs no logger.
-            eprintln!("{UNUSABLE}");
-            return None;
-        };
+        let id = parse_or_say(Provider::Nextcloud, &ask()?)?;
         known().get_or_insert_default().insert(key, id.clone());
         Some(id)
     });
@@ -65,7 +107,7 @@ pub(crate) fn same(one: &str, other: &str) -> bool {
 
 /// Use `id` from now on: the server just answered with it.
 pub(crate) fn remember(server: &str, login: &str, id: &str) {
-    let key = (server.trim_end_matches('/').to_string(), login.to_string());
+    let key = key(server, login);
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     known.get_or_insert_default().insert(key, id.to_string());
 }
@@ -74,8 +116,15 @@ pub(crate) fn remember(server: &str, login: &str, id: &str) {
 /// user of the account: one of those its journals were made with (`synced`),
 /// or else the one this login already answered for. A different id is not
 /// remembered. With nothing to compare with, the new id is kept.
-pub fn confirm(server: &str, login: &str, body: &[u8], synced: &[String]) -> bool {
-    let Some(id) = parse(body) else {
+pub fn confirm(
+    provider: Provider,
+    server: &str,
+    login: &str,
+    body: &[u8],
+    synced: &[String],
+) -> bool {
+    shared().remove(&key(server, login));
+    let Some(id) = parse(provider, body) else {
         return true;
     };
     if !synced.is_empty() {
@@ -85,7 +134,7 @@ pub fn confirm(server: &str, login: &str, body: &[u8], synced: &[String]) -> boo
         }
         return known;
     }
-    let key = (server.trim_end_matches('/').to_string(), login.to_string());
+    let key = key(server, login);
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     *known
         .get_or_insert_default()
@@ -96,18 +145,33 @@ pub fn confirm(server: &str, login: &str, body: &[u8], synced: &[String]) -> boo
 
 /// Ask again next time: the account of this login was removed.
 pub fn forget(server: &str, login: &str) {
-    let key = (server.trim_end_matches('/').to_string(), login.to_string());
+    let key = key(server, login);
+    shared().remove(&key);
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     known.get_or_insert_default().remove(&key);
 }
 
-/// `ocs.data.id`, or the `id` of OpenCloud, unless it could not be one path
-/// segment.
-pub(crate) fn parse(body: &[u8]) -> Option<String> {
+/// The id in the answer of [`endpoint`], unless it could not be one path
+/// segment. Each provider puts it in its own place, and one found anywhere else
+/// is not the answer of that server.
+fn parse(provider: Provider, body: &[u8]) -> Option<String> {
     let json: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let id = json.pointer("/ocs/data/id").or_else(|| json.get("id"))?;
-    let id = id.as_str()?;
+    let id = match provider {
+        Provider::Nextcloud => json.pointer("/ocs/data/id"),
+        Provider::OpenCloud => json.get("id"),
+    };
+    let id = id?.as_str()?;
     (!id.is_empty() && !id.contains('/') && crate::is_safe_rel(id)).then(|| id.to_string())
+}
+
+/// [`parse`], leaving a trace when there is no id.
+pub(crate) fn parse_or_say(provider: Provider, body: &[u8]) -> Option<String> {
+    let id = parse(provider, body);
+    if id.is_none() {
+        // Not `log::warn!`: the app installs no logger.
+        eprintln!("{UNUSABLE}");
+    }
+    id
 }
 
 #[cfg(test)]
@@ -153,5 +217,45 @@ mod tests {
         for private in ["alice", "cloud.example.com", "cret", "html"] {
             assert!(!log.contains(private), "{log}");
         }
+    }
+
+    #[test]
+    fn only_the_answer_of_the_provider_counts() {
+        use Provider::{Nextcloud, OpenCloud};
+        let ocs = |id: &str| format!(r#"{{"ocs":{{"data":{{"id":{id}}}}}}}"#);
+        for (provider, body, id) in [
+            (Nextcloud, ocs(r#""ana""#), Some("ana")),
+            (OpenCloud, r#"{"id":"ana"}"#.into(), Some("ana")),
+            (Nextcloud, r#"{"id":"session"}"#.into(), None),
+            (Nextcloud, r#"{"data":{"id":"ana"}}"#.into(), None),
+            (OpenCloud, ocs(r#""ana""#), None),
+            (Nextcloud, ocs(r#""""#), None),
+            (Nextcloud, ocs("null"), None),
+            (Nextcloud, ocs("7"), None),
+            (OpenCloud, r#"{"id":""}"#.into(), None),
+            (Nextcloud, "<html>sign in</html>".into(), None),
+            (Nextcloud, String::new(), None),
+        ] {
+            assert_eq!(parse(provider, body.as_bytes()).as_deref(), id, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_shared_answer_ends_with_its_time_its_password_and_its_account() {
+        let (server, login) = ("https://cloud.example.com/shared", "ana@example.com");
+        let asked = Instant::now();
+        let recent = |password: &str, after| recent(server, login, password, asked + after);
+        let share = || share(server, login, "secret", "ana", asked);
+        let last = SHARED_FOR - Duration::from_millis(1);
+
+        share();
+        assert_eq!(recent("secret", last).as_deref(), Some("ana"));
+        assert_eq!(recent("secret", SHARED_FOR), None);
+        assert_eq!(recent("other", Duration::ZERO), None);
+        forget(server, login);
+        assert_eq!(recent("secret", Duration::ZERO), None);
+        share();
+        confirm(Provider::Nextcloud, server, login, b"", &[]);
+        assert_eq!(recent("secret", Duration::ZERO), None, "signed in again");
     }
 }

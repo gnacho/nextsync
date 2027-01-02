@@ -51,6 +51,8 @@ struct State {
     /// How the user endpoint answers, and how often it was asked.
     user_status: u16,
     user_lookups: usize,
+    /// What it answers instead of the user, with a 200.
+    user_answer: Option<String>,
     /// The folders of other users are there and empty, without an ETag, as the
     /// `RootCollection` of Nextcloud shows them.
     others_look_empty: bool,
@@ -183,6 +185,11 @@ impl Server {
     /// Answer the user endpoint with `status` from now on.
     pub fn user_endpoint(&self, status: u16) {
         self.state.lock().unwrap().user_status = status;
+    }
+
+    /// Answer the user endpoint with `body`, as if it were not the server.
+    pub fn user_answer(&self, body: Option<&str>) {
+        self.state.lock().unwrap().user_answer = body.map(str::to_string);
     }
 
     /// How often the user id was asked for.
@@ -491,7 +498,9 @@ fn respond(
             state.user
         );
         return match headers.get("ocs-apirequest") {
-            Some(_) if state.user_status == 200 => (200, body.into_bytes()),
+            Some(_) if state.user_status == 200 => {
+                (200, state.user_answer.clone().unwrap_or(body).into_bytes())
+            }
             Some(_) => (state.user_status, Vec::new()),
             None => (412, Vec::new()),
         };

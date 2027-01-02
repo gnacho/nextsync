@@ -274,7 +274,7 @@ impl HttpClient {
         let answer = self.fetch(&url, &[("OCS-APIRequest", "true")]);
         let mut body = Vec::new();
         match answer.and_then(|mut a| Ok(a.reader.read_to_end(&mut body)?)) {
-            Ok(_) => crate::user_id::parse(&body),
+            Ok(_) => crate::user_id::parse_or_say(provider, &body),
             Err(e) => {
                 log::warn!("user id lookup failed: {e}");
                 None
