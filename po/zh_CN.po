@@ -2961,6 +2961,9 @@ msgstr "项未同步，请重命名，去掉反斜杠或无法识别的字符"
 msgid "not uploaded, the storage on the server is full"
 msgstr "项未上传，服务器存储空间已满"
 
+msgid "partial downloads of files no longer on the server, delete them if you do not need them"
+msgstr "项未下载完的内容，对应文件已不在服务器上，如不需要请删除"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "默认的远程文件夹会与您已同步的某个文件夹重叠。请选择一个远程文件夹。"
 

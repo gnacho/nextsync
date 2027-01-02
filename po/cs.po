@@ -2879,6 +2879,9 @@ msgstr "nesynchronizováno, přejmenujte je bez zpětných lomítek a nečiteln�
 msgid "not uploaded, the storage on the server is full"
 msgstr "neodesláno, úložiště na serveru je plné"
 
+msgid "partial downloads of files no longer on the server, delete them if you do not need them"
+msgstr "nedokončená stahování souborů, které už na serveru nejsou, pokud je nepotřebujete, smažte je"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "Výchozí vzdálená složka by se překrývala se složkou, kterou již synchronizujete. Vyberte vzdálenou složku."
 

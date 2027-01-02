@@ -3172,6 +3172,9 @@ msgstr "не синхронизировано, переименуйте без �
 msgid "not uploaded, the storage on the server is full"
 msgstr "не отправлено, хранилище на сервере заполнено"
 
+msgid "partial downloads of files no longer on the server, delete them if you do not need them"
+msgstr "незавершённые загрузки файлов, которых больше нет на сервере, удалите их, если они вам не нужны"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "Удалённая папка по умолчанию пересеклась бы с уже синхронизируемой. Выберите удалённую папку."
 

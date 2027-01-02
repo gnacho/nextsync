@@ -3163,6 +3163,9 @@ msgstr "nicht synchronisiert, bitte ohne umgekehrte Schrägstriche oder unlesbar
 msgid "not uploaded, the storage on the server is full"
 msgstr "nicht hochgeladen, der Speicherplatz auf dem Server ist voll"
 
+msgid "partial downloads of files no longer on the server, delete them if you do not need them"
+msgstr "unvollständige Downloads von Dateien, die nicht mehr auf dem Server sind, löschen Sie sie, wenn Sie sie nicht benötigen"
+
 msgid "The default remote folder would overlap one you already synchronize. Choose a remote folder."
 msgstr "Der vorgegebene entfernte Ordner würde sich mit einem bereits synchronisierten überschneiden. Wählen Sie einen entfernten Ordner."
 
