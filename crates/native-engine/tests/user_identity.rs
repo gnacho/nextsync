@@ -81,7 +81,7 @@ fn signing_in_by_email_syncs_the_folder_of_the_user_id() {
         assert_eq!(counts(&run()), [0; 6], "{remote}");
         let uploaded = format!("{}/big.bin", remote.trim_matches('/'));
         assert!(server.exists(uploaded.trim_matches('/')));
-        assert_eq!(server.user_lookups(), 1, "the id is asked for once");
+        assert_eq!(server.user_lookups(), 2, "once in each run");
     }
 }
 

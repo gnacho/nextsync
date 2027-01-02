@@ -300,6 +300,9 @@ pub enum Error {
     Db(rusqlite::Error),
     /// The journal is damaged and cannot be rebuilt (#467).
     Journal(String),
+    /// The server gives the login to another user than the one the journal was
+    /// made with. Nothing was listed or changed (#396).
+    AnotherUser,
     Xml(String),
     /// The server answered with something that cannot be trusted.
     Response(String),
@@ -328,6 +331,10 @@ impl std::fmt::Display for Error {
             Error::LocalChanged(m) => write!(f, "changed locally during the run: {m}"),
             Error::Db(e) => write!(f, "database error: {e}"),
             Error::Journal(m) => write!(f, "{m}"),
+            Error::AnotherUser => write!(
+                f,
+                "this user name now belongs to another user of the server, nothing was changed"
+            ),
             Error::Xml(m) => write!(f, "invalid xml: {m}"),
             Error::Response(m) => write!(f, "bad server response: {m}"),
             Error::Cancelled => write!(f, "cancelled"),

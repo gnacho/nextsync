@@ -9,11 +9,23 @@
 //! ids are named after the login, so they survive this lookup (#380).
 
 use crate::http::percent_encode_path;
+use crate::Provider;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 /// Path of the endpoint that describes the signed-in user.
 pub const ENDPOINT: &str = "/ocs/v2.php/cloud/user?format=json";
+
+/// The same in OpenCloud, whose paths do not contain the id.
+const OPENCLOUD_ENDPOINT: &str = "/graph/v1.0/me";
+
+/// The one of `provider`.
+pub fn endpoint(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Nextcloud => ENDPOINT,
+        Provider::OpenCloud => OPENCLOUD_ENDPOINT,
+    }
+}
 
 /// Ids already answered, by server and login, until the process ends.
 static KNOWN: Mutex<Option<HashMap<(String, String), String>>> = Mutex::new(None);
@@ -30,16 +42,41 @@ pub fn path_segment(server: &str, login: &str, ask: impl FnOnce() -> Option<Vec<
         known().get_or_insert_default().insert(key, id.clone());
         Some(id)
     });
-    percent_encode_path(id.as_deref().unwrap_or(login)).replace('/', "%2F")
+    encode(id.as_deref().unwrap_or(login))
 }
 
-/// Whether `body`, the answer of [`ENDPOINT`] to a new sign-in, describes the
-/// user this login already answered for. A different id is not remembered.
-/// With nothing to compare with, the new id is kept.
-pub fn confirm(server: &str, login: &str, body: &[u8]) -> bool {
+/// `id` as one segment of a path.
+pub(crate) fn encode(id: &str) -> String {
+    percent_encode_path(id).replace('/', "%2F")
+}
+
+/// Whether two ids are of the same user. Nextcloud looks them up without case.
+pub(crate) fn same(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
+}
+
+/// Use `id` from now on: the server just answered with it.
+pub(crate) fn remember(server: &str, login: &str, id: &str) {
+    let key = (server.trim_end_matches('/').to_string(), login.to_string());
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    known.get_or_insert_default().insert(key, id.to_string());
+}
+
+/// Whether `body`, the answer of [`endpoint`] to a new sign-in, describes the
+/// user of the account: one of those its journals were made with (`synced`),
+/// or else the one this login already answered for. A different id is not
+/// remembered. With nothing to compare with, the new id is kept.
+pub fn confirm(server: &str, login: &str, body: &[u8], synced: &[String]) -> bool {
     let Some(id) = parse(body) else {
         return true;
     };
+    if !synced.is_empty() {
+        let known = synced.iter().any(|user| same(user, &id));
+        if known {
+            remember(server, login, &id);
+        }
+        return known;
+    }
     let key = (server.trim_end_matches('/').to_string(), login.to_string());
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     *known
@@ -56,9 +93,11 @@ pub fn forget(server: &str, login: &str) {
     known.get_or_insert_default().remove(&key);
 }
 
-/// `ocs.data.id`, unless it could not be one path segment.
-fn parse(body: &[u8]) -> Option<String> {
+/// `ocs.data.id`, or the `id` of OpenCloud, unless it could not be one path
+/// segment.
+pub(crate) fn parse(body: &[u8]) -> Option<String> {
     let json: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let id = json.pointer("/ocs/data/id")?.as_str()?;
+    let id = json.pointer("/ocs/data/id").or_else(|| json.get("id"))?;
+    let id = id.as_str()?;
     (!id.is_empty() && !id.contains('/') && crate::is_safe_rel(id)).then(|| id.to_string())
 }

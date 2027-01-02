@@ -3102,5 +3102,17 @@ msgid "To use another user name, add it as a new account."
 msgstr "Um einen anderen Benutzernamen zu verwenden, fügen Sie ihn als neues Konto hinzu."
 
 #: src/ui/settings.rs
-msgid "This user name now belongs to another person. Nothing was saved. Remove the account and add it again."
-msgstr "Dieser Benutzername gehört jetzt einer anderen Person. Es wurde nichts gespeichert. Entfernen Sie das Konto und fügen Sie es erneut hinzu."
+msgid "This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person."
+msgstr "Dieser Benutzername gehört jetzt einem anderen Benutzer des Servers. Es wurde nichts gespeichert. Melden Sie sich wieder als der vorherige Benutzer an, oder entfernen Sie das Konto und fügen Sie es erneut hinzu, mit einem anderen lokalen Ordner, wenn es sich um eine andere Person handelt."
+
+#: src/core/scheduler.rs
+msgid "This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."
+msgstr "Dieser Benutzername gehört jetzt einem anderen Benutzer des Servers. Es wurde nichts synchronisiert. Melden Sie sich wieder als der vorherige Benutzer an, oder entfernen Sie das Konto und fügen Sie es erneut hinzu, mit einem anderen lokalen Ordner, wenn es sich um eine andere Person handelt."
+
+#: src/ui/folder_status.rs
+msgid "User name belongs to another user"
+msgstr "Benutzername gehört einem anderen Benutzer"
+
+#: src/core/account_runtime.rs
+msgid "Synchronization blocked: the user name belongs to another user"
+msgstr "Synchronisierung blockiert: Der Benutzername gehört einem anderen Benutzer"

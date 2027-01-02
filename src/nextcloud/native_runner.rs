@@ -11,9 +11,7 @@ use crate::storage::config::{
     AccountConfig, ConfigStore, DeleteGuardConfig, FolderConfig, NetworkConfig,
 };
 use crate::util::i18n::t;
-use native_engine::{
-    CancelToken, Engine, EngineConfig, ExitState, Progress, ProgressSink, Provider,
-};
+use native_engine::{CancelToken, Engine, EngineConfig, ExitState, Progress, ProgressSink};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -131,10 +129,7 @@ impl NativeEngineRunner {
 
     fn config(&self, password: &str) -> EngineConfig {
         let mut cfg = EngineConfig::new(
-            match self.account.provider {
-                crate::nextcloud::provider::Provider::OpenCloud => Provider::OpenCloud,
-                crate::nextcloud::provider::Provider::Nextcloud => Provider::Nextcloud,
-            },
+            self.account.provider.into(),
             self.account.server_url.clone(),
             self.account.login_name.clone(),
             password,
@@ -322,7 +317,8 @@ impl SyncRunner for NativeEngineRunner {
                     (SyncOutcome::Failed, Some(format!("{e:?}")))
                 }
             };
-            if outcome == SyncOutcome::AuthFailed {
+            // Read again next time, in case the keyring has the right one.
+            if matches!(outcome, SyncOutcome::AuthFailed | SyncOutcome::AnotherUser) {
                 source.invalidate(&account_id);
             }
             on_finished(SyncResult {
@@ -415,6 +411,7 @@ fn classify_error(error: &native_engine::Error) -> (SyncOutcome, Option<String>)
         // The engine's deletion guard stopped the run: the app raises the same
         // review it would for a mass local deletion (issue #418).
         native_engine::Error::Safety(_) => (SyncOutcome::DeleteGuardBlocked, None),
+        native_engine::Error::AnotherUser => (SyncOutcome::AnotherUser, None),
         other => (SyncOutcome::Failed, Some(other.to_string())),
     }
 }
@@ -1195,6 +1192,10 @@ mod tests {
 
         // A safety abort (the deletion guard) raises a deletion review instead
         // of a bare failure (issue #418).
+        assert_eq!(
+            classify_error(&native_engine::Error::AnotherUser),
+            (SyncOutcome::AnotherUser, None)
+        );
         let (outcome, error) = classify_error(&native_engine::Error::Safety("mass delete".into()));
         assert_eq!(outcome, SyncOutcome::DeleteGuardBlocked);
         assert_eq!(error, None);

@@ -732,6 +732,9 @@ pub fn outcome_log_line(outcome: &crate::core::scheduler::SyncOutcome) -> &'stat
         crate::core::scheduler::SyncOutcome::KeyringUnavailable => {
             t("Synchronization blocked: password keyring is not available")
         }
+        crate::core::scheduler::SyncOutcome::AnotherUser => {
+            t("Synchronization blocked: the user name belongs to another user")
+        }
         crate::core::scheduler::SyncOutcome::ConfiguredTwice => {
             t("This local folder is configured twice. Remove one of them.")
         }
@@ -972,6 +975,8 @@ impl AccountRuntime {
         let server_url = self.account.server_url.clone();
         let folder_path = runtime.folder.local_root.clone();
         let activity = activity.clone();
+        // Each later run checks it again, but it is only told once (#396).
+        let told = std::cell::Cell::new(false);
         runtime
             .scheduler()
             .set_on_completed(Some(Box::new(move |result| {
@@ -981,6 +986,11 @@ impl AccountRuntime {
                     &folder_path,
                     result,
                 ));
+                let another_user =
+                    result.outcome == crate::core::scheduler::SyncOutcome::AnotherUser;
+                if told.replace(another_user) && another_user {
+                    return;
+                }
                 if let Some(notifier) = activity.notifier.as_ref() {
                     crate::core::notifications::notify_for_outcome(
                         notifier,
@@ -2917,14 +2927,18 @@ mod tests {
         }
 
         fn end(&self, name: &str) {
+            // Success: these tests exercise permit turn-passing, not the
+            // failure retry, so a clean end must not queue a self-retry (#373).
+            self.end_with(name, crate::core::scheduler::SyncOutcome::Success);
+        }
+
+        fn end_with(&self, name: &str, outcome: crate::core::scheduler::SyncOutcome) {
             let mut state = self.0.borrow_mut();
             let index = state.alive.iter().position(|(id, _)| id == name);
             let (_, on_finished) = state.alive.remove(index.expect("engine alive"));
             drop(state);
-            // Success: these tests exercise permit turn-passing, not the
-            // failure retry, so a clean end must not queue a self-retry (#373).
             on_finished(crate::core::scheduler::SyncResult {
-                outcome: crate::core::scheduler::SyncOutcome::Success,
+                outcome,
                 deleted_local: 0,
                 error: None,
             });
@@ -3012,6 +3026,31 @@ mod tests {
         account.folders.retain(|folder| folder.id != folder_id);
         assert!(manager.sync_folders(&account));
         assert!(!manager.runtimes[account_id].folders.contains_key(folder_id));
+    }
+
+    /// Issue #396: every run checks it again, which must not raise a
+    /// notification each time.
+    #[test]
+    fn another_user_is_told_once_until_it_is_solved() {
+        use crate::core::scheduler::SyncOutcome;
+        let (mut manager, source, engines) = syncing_manager(&[("home", &["photos"])]);
+        let sent = Rc::new(crate::core::notifications::CountingNotifier::default());
+        manager.connect_logger(ActivitySink {
+            logger: offline_logger(),
+            notifier: Some(sent.clone()),
+            notifications_enabled: true,
+        });
+        for (outcome, total) in [
+            (SyncOutcome::AnotherUser, 1),
+            (SyncOutcome::AnotherUser, 1),
+            (SyncOutcome::Success, 1),
+            (SyncOutcome::AnotherUser, 2),
+        ] {
+            engines.end_with("photos", outcome);
+            assert_eq!(sent.sent.get(), total);
+            manager.runtimes["home"].folders["photos"].sync_now();
+            run_pending(&source);
+        }
     }
 
     #[test]
@@ -3250,6 +3289,7 @@ mod tests {
             SyncOutcome::NoCredentials,
             SyncOutcome::KeyringLocked,
             SyncOutcome::KeyringUnavailable,
+            SyncOutcome::AnotherUser,
             SyncOutcome::Failed,
             SyncOutcome::NetworkError,
             SyncOutcome::DeleteGuardBlocked,

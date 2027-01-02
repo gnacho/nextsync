@@ -590,7 +590,8 @@ impl Engine {
             proxy: self.cfg.proxy.clone(),
             timeout: self.cfg.timeout,
         })?;
-        let endpoints = self.endpoints(&http)?;
+        let (user, answered) = self.user(&http)?;
+        let endpoints = self.endpoints(&http, user.as_deref())?;
         std::fs::create_dir_all(&self.cfg.local_root)?;
         if !self.cfg.dry_run {
             self.ensure_remote_root(&http, &endpoints)?;
@@ -598,6 +599,9 @@ impl Engine {
 
         let identity = journal_identity(&self.cfg, &endpoints);
         let db = StateDb::open_for(&self.cfg.db_path(), &identity, self.cfg.dry_run)?;
+        if let (Some(user), false) = (&user, self.cfg.dry_run) {
+            db.adopt_user(user)?;
+        }
         let mut db_entries = db.load_all()?;
         // Until a run has reconciled everything after a rebuild, a missing row
         // may be the one that said which side changed. So nothing is dropped
@@ -621,6 +625,17 @@ impl Engine {
         // can be skipped. Both Nextcloud and OpenCloud bump the root ETag when
         // any descendant changes, so this still sees nested edits.
         let root_etag = self.root_etag(&http, &endpoints)?;
+        // Nextcloud shows the folder of another user as an empty one without
+        // an ETag. Unless the server said who this is, that is not a listing.
+        if self.cfg.provider == Provider::Nextcloud
+            && !answered
+            && root_etag.is_none()
+            && !db_entries.is_empty()
+        {
+            return Err(Error::Transport(
+                "the server did not say which user this is".into(),
+            ));
+        }
         // Versions before this one stored folders holding a name they could not
         // use as seen. Until one run has listed everything, no stored ETag
         // stands in for a listing. The rows are left as they are, because their
@@ -2139,13 +2154,36 @@ impl Engine {
         format!("{}/{}", ep.remote_root, percent_encode_path(rel))
     }
 
-    fn endpoints(&self, http: &HttpClient) -> Result<Endpoints> {
+    /// The id of the user this run is for, and whether the server just said so
+    /// or it comes from the journal. Asked in every run, as the login or its
+    /// password may have gone to another user meanwhile. Then the journal is
+    /// not of these files, and following it would delete or overwrite the local
+    /// ones, so the run stops before it lists or writes anything (#396).
+    fn user(&self, http: &HttpClient) -> Result<(Option<String>, bool)> {
+        let (base, login) = (&self.cfg.base_url, &self.cfg.username);
+        let account = account_identity(base, login);
+        let synced = crate::db::user_of(&self.cfg.db_path(), self.cfg.provider, &account)?;
+        let Some(id) = http.current_user(base, self.cfg.provider) else {
+            return Ok((synced, false));
+        };
+        if synced.is_some_and(|user| !crate::user_id::same(&user, &id)) {
+            return Err(Error::AnotherUser);
+        }
+        crate::user_id::remember(base, login, &id);
+        Ok((Some(id), true))
+    }
+
+    fn endpoints(&self, http: &HttpClient, user: Option<&str>) -> Result<Endpoints> {
         match self.cfg.provider {
             Provider::Nextcloud => {
-                let user =
-                    crate::user_id::path_segment(&self.cfg.base_url, &self.cfg.username, || {
-                        http.current_user(&self.cfg.base_url)
-                    });
+                let user = match user {
+                    Some(id) => crate::user_id::encode(id),
+                    None => {
+                        crate::user_id::path_segment(&self.cfg.base_url, &self.cfg.username, || {
+                            None
+                        })
+                    }
+                };
                 let base = format!("{}/remote.php/dav/files/{user}", self.cfg.base_url);
                 let root = join_remote(&base, &self.cfg.remote_path);
                 Ok(Endpoints {

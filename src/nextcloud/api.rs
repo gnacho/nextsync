@@ -348,23 +348,18 @@ impl NextcloudApi {
 
     /// Check the password typed in "Sign in again", the way each provider's
     /// setup does. `Ok(false)` means the server now gives this user name to
-    /// another user than the one it did before, so nothing must be saved.
+    /// another user than the ones its folders were synchronized with
+    /// (`synced`) or it did before, so nothing must be saved.
     pub fn check_sign_in(
         &self,
         provider: Provider,
         server: &str,
         username: &str,
         password: &str,
+        synced: &[String],
     ) -> Result<bool, ApiError> {
-        if provider == Provider::OpenCloud {
-            self.validate_opencloud_credentials(server, username, password)?;
-            return Ok(true);
-        }
-        let url = format!(
-            "{}{}",
-            server.trim_end_matches('/'),
-            native_engine::user_id::ENDPOINT
-        );
+        let endpoint = native_engine::user_id::endpoint(provider.into());
+        let url = format!("{}{endpoint}", server.trim_end_matches('/'));
         let authorization = basic_authorization(username, password);
         let headers = [
             ("Accept", "application/json"),
@@ -379,6 +374,7 @@ impl NextcloudApi {
             server,
             username,
             &response.body,
+            synced,
         ))
     }
 
@@ -3724,9 +3720,10 @@ mod tests {
         let check = |status| {
             NextcloudApi::with_http(Box::new(OpenCloudHttp(status))).check_sign_in(
                 Provider::OpenCloud,
-                "https://cloud.example.com",
+                "https://sign-in-opencloud.example.com",
                 "alice",
                 "token",
+                &[],
             )
         };
         assert_eq!(check(200), Ok(true));
@@ -3737,18 +3734,24 @@ mod tests {
     #[test]
     fn sign_in_again_refuses_another_user() {
         // The ids already seen last for the process: a server of its own.
-        let check = |id: &str| {
+        let check = |id: &str, synced: &[String]| {
             let body = format!(r#"{{"ocs":{{"data":{{"id":"{id}"}}}}}}"#);
             NextcloudApi::with_http(Box::new(FakeHttp::new(200, body.as_bytes()))).check_sign_in(
                 Provider::Nextcloud,
                 "https://sign-in-identity.example.com",
                 "ana@example.com",
                 "secret",
+                synced,
             )
         };
-        assert_eq!(check("ana"), Ok(true));
-        assert_eq!(check("eve"), Ok(false));
+        assert_eq!(check("ana", &[]), Ok(true));
+        assert_eq!(check("eve", &[]), Ok(false));
         // The refused user is not remembered in place of the first.
-        assert_eq!(check("ana"), Ok(true));
+        assert_eq!(check("ana", &[]), Ok(true));
+        // What the folders were synchronized with counts more.
+        let bob = ["Bob".to_string()];
+        assert_eq!(check("ana", &bob), Ok(false));
+        assert_eq!(check("bob", &bob), Ok(true));
+        assert_eq!(check("bob", &[]), Ok(true), "remembered");
     }
 }

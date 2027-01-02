@@ -2408,6 +2408,7 @@ pub fn summary_light_for(state: crate::state::AppState) -> &'static str {
         | AppState::AuthRequired
         | AppState::KeyringLocked
         | AppState::KeyringUnavailable
+        | AppState::AnotherUser
         | AppState::DeleteReview => "io.github.gnacho.nextsync.status-error",
         AppState::Unconfigured => "io.github.gnacho.nextsync.status-offline",
     }
@@ -2431,6 +2432,7 @@ pub fn summary_connection_text(state: crate::state::AppState) -> &'static str {
         AppState::AuthRequired => t("Credentials rejected"),
         AppState::KeyringLocked => t("Password keyring is locked"),
         AppState::KeyringUnavailable => t("Password keyring is not available"),
+        AppState::AnotherUser => t("User name belongs to another user"),
         AppState::DeleteReview => t("Review deletions"),
         AppState::Unconfigured => t("Not connected"),
         _ => t("Connected"),
