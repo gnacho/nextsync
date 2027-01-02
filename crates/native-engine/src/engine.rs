@@ -604,9 +604,11 @@ impl Engine {
         })?;
         let endpoints = self.endpoints(&http)?;
         std::fs::create_dir_all(&self.cfg.local_root)?;
-        if !self.cfg.dry_run {
-            self.ensure_remote_root(&http, &endpoints)?;
-        }
+        let root_failure = if self.cfg.dry_run {
+            None
+        } else {
+            self.ensure_remote_root(&http, &endpoints)?
+        };
 
         let identity = journal_identity(&self.cfg, &endpoints);
         let db = StateDb::open_for(&self.cfg.db_path(), &identity, self.cfg.dry_run)?;
@@ -745,7 +747,8 @@ impl Engine {
             actions: plan.len(),
             // A run that leaves files behind must not look clean.
             errors: (unlisted.len() + blacklisted) as u32,
-            server_failure,
+            // Only when it mattered: a listed root was there after all.
+            server_failure: root_failure.filter(|_| !complete).or(server_failure),
             not_synced: rejected
                 .iter()
                 .filter(|r| !r.ignored)
@@ -2125,7 +2128,15 @@ impl Engine {
         Ok((etag, listing))
     }
 
-    fn ensure_remote_root(&self, http: &HttpClient, ep: &Endpoints) -> Result<()> {
+    /// Create what is missing of the remote folder. A failure does not end the
+    /// run: the listing tells whether the folder can be used. A server error
+    /// while creating it is returned, because the listing only says "not found".
+    fn ensure_remote_root(
+        &self,
+        http: &HttpClient,
+        ep: &Endpoints,
+    ) -> Result<Option<ServerFailure>> {
+        let mut failure = None;
         let segments: Vec<&str> = self
             .cfg
             .remote_path
@@ -2143,13 +2154,16 @@ impl Engine {
                 Err(Error::NotFound(_)) => match http.mkcol(&current) {
                     Ok(_) => {}
                     Err(Error::Auth(m)) => return Err(Error::Auth(m)),
-                    Err(e) => log::warn!("mkcol {current}: {e}"),
+                    Err(e) => {
+                        log::warn!("mkcol {current}: {e}");
+                        failure = failure.or(e.server_failure(true));
+                    }
                 },
                 Err(Error::Auth(m)) => return Err(Error::Auth(m)),
                 Err(e) => log::warn!("propfind {current}: {e}"),
             }
         }
-        Ok(())
+        Ok(failure)
     }
 
     fn local_path(&self, rel: &str) -> PathBuf {

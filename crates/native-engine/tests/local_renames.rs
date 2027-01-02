@@ -289,6 +289,41 @@ fn a_move_that_keeps_failing_travels_as_an_upload_after_three_runs() {
     assert_settled(&server, root);
 }
 
+/// #478: a server error is named wherever a rename or a deletion meets it,
+/// also in the look at a folder before it is deleted.
+#[test]
+fn a_server_error_in_a_rename_or_a_deletion_is_named() {
+    for (method, path, status) in [
+        ("MOVE", "a.txt", 500),
+        ("DELETE", "docs", 503),
+        ("PROPFIND", "docs", 500),
+        ("PROPFIND", "docs/sub", 502),
+    ] {
+        let (server, root) = synced(&["a.txt", "docs/sub/b.txt", "keep.txt"]);
+        let root = root.path();
+        let kept = if method == "MOVE" {
+            rename(root, "a.txt", "c.txt");
+            "a.txt"
+        } else {
+            std::fs::remove_dir_all(root.join("docs")).unwrap();
+            "docs"
+        };
+        server.fail(method, path, status, 1);
+
+        let summary = sync(&server, root);
+        assert_eq!(summary.exit, ExitState::Failed, "{method} {path}");
+        let named = summary.server_failure.map(|f| (f.status, f.saving));
+        assert_eq!(named, Some((status, true)), "{method} {path}");
+        assert!(server.exists(kept), "{method} {path}");
+
+        let summary = sync(&server, root);
+        assert_eq!(summary.exit, ExitState::Success, "{method} {path}");
+        assert_eq!(summary.server_failure, None);
+        assert!(!server.exists(kept), "{method} {path}");
+        assert_settled(&server, root);
+    }
+}
+
 #[test]
 fn a_locked_file_waits_for_its_move() {
     let (server, root) = synced(&["a.txt", "keep.txt"]);

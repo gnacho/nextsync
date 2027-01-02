@@ -613,6 +613,32 @@ fn a_server_error_is_named_in_the_summary() {
     }
 }
 
+/// #478: the remote folder is missing and the server fails to create it. The
+/// listing only says "not found".
+#[test]
+fn a_server_error_creating_the_remote_folder_is_named() {
+    let server = Server::start();
+    server.fail("MKCOL", "Backup", 500, 1);
+    let root = tempfile::tempdir().unwrap();
+    write_local(root.path(), "new.txt", "new", MODIFIED_EPOCH);
+    let mut cfg = config(&server, root.path());
+    cfg.remote_path = "Backup".to_string();
+    let run = || {
+        Engine::new(cfg.clone())
+            .run(&NullSink, &CancelToken::new())
+            .unwrap()
+    };
+
+    let summary = run();
+    assert!(summary.errors > 0);
+    let named = summary.server_failure.map(|f| (f.status, f.saving));
+    assert_eq!(named, Some((500, true)));
+
+    let summary = run();
+    assert_eq!((summary.uploaded, summary.errors), (1, 0));
+    assert_eq!(summary.server_failure, None);
+}
+
 /// #415: an existing remote folder must not be recreated when MKCOL is refused
 /// (a space where folders cannot be created): PROPFIND first, MKCOL after 404.
 #[test]
