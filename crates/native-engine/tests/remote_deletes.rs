@@ -601,6 +601,38 @@ fn a_local_deletion_does_not_take_a_newer_server_version() {
     assert_eq!(server.read("docs/a").as_deref(), Some("newer version"));
 }
 
+/// The server takes everything below a folder with its DELETE, so nothing
+/// below it is asked for on its own (#425).
+#[test]
+fn a_folder_deleted_here_costs_one_delete() {
+    let flat: Vec<String> = (0..200).map(|n| format!("docs/f{n}")).collect();
+    // The PROPFINDs: one for the root, two for the folder and one for each
+    // folder in it before it goes, and two that close the run. None of them
+    // grows with the number of files.
+    for (files, listings) in [
+        (vec!["docs/a", "docs/sub/b"], 6),
+        (flat.iter().map(String::as_str).collect(), 5),
+    ] {
+        let (server, root) = synced_tree(&files);
+        let root = root.path();
+        std::fs::remove_dir_all(root.join("docs")).unwrap();
+        server.take_log();
+
+        assert_eq!(sync(&server, root).errors, 0);
+
+        let (propfinds, rest): (Vec<String>, Vec<String>) = server
+            .take_log()
+            .into_iter()
+            .partition(|line| line.starts_with("PROPFIND"));
+        assert_eq!(rest, ["DELETE docs"]);
+        assert_eq!(propfinds.len(), listings, "{propfinds:?}");
+        assert!(!server.exists("docs") && server.exists("keep.txt"));
+
+        sync(&server, root);
+        assert!(!server.take_log().iter().any(|l| l.starts_with("DELETE")));
+    }
+}
+
 /// A file someone added to a folder deleted here survives: the folder is not
 /// deleted recursively, the file is downloaded, and no request gets a 404.
 #[test]
@@ -617,6 +649,24 @@ fn a_new_server_file_in_a_locally_deleted_folder_survives() {
     assert!(!server.exists("docs/a"));
     assert_eq!(server.read("docs/new.txt").as_deref(), Some("new"));
     assert_eq!(read(root, "docs/new.txt").as_deref(), Some("new"));
+}
+
+#[test]
+fn a_changed_server_file_keeps_a_locally_deleted_folder() {
+    let (server, root) = synced_tree(&["docs/a", "docs/sub/b"]);
+    let root = root.path();
+    std::fs::remove_dir_all(root.join("docs")).unwrap();
+    server.write("docs/sub/b", "newer version");
+    server.take_log();
+
+    let summary = sync(&server, root);
+
+    assert_eq!(summary.errors, 0);
+    let mut log = server.take_log();
+    log.retain(|line| line.starts_with("DELETE"));
+    assert_eq!(log, ["DELETE docs/a"]);
+    assert_eq!(server.read("docs/sub/b").as_deref(), Some("newer version"));
+    assert_eq!(read(root, "docs/sub/b").as_deref(), Some("newer version"));
 }
 
 /// A hidden file on the server is dropped from the listing, so only the folder
