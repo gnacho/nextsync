@@ -142,7 +142,7 @@ pub fn failure_notification(outcome: &crate::core::scheduler::SyncOutcome) -> Op
             "No credentials are saved for this account.",
         )),
         SyncOutcome::AnotherUser => Some(crate::util::i18n::t(
-            "This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person.",
+            "This user name now belongs to another user of the server. Nothing was synchronized. Remove the account and add it again, with another local folder if it is another person.",
         )),
         SyncOutcome::ConfiguredTwice => Some(crate::util::i18n::t(
             "This local folder is configured twice. Remove one of them.",

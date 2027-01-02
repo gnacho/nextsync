@@ -1760,7 +1760,7 @@ impl SchedulerInner {
     fn show_another_user(&mut self) {
         self.state.set(
                 AppState::AnotherUser,
-                t("This user name now belongs to another user of the server. Nothing was synchronized. Sign in again as the previous user, or remove the account and add it again, with another local folder if it is another person."),
+                t("This user name now belongs to another user of the server. Nothing was synchronized. Remove the account and add it again, with another local folder if it is another person."),
             );
     }
 

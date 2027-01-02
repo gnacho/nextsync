@@ -2829,7 +2829,7 @@ fn finish_sign_in(
 ) -> Result<(), String> {
     match result {
         Ok(true) => save().map_err(|err| format!("{} {err}", t("Could not save credentials."))),
-        Ok(false) => Err(t("This user name now belongs to another user of the server. Nothing was saved. Sign in as the previous user, or remove the account and add it again, with another local folder if it is another person.").to_string()),
+        Ok(false) => Err(t("This user name now belongs to another user of the server. Nothing was saved. Remove the account and add it again, with another local folder if it is another person.").to_string()),
         Err(ApiError::AuthRejected) => {
             Err(t("Could not authenticate with the server.").to_string())
         }
